@@ -19,6 +19,7 @@ import {
 	HandleRegistrationError,
 	HOST_TEXT_MAX,
 	handleHostKindOf,
+	handleHostOf,
 	normalizeHandleUsername,
 	normalizeOwnHandle,
 	REGISTRATION_REFUSED_NAME,
@@ -457,14 +458,11 @@ describe("registerHandle at a wallet-server (deps.host)", () => {
 const keyOf = (byte: number) =>
 	new PrivateKey([...new Array(31).fill(0), byte]);
 
-const SKEIN_HOST = JSON.stringify({
-	origin: "https://testnet.1sat.app",
-	domain: "testnet.1sat.app",
-});
-
-/** The manifest skein-onboard serves at a host's origin: the certifier and the BRC-169 endpoints. */
+/**
+ * A handle domain's BRC-169 manifest (section 5.1): the certifier, and the
+ * handle endpoints at `origin` (testnet.1sat.app is its own host).
+ */
 const skeinManifest = (key: string, origin = "https://testnet.1sat.app") => ({
-	name: "testnet.1sat.app",
 	metanet: {
 		trust: { name: "testnet.1sat.app", publicKey: key },
 		handles: {
@@ -476,36 +474,27 @@ const skeinManifest = (key: string, origin = "https://testnet.1sat.app") => ({
 });
 
 /**
- * A skein host: `skeinHost` answers `/.well-known/skein-host` at the domain
- * (null: 404, an Error: the read throws), and `<origin>/manifest.json` is
- * `manifest`.
+ * A handle domain: `https://<domain>/manifest.json` is `manifest` (with
+ * `manifestStatus`; an Error: the read throws); nothing else answers.
  */
 function skein(
 	opts: {
-		skeinHost?: string | null | Error;
-		origin?: string;
 		manifest?: unknown;
 		manifestStatus?: number;
-		/** The handle domain asked for its skein host. */
+		manifestError?: Error;
+		/** The handle domain whose manifest is read. */
 		domain?: string;
 	} = {},
 ) {
-	const origin = opts.origin ?? "https://testnet.1sat.app";
-	const skeinHost = opts.skeinHost === undefined ? SKEIN_HOST : opts.skeinHost;
 	const domain = opts.domain ?? "testnet.1sat.app";
 	const urls: string[] = [];
 	const answer = (async (input: string | URL | Request) => {
 		const url = String(input);
 		urls.push(url);
-		if (url === `https://${domain}/.well-known/skein-host`) {
-			if (skeinHost instanceof Error) throw skeinHost;
-			return skeinHost === null
-				? json({}, 404)
-				: new Response(skeinHost, { status: 200 });
-		}
-		if (url === `${origin}/manifest.json`) {
+		if (url === `https://${domain}/manifest.json`) {
+			if (opts.manifestError) throw opts.manifestError;
 			return json(
-				opts.manifest ?? skeinManifest(certifierPub, origin),
+				opts.manifest ?? skeinManifest(certifierPub),
 				opts.manifestStatus ?? 200,
 			);
 		}
@@ -621,10 +610,7 @@ describe("registerHandle on testnet (skein)", () => {
 			{ key: account, input: " Alice " },
 		);
 		assert.equal(await result, "@alice@testnet.1sat.app");
-		assert.deepEqual(host.urls, [
-			"https://testnet.1sat.app/.well-known/skein-host",
-			"https://testnet.1sat.app/manifest.json",
-		]);
+		assert.deepEqual(host.urls, ["https://testnet.1sat.app/manifest.json"]);
 		assert.deepEqual(posted, [
 			[
 				"https://testnet.1sat.app/account/register",
@@ -656,63 +642,124 @@ describe("registerHandle on testnet (skein)", () => {
 		);
 	});
 
-	it("posts to the origin and signs for the domain the skein host reports", async () => {
+	it("posts to the origin of the manifest's resolver, port included, and signs for the handle domain", async () => {
 		const host = skein({
-			skeinHost: JSON.stringify({
-				origin: "https://router.example:8443/ignored",
-				domain: "Example.Test",
-			}),
-			origin: "https://router.example:8443",
+			manifest: skeinManifest(certifierPub, "https://router.example:8443/x"),
 		});
 		const { result, posted, signed } = await skeinRegister(host, async () =>
-			json(await skeinAnswer({ domain: "example.test" })),
+			json(await skeinAnswer()),
 		);
-		assert.equal(await result, "@alice@example.test");
-		assert.deepEqual(host.urls, [
-			"https://testnet.1sat.app/.well-known/skein-host",
-			"https://router.example:8443/manifest.json",
-		]);
+		assert.equal(await result, "@alice@testnet.1sat.app");
+		assert.deepEqual(host.urls, ["https://testnet.1sat.app/manifest.json"]);
 		assert.equal(posted[0][0], "https://router.example:8443/account/register");
 		assert.equal(
 			Utils.toUTF8(signed[0].data ?? []),
-			"register alice@example.test",
+			"register alice@testnet.1sat.app",
 		);
 	});
 
-	it("takes a domain that answers no skein host, or whose read throws, as its own host", async () => {
-		for (const skeinHost of [
-			null,
-			new Error("timed out"),
-			"not json",
-			JSON.stringify({ origin: "http://insecure.example" }),
+	it("registers at the handle domain itself when the manifest names no resolver", async () => {
+		const manifest = {
+			metanet: {
+				trust: { publicKey: certifierPub },
+				handles: { version: "1.0" },
+			},
+		};
+		const { result, posted } = await skeinRegister(
+			skein({ manifest }),
+			async () => json(await skeinAnswer()),
+		);
+		assert.equal(await result, "@alice@testnet.1sat.app");
+		assert.equal(posted[0][0], "https://testnet.1sat.app/account/register");
+	});
+
+	it("posts nothing when the manifest's resolver isn't an absolute https address", async () => {
+		for (const resolve of [
+			"http://testnet.1sat.app/.well-known/metanet-handles/resolve",
+			"/.well-known/metanet-handles/resolve",
+			"not a url",
+			42,
 		]) {
-			const { result, posted } = await skeinRegister(
-				skein({ skeinHost }),
-				async () => json(await skeinAnswer()),
+			const manifest = {
+				metanet: {
+					trust: { publicKey: certifierPub },
+					handles: { version: "1.0", resolve },
+				},
+			};
+			const { result, posted } = await skeinRegister(skein({ manifest }), () =>
+				json({}),
 			);
-			assert.equal(await result, "@alice@testnet.1sat.app");
-			assert.equal(posted[0][0], "https://testnet.1sat.app/account/register");
+			await assert.rejects(result, {
+				message:
+					"testnet.1sat.app's manifest names a handle resolver that isn't an https address, so nothing was registered.",
+			});
+			assert.equal(posted.length, 0);
 		}
 	});
 
-	it("posts nothing when the host's manifest names no handle certifier or can't be read", async () => {
+	it("posts nothing when the domain offers no handles, another version, or no certifier", async () => {
 		const trustOnly = { metanet: { trust: { publicKey: certifierPub } } };
-		const unknown = await skeinRegister(skein({ manifest: trustOnly }), () =>
+		const none = await skeinRegister(skein({ manifest: trustOnly }), () =>
 			json({}),
 		);
-		await assert.rejects(
-			unknown.result,
-			/^HandleRegistrationError: testnet\.1sat\.app doesn't say which key certifies its handles/,
-		);
-		assert.equal(unknown.posted.length, 0);
+		await assert.rejects(none.result, {
+			message:
+				"testnet.1sat.app doesn't offer handles, so nothing was registered.",
+		});
+		assert.equal(none.posted.length, 0);
+
+		const v2 = skeinManifest(certifierPub);
+		v2.metanet.handles.version = "2.0";
+		const later = await skeinRegister(skein({ manifest: v2 }), () => json({}));
+		await assert.rejects(later.result, {
+			message:
+				"testnet.1sat.app offers handles in a version this wallet doesn't support (2.0), so nothing was registered.",
+		});
+		assert.equal(later.posted.length, 0);
+
+		for (const publicKey of [
+			undefined,
+			"not a key",
+			// Uncompressed: BRC-169 names a 33-byte compressed key.
+			certifierKey.toPublicKey().encode(false, "hex") as string,
+		]) {
+			const manifest = skeinManifest(certifierPub);
+			(manifest.metanet.trust as { publicKey?: unknown }).publicKey = publicKey;
+			const unknown = await skeinRegister(skein({ manifest }), () => json({}));
+			await assert.rejects(
+				unknown.result,
+				/^HandleRegistrationError: testnet\.1sat\.app doesn't say which key certifies its handles/,
+			);
+			assert.equal(unknown.posted.length, 0);
+		}
+	});
+
+	it("reads a manifest that can't be fetched or a 5xx as unreachable, not as no handles", async () => {
 		const down = await skeinRegister(skein({ manifestStatus: 503 }), () =>
 			json({}),
 		);
 		await assert.rejects(down.result, {
 			message:
-				"Couldn't read which key certifies testnet.1sat.app's handles (it answered HTTP 503), so nothing was registered. Try again later.",
+				"Couldn't reach testnet.1sat.app to find where its handles are registered (it answered HTTP 503), so nothing was registered. Try again later.",
 		});
 		assert.equal(down.posted.length, 0);
+		const offline = await skeinRegister(
+			skein({ manifestError: new TypeError("fetch failed") }),
+			() => json({}),
+		);
+		await assert.rejects(offline.result, {
+			message:
+				"Couldn't reach testnet.1sat.app to find where its handles are registered (the request failed), so nothing was registered. Try again later.",
+		});
+		assert.equal(offline.posted.length, 0);
+		const missing = await skeinRegister(skein({ manifestStatus: 404 }), () =>
+			json({}),
+		);
+		await assert.rejects(missing.result, {
+			message:
+				"testnet.1sat.app publishes no handle manifest (HTTP 404), so nothing was registered.",
+		});
+		assert.equal(missing.posted.length, 0);
 	});
 
 	it("refuses a certificate from another certifier, for another key, or for another domain", async () => {
@@ -819,15 +866,69 @@ describe("registerHandle on testnet (skein)", () => {
 	});
 });
 
+/** https://1sat.app/manifest.json, as served. */
+const MAINNET_MANIFEST = {
+	metanet: {
+		trust: {
+			name: "1sat.app",
+			publicKey:
+				"030e95ac0b7d11ba94bd5297dd5b3f68023c5f91d726df29b85cdaaa83465053ef",
+		},
+		handles: {
+			version: "1.0",
+			resolve: "https://id.1sat.app/.well-known/metanet-handles/resolve",
+			search: "https://id.1sat.app/.well-known/metanet-handles/search",
+		},
+	},
+};
+
+/** https://testnet.1sat.app/manifest.json, as served. */
+const TESTNET_MANIFEST = {
+	metanet: {
+		trust: {
+			name: "testnet.1sat.app",
+			note: "handles and mailboxes for testnet.1sat.app (testnet)",
+			publicKey:
+				"021a948d4df1a0de8a5b1c57a039da3e8162265119d05b3f9e4eabadb4367c504e",
+		},
+		handles: {
+			version: "1.0",
+			resolve: "https://testnet.1sat.app/.well-known/metanet-handles/resolve",
+			search: "https://testnet.1sat.app/.well-known/metanet-handles/search",
+		},
+	},
+};
+
+describe("handleHostOf (BRC-169 discovery)", () => {
+	it("finds id.1sat.app for 1sat.app and testnet.1sat.app for itself, with their certifiers", async () => {
+		assert.deepEqual(
+			await handleHostOf("1sat.app", {
+				fetch: skein({ domain: "1sat.app", manifest: MAINNET_MANIFEST }).fetch,
+			}),
+			{
+				origin: "https://id.1sat.app",
+				certifier:
+					"030e95ac0b7d11ba94bd5297dd5b3f68023c5f91d726df29b85cdaaa83465053ef",
+			},
+		);
+		assert.deepEqual(
+			await handleHostOf("testnet.1sat.app", {
+				fetch: skein({ manifest: TESTNET_MANIFEST }).fetch,
+			}),
+			{
+				origin: "https://testnet.1sat.app",
+				certifier:
+					"021a948d4df1a0de8a5b1c57a039da3e8162265119d05b3f9e4eabadb4367c504e",
+			},
+		);
+	});
+});
+
 describe("registerHandle on mainnet (skein)", () => {
-	it("posts {username, identityKey, signature} to the origin 1sat.app's skein host names", async () => {
+	it("posts {username, identityKey, signature} to the origin of 1sat.app's resolver", async () => {
 		const host = skein({
 			domain: "1sat.app",
-			skeinHost: JSON.stringify({
-				origin: "https://accounts.1sat.app",
-				domain: "1sat.app",
-			}),
-			origin: "https://accounts.1sat.app",
+			manifest: skeinManifest(certifierPub, "https://id.1sat.app"),
 		});
 		const { result, posted, signed, acquired, identityKey } =
 			await skeinRegister(
@@ -836,12 +937,9 @@ describe("registerHandle on mainnet (skein)", () => {
 				{ chain: "main" },
 			);
 		assert.equal(await result, "@alice@1sat.app");
-		assert.deepEqual(host.urls, [
-			"https://1sat.app/.well-known/skein-host",
-			"https://accounts.1sat.app/manifest.json",
-		]);
+		assert.deepEqual(host.urls, ["https://1sat.app/manifest.json"]);
 		assert.equal(posted.length, 1);
-		assert.equal(posted[0][0], "https://accounts.1sat.app/account/register");
+		assert.equal(posted[0][0], "https://id.1sat.app/account/register");
 		assert.deepEqual(Object.keys(posted[0][1]).sort(), [
 			"identityKey",
 			"signature",
@@ -851,6 +949,21 @@ describe("registerHandle on mainnet (skein)", () => {
 		assert.equal(posted[0][1].identityKey, identityKey);
 		assert.equal(Utils.toUTF8(signed[0].data ?? []), "register alice@1sat.app");
 		assert.equal(acquired.length, 1);
+	});
+
+	it("refuses a certificate whose certifier isn't the manifest's trust key", async () => {
+		const host = skein({
+			domain: "1sat.app",
+			manifest: MAINNET_MANIFEST,
+		});
+		const { result, acquired, posted } = await skeinRegister(
+			host,
+			async () => json(await skeinAnswer({ domain: "1sat.app" })),
+			{ chain: "main" },
+		);
+		await assert.rejects(result, /didn't check out/);
+		assert.equal(posted[0][0], "https://id.1sat.app/account/register");
+		assert.equal(acquired.length, 0);
 	});
 });
 

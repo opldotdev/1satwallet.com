@@ -23,9 +23,9 @@ export interface ChainEndpoints {
 	/**
 	 * The wallet-server account service (`/account/register`). In-app handle
 	 * registration no longer posts here on either chain: both register at the
-	 * skein host their handle domain names (`handleHostKindOf`); this is kept
-	 * for a wallet-server host passed explicitly. Yours `endpoints.account`,
-	 * iOS `ChainEndpoints.account`.
+	 * skein host their handle domain's BRC-169 manifest names
+	 * (`handleHostOf`); this is kept for a wallet-server host passed
+	 * explicitly. Yours `endpoints.account`, iOS `ChainEndpoints.account`.
 	 */
 	account: string;
 	/**
