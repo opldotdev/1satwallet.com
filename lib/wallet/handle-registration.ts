@@ -361,10 +361,8 @@ export async function handleHostOf(
 		version?: unknown;
 		resolve?: unknown;
 	};
-	const major =
-		typeof version === "string" || typeof version === "number"
-			? String(version).split(".")[0]
-			: null;
+	// A string, as the resolver reads it: a domain whose handles can't resolve isn't registered at.
+	const major = typeof version === "string" ? version.split(".")[0] : null;
 	if (major !== HANDLES_MAJOR_VERSION) {
 		console.error(
 			"[handles] the handle domain's manifest has another version",

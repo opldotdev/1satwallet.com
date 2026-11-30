@@ -717,6 +717,18 @@ describe("registerHandle on testnet (skein)", () => {
 		});
 		assert.equal(later.posted.length, 0);
 
+		// A numeric version is not one the resolver reads, so it is refused too.
+		const numeric = skeinManifest(certifierPub);
+		(numeric.metanet.handles as { version: unknown }).version = 1;
+		const one = await skeinRegister(skein({ manifest: numeric }), () =>
+			json({}),
+		);
+		await assert.rejects(one.result, {
+			message:
+				"testnet.1sat.app offers handles in a version this wallet doesn't support (1), so nothing was registered.",
+		});
+		assert.equal(one.posted.length, 0);
+
 		for (const publicKey of [
 			undefined,
 			"not a key",
