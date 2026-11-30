@@ -1,39 +1,57 @@
 "use client";
 
-import { Coins } from "lucide-react";
+import { Coins, KeyRound } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
+import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Notice } from "@/components/ui/notice";
-import { isOneColorAvailable } from "@/lib/chain-endpoints";
-import { useWalletChain } from "@/lib/hooks/use-wallet-chain";
+import { useBsv21Availability } from "@/lib/hooks/use-stack-features";
 import { type CreatedToken, tokenDetailHref } from "@/lib/wallet/create-token";
 import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
+import { Bsv21AuthorityManager } from "./bsv21-authority-manager";
 import { CreateToken } from "./create-token";
-import OneColorGrid from "./one-color-grid";
-import TokenGrid from "./token-grid";
+import { useOneColorAccess } from "./one-color-grid";
+import { OneColorReceiveDialog } from "./one-color-receive";
 import { TokenRowsSkeleton } from "./token-row";
+import { WalletTokenList } from "./wallet-token-list";
 
 /**
- * The Tokens section: Create token, then one quiet group per standard the
- * chain has. BSV-21 on every chain; 1Color only where it has an overlay
- * (testnet), so mainnet shows no 1Color anywhere. Rows open each token's
- * page, where Receive, Send and Mint live.
+ * The Tokens section: Create token, Mint by token ID and (for the built-in
+ * wallet on a chain with 1Color) Receive 1Color, then one list of every
+ * token the wallet holds, each row marked BSV-21 or 1Color. Rows open each
+ * token's page, where Send and Mint live.
  */
 export function TokensSection() {
-	const chain = useWalletChain();
-	const { isInitialized, isInitializing } = useWalletToolbox();
+	const { isInitialized, isInitializing, oneSatContext } = useWalletToolbox();
+	const { available: bsv21Available } = useBsv21Availability();
+	const oneColorAccess = useOneColorAccess();
 	const [created, setCreated] = useState<CreatedToken | null>(null);
-	const oneColor = isOneColorAvailable(chain);
+	const [authorityStatus, setAuthorityStatus] = useState<string | null>(null);
 
 	return (
 		<div className="flex flex-col gap-6">
-			<div className="flex items-center justify-between gap-4">
-				<p className="min-w-0 text-muted-foreground text-sm">
-					{oneColor ? "Your BSV-21 and 1Color tokens." : "Your BSV-21 tokens."}
-				</p>
+			<div className="flex flex-wrap items-center gap-2">
 				<CreateToken onCreated={setCreated} />
+				<Bsv21AuthorityManager
+					onDone={setAuthorityStatus}
+					trigger={
+						<Button
+							disabled={!(oneSatContext && bsv21Available)}
+							size="sm"
+							variant="ghost"
+						>
+							<KeyRound data-icon="inline-start" /> Mint by token ID
+						</Button>
+					}
+				/>
+				{oneColorAccess === "ready" ? <OneColorReceiveDialog /> : null}
 			</div>
+			{authorityStatus ? (
+				<p className="text-primary text-sm wrap-anywhere" role="status">
+					{authorityStatus}
+				</p>
+			) : null}
 			{created ? (
 				<Notice role="status" title="Token created">
 					<span className="wrap-anywhere">{created.message}</span>
@@ -59,10 +77,7 @@ export function TokensSection() {
 					title="Unlock your wallet to see your tokens"
 				/>
 			) : (
-				<>
-					<TokenGrid />
-					{oneColor ? <OneColorGrid /> : null}
-				</>
+				<WalletTokenList />
 			)}
 		</div>
 	);

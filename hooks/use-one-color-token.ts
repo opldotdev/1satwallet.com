@@ -61,12 +61,12 @@ export const oneColorTokenState = (
 
 /** The token page's asset: see `oneColorTokenState`. */
 export function useOneColorToken(assetId: string) {
-	const { chain, identityKey, services } = useWalletToolbox();
+	const { chain, connectionMode, identityKey, services } = useWalletToolbox();
 	const balances = useOneColorBalances();
 	const held = balances.data?.some((t) => t.assetId === assetId) ?? false;
 	const info = useQuery({
 		queryKey: [
-			...oneColorBalancesQueryKey(chain, identityKey),
+			...oneColorBalancesQueryKey(chain, identityKey, connectionMode),
 			"asset",
 			assetId,
 		],

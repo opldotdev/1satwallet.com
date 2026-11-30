@@ -251,6 +251,52 @@ export const listOneColorHoldings = async (
 	}));
 };
 
+/** BRC-207's app-facing view of every token output the wallet's color module holds. */
+export const COLOR_ASSETS_VIEW = "p color assets";
+
+/** Outputs read per page of the app-facing view. */
+const VIEW_PAGE = 1000;
+
+/**
+ * Every token output an external wallet's color module holds, read the way
+ * any app reads it (BRC-207 `p color assets`): paged `listOutputs` with
+ * locking scripts. The view's `spendable` is the module's state, so a
+ * reserved output is not spendable, as in the toolbox listing. A wallet
+ * without a color module rejects the basket, and that error is thrown as it
+ * came, so the page can say what the wallet said.
+ */
+export const listOneColorAppHoldings = async (
+	wallet: Pick<WalletInterface, "listOutputs">,
+): Promise<HoldingOutput[]> => {
+	// Keyed by outpoint: a page can shift while the next one is read.
+	const held = new Map<string, HoldingOutput>();
+	for (let offset = 0; ; ) {
+		const { outputs, totalOutputs } = await wallet.listOutputs({
+			basket: COLOR_ASSETS_VIEW,
+			include: "locking scripts",
+			limit: VIEW_PAGE,
+			offset,
+		});
+		const before = held.size;
+		for (const { outpoint, lockingScript, spendable } of outputs)
+			held.set(outpoint, { outpoint, lockingScript, spendable });
+		// A short page is the last; a longer one means the wallet ignored the
+		// limit and answered with everything.
+		if (outputs.length !== VIEW_PAGE) break;
+		if (held.size === before)
+			throw new Error(
+				"The wallet returned the same 1Color outputs again instead of the next page.",
+			);
+		offset += outputs.length;
+		if (typeof totalOutputs === "number" && offset >= totalOutputs) break;
+		if (offset >= LISTING_LIMIT)
+			throw new Error(
+				`The wallet holds more than ${LISTING_LIMIT.toLocaleString()} 1Color outputs; only that many can be read.`,
+			);
+	}
+	return [...held.values()];
+};
+
 /** The deploy's display fields as the list shows them. */
 export const assetInfoFromMetadata = (
 	meta: OneColorMetadata | undefined,
@@ -306,22 +352,31 @@ export const getOneColorAssetInfo = (
 };
 
 /**
- * The wallet's 1Color balances, one per asset held, with display fields. An
- * asset whose deploy cannot be read is listed with a placeholder 0 decimals,
+ * The wallet's 1Color balances, one per asset held, with display fields:
+ * the website's own wallet through its toolbox listing, an external wallet
+ * through the app-facing view. An asset whose deploy cannot be read is listed with a placeholder 0 decimals,
  * no symbol and `infoUnreadable`; the failure is logged in full.
  */
 export const getOneColorBalances = async (
 	ctx: OneSatContext,
+	source: "built-in" | "external" = "built-in",
 ): Promise<OneColorBalance[]> => {
 	const holdings = [
 		...aggregateOneColorHoldings(
-			await listOneColorHoldings(ctx.wallet),
+			source === "built-in"
+				? await listOneColorHoldings(ctx.wallet)
+				: await listOneColorAppHoldings(ctx.wallet),
 		).values(),
 	];
-	const statuses = await findSpendingStatuses(
-		ctx.wallet,
-		holdings.flatMap((h) => h.reservedOutputs.map((r) => r.outpoint)),
-	);
+	// An external wallet's action history is its own: its reserved outputs
+	// are counted as pending, the side that never hides tokens.
+	const statuses =
+		source === "built-in"
+			? await findSpendingStatuses(
+					ctx.wallet,
+					holdings.flatMap((h) => h.reservedOutputs.map((r) => r.outpoint)),
+				)
+			: new Map<string, ActionStatus>();
 	return Promise.all(
 		holdings.map(async ({ reservedOutputs, ...h }) => {
 			let info: OneColorAssetInfo & { infoUnreadable?: true };

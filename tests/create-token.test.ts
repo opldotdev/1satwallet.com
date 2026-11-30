@@ -143,33 +143,41 @@ describe("Tokens section", () => {
 			"components/wallet/one-color-grid.tsx",
 			"components/wallet/token-row.tsx",
 			"components/wallet/tokens-section.tsx",
+			"components/wallet/wallet-token-list.tsx",
 			"components/wallet/create-token.tsx",
 		]) {
 			assert.doesNotMatch(read(file), /\/market/, file);
 		}
-		assert.match(
-			read("components/wallet/token-grid.tsx"),
-			/href=\{tokenDetailHref\("bsv21", token\.id\)\}/,
-		);
-		assert.match(
-			read("components/wallet/one-color-grid.tsx"),
-			/href=\{tokenDetailHref\("1color", token\.assetId\)\}/,
-		);
+		const list = read("components/wallet/wallet-token-list.tsx");
+		assert.match(list, /href: tokenDetailHref\("bsv21", token\.id\)/);
+		assert.match(list, /href: tokenDetailHref\("1color", token\.assetId\)/);
 	});
 
 	it("offers Retry on a failed BSV-21 read and shows one spendable amount", () => {
 		const grid = read("components/wallet/token-grid.tsx");
+		const list = read("components/wallet/wallet-token-list.tsx");
 		assert.match(grid, /<Button onClick=\{refreshBalance\} variant="outline">/);
 		assert.match(grid, /state\.kind === "error"/);
+		assert.match(
+			list,
+			/<ProtocolStatus key="bsv21" onRetry=\{refreshBalance\}/,
+		);
+		assert.match(
+			list,
+			/amount: formatBsv21Amount\(bsv21Spendable\(token\), token\.dec\)/,
+		);
 		for (const file of [
 			"components/wallet/token-grid.tsx",
+			"components/wallet/wallet-token-list.tsx",
 			"components/wallet/bsv21-detail.tsx",
 		]) {
-			const source = read(file);
 			// @1sat/actions reads spendable outputs only: nothing is pending.
-			assert.doesNotMatch(source, /all\.(pending|confirmed)/, file);
-			assert.match(source, /<Bsv21Unreadable state=\{bsv21State\} \/>/, file);
+			assert.doesNotMatch(read(file), /all\.(pending|confirmed)/, file);
 		}
+		assert.match(
+			read("components/wallet/bsv21-detail.tsx"),
+			/<Bsv21Unreadable state=\{bsv21State\} \/>/,
+		);
 		assert.match(grid, /const balance = bsv21Spendable\(token\);/);
 		assert.match(
 			read("components/wallet/bsv21-detail.tsx"),
@@ -177,15 +185,19 @@ describe("Tokens section", () => {
 		);
 	});
 
-	it("keeps the 1Color heading through every state of its group", () => {
-		const grid = read("components/wallet/one-color-grid.tsx");
-		const group = grid.slice(
-			grid.indexOf("export default function OneColorGrid"),
+	it("lists every standard in one list, each row marked with its standard", () => {
+		const section = read("components/wallet/tokens-section.tsx");
+		const list = read("components/wallet/wallet-token-list.tsx");
+		assert.match(section, /<WalletTokenList \/>/);
+		assert.match(section, /Mint by token ID/);
+		assert.match(section, /<CreateToken onCreated=\{setCreated\} \/>/);
+		assert.doesNotMatch(section, /OneColorGrid|TokenGrid/);
+		assert.match(list, /<section aria-labelledby="tokens-list"/);
+		assert.match(list, /protocol=\{row\.protocol\}/);
+		assert.match(
+			read("components/wallet/token-row.tsx"),
+			/<ProtocolBadge protocol=\{protocol\} \/>/,
 		);
-		assert.match(group, /content = <TokenRowsSkeleton \/>;/);
-		assert.match(group, /content = <OneColorExternalWallet \/>;/);
-		assert.match(group, /<TokenGroup[\s\S]*id="tokens-1color"/);
-		assert.doesNotMatch(grid, /<OneColorGate/);
 	});
 
 	it("links the market from a BSV-21 token's page on mainnet only", () => {

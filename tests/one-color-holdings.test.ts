@@ -22,6 +22,7 @@ import {
 	findSpendingStatuses,
 	getOneColorAssetInfo,
 	getOneColorBalances,
+	listOneColorAppHoldings,
 	listOneColorHoldings,
 	oneColorTicker,
 	pendingAmount,
@@ -411,6 +412,50 @@ describe("getOneColorAssetInfo", () => {
 });
 
 describe("getOneColorBalances", () => {
+	it("reads a connected wallet through the app view, never its action history, and counts reserved outputs as pending", async () => {
+		const { tx, assetId } = deployWithMetadata("EXT");
+		const { services } = servicesWith(async () =>
+			Uint8Array.from(tx.toBinary()),
+		);
+		const baskets: unknown[] = [];
+		const wallet = {
+			listOutputs: async (args: { basket: string }) => {
+				baskets.push(args.basket);
+				return {
+					totalOutputs: 2,
+					outputs: [
+						{
+							outpoint: "a.0",
+							lockingScript: value(assetId, 40n),
+							spendable: true,
+						},
+						{
+							outpoint: "b.0",
+							lockingScript: value(assetId, 9n),
+							spendable: false,
+						},
+					],
+				};
+			},
+			listActions: async () => {
+				throw new Error("an external wallet's history is not read");
+			},
+		} as unknown as WalletInterface;
+		const ctx = createContext(wallet, { services, chain: "test" });
+		assert.deepEqual(await getOneColorBalances(ctx, "external"), [
+			{
+				assetId,
+				available: 40n,
+				pending: 9n,
+				authorities: 0,
+				sym: "EXT",
+				dec: 2,
+				icon: "data:image/png;base64,AQID",
+			},
+		]);
+		assert.deepEqual(baskets, ["p color assets"]);
+	});
+
 	it("a deploy that cannot be read yields a placeholder { dec: 0 } marked unreadable, retried on the next read", async () => {
 		const { tx, assetId } = deployWithMetadata("SLV");
 		let online = false;
@@ -490,8 +535,72 @@ describe("getOneColorBalances", () => {
 	});
 });
 
+describe("listOneColorAppHoldings", () => {
+	it("pages BRC-207's app-facing view until the total is read, one entry per outpoint", async () => {
+		const calls: Record<string, unknown>[] = [];
+		const output = (i: number) => ({
+			outpoint: `${i.toString(16).padStart(64, "0")}.0`,
+			satoshis: 1,
+			spendable: i % 5 !== 0,
+			lockingScript: value(`${DEPLOY_TXID}_0`, 1n),
+		});
+		const all = Array.from({ length: 2300 }, (_, i) => output(i));
+		const wallet = {
+			listOutputs: async (args: { limit: number; offset: number }) => {
+				calls.push(args);
+				// An output arrives after the first page, so the next page
+				// starts with the first page's last output again.
+				if (calls.length === 2) all.unshift(output(9999));
+				return {
+					totalOutputs: all.length,
+					outputs: all.slice(args.offset, args.offset + args.limit),
+				};
+			},
+		} as unknown as Pick<WalletInterface, "listOutputs">;
+		const held = await listOneColorAppHoldings(wallet);
+		assert.deepEqual(
+			calls.map((c) => [c.basket, c.include, c.limit, c.offset]),
+			[
+				["p color assets", "locking scripts", 1000, 0],
+				["p color assets", "locking scripts", 1000, 1000],
+				["p color assets", "locking scripts", 1000, 2000],
+			],
+		);
+		// Every original output once; the one that arrived mid-read waits for the next read.
+		assert.equal(held.length, 2300);
+		assert.equal(new Set(held.map((h) => h.outpoint)).size, 2300);
+		assert.equal(held[0].spendable, false);
+	});
+
+	it("fails rather than undercount when the wallet ignores the offset", async () => {
+		const page = Array.from({ length: 1000 }, (_, i) => ({
+			outpoint: `${i.toString(16).padStart(64, "0")}.0`,
+			satoshis: 1,
+			spendable: true,
+			lockingScript: value(`${DEPLOY_TXID}_0`, 1n),
+		}));
+		const wallet = {
+			listOutputs: async () => ({ totalOutputs: 2500, outputs: page }),
+		} as unknown as Pick<WalletInterface, "listOutputs">;
+		await assert.rejects(
+			listOneColorAppHoldings(wallet),
+			/same 1Color outputs again/,
+		);
+	});
+
+	it("throws the wallet's own refusal, unchanged", async () => {
+		const refusal = new Error("Unsupported P-module scheme: p color");
+		const wallet = {
+			listOutputs: async () => {
+				throw refusal;
+			},
+		} as unknown as Pick<WalletInterface, "listOutputs">;
+		await assert.rejects(listOneColorAppHoldings(wallet), (e) => e === refusal);
+	});
+});
+
 describe("1Color surfaces per chain", () => {
-	it("the holdings query runs only on testnet, for the built-in wallet", () => {
+	it("the holdings query runs only on testnet, for the built-in or a connected wallet", () => {
 		const ready = {
 			chain: "test" as const,
 			connectionMode: "built-in" as const,
@@ -502,7 +611,7 @@ describe("1Color surfaces per chain", () => {
 		assert.equal(isOneColorQueryEnabled({ ...ready, chain: "main" }), false);
 		assert.equal(
 			isOneColorQueryEnabled({ ...ready, connectionMode: "external" }),
-			false,
+			true,
 		);
 		assert.equal(
 			isOneColorQueryEnabled({ ...ready, connectionMode: "none" }),
@@ -513,24 +622,35 @@ describe("1Color surfaces per chain", () => {
 			isOneColorQueryEnabled({ ...ready, identityKey: null }),
 			false,
 		);
-		assert.deepEqual(oneColorBalancesQueryKey("test", "02ab"), [
+		assert.deepEqual(oneColorBalancesQueryKey("test", "02ab", "external"), [
 			"one-color",
 			"test",
 			"02ab",
+			"external",
 		]);
 	});
 
-	it("1Color is a group of the Tokens section and its routes exist on testnet only", () => {
-		// One Tokens tab on both chains; the 1Color group shows on testnet only.
+	it("1Color rows join the Tokens list on testnet only and its routes exist on testnet only", () => {
+		// One Tokens tab on both chains; 1Color rows show on testnet only.
 		for (const chain of ["main", "test"] as const) {
 			assert.ok(walletTabsFor(chain).some((tab) => tab.value === "tokens"));
 		}
-		const section = readFileSync(
-			new URL("../components/wallet/tokens-section.tsx", import.meta.url),
+		const list = readFileSync(
+			new URL("../components/wallet/wallet-token-list.tsx", import.meta.url),
 			"utf8",
 		);
-		assert.match(section, /const oneColor = isOneColorAvailable\(chain\);/);
-		assert.match(section, /\{oneColor \? <OneColorGrid \/> : null\}/);
+		assert.match(
+			list,
+			/oneColorAccess === "ready" \|\| oneColorAccess === "external"/,
+		);
+		const grid = readFileSync(
+			new URL("../components/wallet/one-color-grid.tsx", import.meta.url),
+			"utf8",
+		);
+		assert.match(
+			grid,
+			/if \(!isOneColorAvailable\(chain\)\) return "unavailable";/,
+		);
 		assert.equal(isRouteAvailableOn("test", "/wallet/1color"), true);
 		assert.equal(isRouteAvailableOn("test", "/wallet/1color/abc_0"), true);
 		assert.equal(isRouteAvailableOn("main", "/wallet/1color"), false);
@@ -538,13 +658,21 @@ describe("1Color surfaces per chain", () => {
 		assert.equal(isRouteAvailableOn("main", "/wallet/1colorx"), true);
 	});
 
-	it("an external wallet's 1Color holdings read as managed by that wallet", () => {
-		const grid = readFileSync(
-			new URL("../components/wallet/one-color-grid.tsx", import.meta.url),
+	it("a connected wallet's 1Color tokens are listed, and its token page is read-only", () => {
+		const list = readFileSync(
+			new URL("../components/wallet/wallet-token-list.tsx", import.meta.url),
 			"utf8",
 		);
-		assert.match(grid, /connectionMode === "external"/);
-		assert.match(grid, /capability: "provider-managed"/);
-		assert.match(grid, /describeAssetSurface\(/);
+		assert.doesNotMatch(list, /provider-managed|Managed by/);
+		assert.match(
+			list,
+			/Your wallet didn't share its 1Color tokens: \$\{oneColor\.error\.message\}/,
+		);
+		const detail = readFileSync(
+			new URL("../components/wallet/one-color-detail.tsx", import.meta.url),
+			"utf8",
+		);
+		assert.match(detail, /readOnly=\{access === "external"\}/);
+		assert.match(detail, /\{readOnly \? null : \(/);
 	});
 });
