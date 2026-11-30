@@ -26,19 +26,16 @@ export function TestnetFaucetLink() {
 }
 
 /**
- * Wallet home's only sync surface: a notice while a check of the built-in
- * wallet has failed, with Retry and the full status (Diagnostics). The rows
- * themselves live on Diagnostics, one tap from the header's status dot.
+ * Wallet home's only sync surface: a notice while the built-in wallet's sync
+ * has an error (start-up, any check, or the balance), with Retry and the full
+ * status (Diagnostics). The rows themselves live on Diagnostics, one tap from
+ * the header's status dot.
  */
 export function WalletSyncAlert() {
-	const { connectionMode, hasActiveSync, syncTasks, syncWallet } =
+	const { connectionMode, hasActiveSync, syncStatus, syncWallet } =
 		useWalletToolbox();
-	if (connectionMode !== "built-in") return null;
-	const failed = Object.values(syncTasks).filter(
-		(task) => task.status === "failed",
-	);
-	if (failed.length === 0) return null;
-	const reason = failed.find((task) => task.error)?.error;
+	if (connectionMode !== "built-in" || !syncStatus.error) return null;
+	const reason = syncStatus.error;
 	return (
 		<Notice title="Wallet sync failed" tone="danger">
 			<div className="flex flex-col items-start gap-3">

@@ -92,16 +92,16 @@ export async function publicProfileClaimFromWallet(
 }
 
 /**
- * OrdFS metadata of the ordinal a BAP image value names, so a Theme Token is
- * drawn as one. Undefined for a URL. A failed read is reported and the
- * ordinal is drawn from its content, as before.
+ * OrdFS metadata of the ordinal an image reference points at, so callers can
+ * tell a Theme Token from an image. Throws when the lookup fails, after
+ * reporting it, so a query can retry instead of caching "not a theme".
  */
-export async function imageReferenceMetadata(
+export async function fetchImageReferenceMetadata(
 	value: string,
 	chain: "main" | "test",
-): Promise<OrdfsMetadata | null | undefined> {
+): Promise<OrdfsMetadata | null> {
 	const origin = imageReferenceOrigin(value);
-	if (!origin) return undefined;
+	if (!origin) return null;
 	try {
 		return await createStackServices(chain).ordfs.getMetadata(origin);
 	} catch (error) {
@@ -115,6 +115,18 @@ export async function imageReferenceMetadata(
 				reason: error instanceof Error ? error.message : String(error),
 			},
 		});
+		throw error;
+	}
+}
+
+/** Like fetchImageReferenceMetadata, but a failed lookup gives undefined. */
+export async function imageReferenceMetadata(
+	value: string,
+	chain: "main" | "test",
+): Promise<OrdfsMetadata | null | undefined> {
+	try {
+		return await fetchImageReferenceMetadata(value, chain);
+	} catch {
 		return undefined;
 	}
 }

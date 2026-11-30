@@ -4,6 +4,7 @@ import { testWalletA } from "./support/env";
 import { containing, type Locator, pattern } from "./support/page-query";
 import {
 	CHAIN_TIMEOUT,
+	closeWalletStatus,
 	openWalletStatus,
 	readDepositAddress,
 	sectionLink,
@@ -419,6 +420,7 @@ async function syncUntilOnHistory<A>(
 			},
 			CHAIN_TIMEOUT,
 		);
+		await closeWalletStatus(browser);
 		await browser.click(sectionLink("History"));
 		await browser.waitFor(
 			"the History tab",

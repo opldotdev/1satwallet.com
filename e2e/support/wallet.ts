@@ -127,6 +127,19 @@ export async function openWalletStatus(browser: Browser) {
 }
 
 /**
+ * Leaves Diagnostics for the page that opened it. Diagnostics is a sub-page
+ * with no wallet tabs, so this goes back through history rather than a tab.
+ */
+export async function closeWalletStatus(browser: Browser) {
+	await browser.evaluate(() => history.back(), null);
+	await browser.waitFor(
+		"the page that opened Diagnostics",
+		() => location.pathname !== "/wallet/diagnostics",
+		null,
+	);
+}
+
+/**
  * Wallet home is usable: balance rendered and the first sync of both address
  * kinds done: the legacy deposit addresses ("addresses") and the built-in
  * wallet's own BRC-29 Receive addresses ("receive-addresses"), where a fresh
@@ -177,7 +190,7 @@ export async function waitForWalletReady(browser: Browser) {
 		}, selector);
 		if (failed !== null) throw new Error(`${task} sync failed: ${failed}`);
 	}
-	await browser.click(sectionLink("Wallet"));
+	await closeWalletStatus(browser);
 	await browser.waitFor(
 		"wallet home",
 		() => location.pathname === "/wallet",

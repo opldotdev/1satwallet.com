@@ -57,7 +57,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ProfileImagePicker } from "@/components/wallet/profile-image-picker";
 import { useStackFeatures } from "@/lib/hooks/use-stack-features";
 import {
-	imageReferenceMetadata,
+	fetchImageReferenceMetadata,
 	profileEditorPreviewUrl,
 } from "@/lib/p2p-public-profile";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
@@ -139,7 +139,7 @@ function ProfileImageField({
 	const origin = error ? undefined : imageReferenceOrigin(value);
 	const metadataQuery = useQuery({
 		queryKey: ["bap-image-metadata", chain, origin],
-		queryFn: () => imageReferenceMetadata(value, chain),
+		queryFn: () => fetchImageReferenceMetadata(value, chain),
 		enabled: Boolean(origin),
 		staleTime: Number.POSITIVE_INFINITY,
 	});

@@ -29,13 +29,11 @@ export function WalletHeader() {
 		providerType,
 		disconnectExternalWallet,
 		hasActiveSync,
-		syncTasks,
+		syncStatus,
 	} = useWalletToolbox();
-	// The dot turns red while a sync of the built-in wallet has failed; it
+	// The dot turns red while the built-in wallet's sync has an error; it
 	// opens Diagnostics, where each check and Sync now live.
-	const syncFailed =
-		connectionMode === "built-in" &&
-		Object.values(syncTasks).some((task) => task.status === "failed");
+	const syncFailed = connectionMode === "built-in" && Boolean(syncStatus.error);
 	const { play } = useSound();
 	const chain = useWalletChain();
 	const pathname = usePathname();
