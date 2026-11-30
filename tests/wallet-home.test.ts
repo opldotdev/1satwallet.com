@@ -68,7 +68,10 @@ describe("wallet home amount parsing", () => {
 			assert.doesNotMatch(status, gone);
 		}
 		assert.match(home, /<WalletSyncAlert \/>/);
-		assert.match(status, /connectionMode !== "built-in"\) return null/);
+		assert.match(
+			status,
+			/connectionMode !== "built-in" \|\| !syncStatus\.error\) return null/,
+		);
 		assert.match(status, /href="\/wallet\/diagnostics"/);
 		const diagnostics = read("app/(main)/wallet/diagnostics/page.tsx");
 		assert.match(diagnostics, /<WalletConnectionStatus \/>/);
