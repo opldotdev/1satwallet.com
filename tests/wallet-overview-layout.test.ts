@@ -34,15 +34,12 @@ describe("wallet overview on phones", () => {
 		assert.match(phone, /\.amount \{[^}]*letter-spacing: -0\.03em;/);
 	});
 
-	it("uses a 12px eyebrow and 56px rows on a 24px | 1fr | auto grid", () => {
+	it("uses a 12px eyebrow and keeps no rows the tabs already cover", () => {
 		assert.match(
 			css,
 			/\.eyebrow \{[^}]*font-size: 12px;[^}]*letter-spacing: 0\.08em;/,
 		);
-		assert.match(
-			css,
-			/\.assetRow,\s*\.activity,\s*\.serviceRow \{[^}]*grid-template-columns: 24px minmax\(0, 1fr\) auto;[^}]*min-height: 56px;[^}]*padding: 12px 0;/,
-		);
+		assert.doesNotMatch(css, /\.assetRow|\.activity|\.serviceRow|\.identity/);
 	});
 
 	it("keeps spacing on the 4/8/12/16/24/32 scale and type at 12px or more", () => {

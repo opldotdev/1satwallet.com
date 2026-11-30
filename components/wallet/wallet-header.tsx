@@ -28,7 +28,14 @@ export function WalletHeader() {
 		isInitializing,
 		providerType,
 		disconnectExternalWallet,
+		hasActiveSync,
+		syncTasks,
 	} = useWalletToolbox();
+	// The dot turns red while a sync of the built-in wallet has failed; it
+	// opens Diagnostics, where each check and Sync now live.
+	const syncFailed =
+		connectionMode === "built-in" &&
+		Object.values(syncTasks).some((task) => task.status === "failed");
 	const { play } = useSound();
 	const chain = useWalletChain();
 	const pathname = usePathname();
@@ -54,6 +61,7 @@ export function WalletHeader() {
 							: providerType === "embedded"
 								? "Mobile wallet"
 								: "Wallet connected";
+	const statusLabel = syncFailed ? `${label}, sync failed` : label;
 	return (
 		<PageHeader className="min-h-11 items-start">
 			<div className="flex min-w-0 items-start gap-1">
@@ -87,17 +95,22 @@ export function WalletHeader() {
 				</div>
 			</div>
 			<div className="flex shrink-0 items-center gap-1 md:gap-2">
-				<span
-					className="flex size-11 items-center justify-center md:size-9"
-					role="status"
-					title={label}
+				<Link
+					aria-describedby="wallet-status-label"
+					aria-label="Wallet status"
+					className="flex size-11 items-center justify-center rounded-md hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:size-9"
+					href="/wallet/diagnostics"
+					onClick={() => play("click")}
+					title={statusLabel}
 				>
 					<span
 						aria-hidden="true"
-						className={`size-2 rounded-full ${isInitialized ? "bg-success" : "bg-muted-foreground"}`}
+						className={`size-2 rounded-full ${!isInitialized ? "bg-muted-foreground" : syncFailed ? "bg-destructive" : "bg-success"} ${hasActiveSync ? "motion-safe:animate-pulse" : ""}`}
 					/>
-					<span className="sr-only">{label}</span>
-				</span>
+					<span className="sr-only" id="wallet-status-label" role="status">
+						{statusLabel}
+					</span>
+				</Link>
 				{isInitialized && connectionMode === "external" ? (
 					<Button
 						className="max-md:min-w-11"

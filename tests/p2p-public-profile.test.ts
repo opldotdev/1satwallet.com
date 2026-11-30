@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { OrdfsMetadata } from "@1sat/types";
 import {
 	profileEditorPreviewUrl,
 	publicDisplayName,
@@ -30,6 +31,31 @@ describe("public profile claims", () => {
 		assert.equal(publicDisplayName("Alice\nAdmin"), undefined);
 		assert.equal(publicDisplayName("A".repeat(80)), "A".repeat(64));
 		assert.equal(publicDisplayName("   "), undefined);
+	});
+});
+
+describe("Theme Token profile art", () => {
+	const origin = "ab".repeat(32);
+	const theme = {
+		contentType: "ord-fs/json",
+		map: { app: "theme-token", name: "metalens" },
+	} as unknown as OrdfsMetadata;
+	it("draws a Theme Token from its share image, not its package directory", () => {
+		const og = `https://themetoken.dev/og/${origin}_1.png?v=2`;
+		assert.equal(
+			profileEditorPreviewUrl(`1sat://${origin}.1`, "main", theme),
+			og,
+		);
+		assert.equal(publicImageUrl(`1sat://${origin}.1`, "main", theme), og);
+	});
+	it("still draws any other ordinal from its content", () => {
+		const image = {
+			contentType: "image/png",
+		} as unknown as OrdfsMetadata;
+		assert.equal(
+			profileEditorPreviewUrl(`1sat://${origin}.1`, "main", image),
+			`https://api.1sat.app/content/${origin}_1`,
+		);
 	});
 });
 

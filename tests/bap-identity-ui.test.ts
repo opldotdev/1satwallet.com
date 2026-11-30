@@ -68,7 +68,10 @@ describe("bap profile editor", () => {
 		assert.match(bapSource, /field: "banner", label: "Banner"/);
 		assert.match(bapSource, /Pick from my ordinals/);
 		assert.match(bapSource, /<ProfileImagePicker/);
-		assert.match(bapSource, /profileEditorPreviewUrl\(value, chain\)/);
+		assert.match(
+			bapSource,
+			/profileEditorPreviewUrl\(value, chain, metadataQuery\.data\)/,
+		);
 		assert.doesNotMatch(bapSource, /publicImageUrl/);
 		assert.match(bapSource, /validateBapProfile\(draft, baseline\)/);
 	});

@@ -4,6 +4,7 @@ import { testWalletA } from "./support/env";
 import { containing, type Locator, pattern } from "./support/page-query";
 import {
 	CHAIN_TIMEOUT,
+	openWalletStatus,
 	readDepositAddress,
 	sectionLink,
 	walletTest,
@@ -396,7 +397,7 @@ async function finishPayment(browser: Browser) {
 const SYNC_TRY = 30_000;
 
 /**
- * Runs Sync now on wallet home and opens History, until `done(arg)` holds
+ * Runs Sync now on Diagnostics and opens History, until `done(arg)` holds
  * there or two chain timeouts pass. History is opened afresh after each
  * sync, so its lists are read again. Tab taps keep the wallet unlocked.
  */
@@ -409,12 +410,7 @@ async function syncUntilOnHistory<A>(
 ) {
 	const deadline = Date.now() + 2 * CHAIN_TIMEOUT;
 	for (;;) {
-		await browser.click(sectionLink("Wallet"));
-		await browser.waitFor(
-			"wallet home",
-			() => location.pathname === "/wallet",
-			null,
-		);
+		await openWalletStatus(browser);
 		await browser.click(
 			{
 				role: "button",

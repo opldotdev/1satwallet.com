@@ -12,7 +12,7 @@ import { WalletConnectCarousel } from "@/components/wallet/wallet-connect-carous
 import { WalletHomeActions } from "@/components/wallet/wallet-home-actions";
 import {
 	TestnetFaucetLink,
-	WalletHomeStatus,
+	WalletSyncAlert,
 } from "@/components/wallet/wallet-home-status";
 import { WalletLocks } from "@/components/wallet/wallet-locks";
 import { PRIVACY_MODE_KEY } from "@/lib/constants";
@@ -195,8 +195,8 @@ function ConnectedWalletHome() {
 					</Notice>
 				)}
 			</MainnetOnly>
+			<WalletSyncAlert />
 			<WalletLocks />
-			<WalletHomeStatus />
 		</div>
 	);
 }

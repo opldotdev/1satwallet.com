@@ -53,10 +53,30 @@ describe("wallet home amount parsing", () => {
 		);
 	});
 
-	it("does not collapse asset rows into a generic Unavailable label", () => {
+	it("keeps wallet home to the balance, its actions and locks", () => {
+		const home = read("components/wallet/wallet-home.tsx");
 		const status = read("components/wallet/wallet-home-status.tsx");
-		assert.match(status, /describeAssetSurface/);
-		assert.doesNotMatch(status, /balanceError\s*\n\s*\? "Unavailable"/);
+		// The tabs already open Ordinals, Tokens, OpNS and History; sync
+		// detail and the identity key live on Diagnostics.
+		for (const gone of [
+			/Assets/,
+			/Open history/,
+			/Wallet connection/,
+			/BRC-100/,
+		]) {
+			assert.doesNotMatch(home, gone);
+			assert.doesNotMatch(status, gone);
+		}
+		assert.match(home, /<WalletSyncAlert \/>/);
+		assert.match(status, /connectionMode !== "built-in"\) return null/);
+		assert.match(status, /href="\/wallet\/diagnostics"/);
+		const diagnostics = read("app/(main)/wallet/diagnostics/page.tsx");
+		assert.match(diagnostics, /<WalletConnectionStatus \/>/);
+		assert.match(diagnostics, /<WalletIdentityKey \/>/);
+		assert.match(
+			read("components/wallet/wallet-header.tsx"),
+			/href="\/wallet\/diagnostics"/,
+		);
 		assert.match(read("components/nav-user.tsx"), /switchWallet/);
 		assert.match(read("components/wallet/wallet-token-list.tsx"), /bsv21State/);
 		assert.match(

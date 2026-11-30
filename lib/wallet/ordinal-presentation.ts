@@ -35,9 +35,20 @@ function metadataText(
 	return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
-function isThemeToken(metadata: OrdfsMetadata | null | undefined): boolean {
+/** OrdFS marks a Theme Token package with `app: theme-token` in its map. */
+export function isThemeToken(
+	metadata: OrdfsMetadata | null | undefined,
+): boolean {
 	const app = metadataText(metadata, "app");
 	return app?.toLowerCase().replace(/[-_\s]/g, "") === THEME_TOKEN_APP;
+}
+
+/**
+ * The picture of a Theme Token: its themetoken.dev share image. A package is
+ * an `ord-fs/json` directory, so its OrdFS content URL draws nothing.
+ */
+export function themeTokenArtworkUrl(origin: string): string {
+	return `https://themetoken.dev/og/${toUrlOutpoint(origin)}.png?v=2`;
 }
 
 /** Resolve sparse wallet tags against canonical OrdFS metadata for display. */
@@ -61,7 +72,7 @@ export function getOrdinalPresentation(
 			contentType,
 			originOutpoint,
 			href: `https://themetoken.dev/preview/${originOutpoint}`,
-			artworkUrl: `https://themetoken.dev/og/${originOutpoint}.png?v=2`,
+			artworkUrl: themeTokenArtworkUrl(originOutpoint),
 		};
 	}
 
