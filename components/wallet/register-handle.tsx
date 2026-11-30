@@ -23,6 +23,7 @@ import {
 } from "@/lib/wallet/handle-registration";
 import {
 	type HandleSuggestion,
+	SUGGESTION_CHECK_TIMEOUT_MS,
 	suggestAvailableHandles,
 } from "@/lib/wallet/handle-suggestions";
 import { formatHandle } from "@/lib/wallet/handles";
@@ -179,7 +180,7 @@ export function RegisterHandle() {
 	const { handleDomain, handleRegistration } = endpointsOf(chain);
 	const builtIn = connectionMode === "built-in" && !!wallet && !!identityKey;
 	const current =
-		checked && checked.name === normalizeHandleUsername(name)
+		checked && checked.name === (normalizeHandleUsername(name) ?? name)
 			? checked.availability
 			: null;
 
@@ -193,7 +194,10 @@ export function RegisterHandle() {
 				domain: handleDomain,
 				count: IDEA_COUNT,
 				shown: shownIdeas.current,
-				check: (idea) => checkHandleAvailability(idea, chain, identityKey),
+				check: (idea) =>
+					checkHandleAvailability(idea, chain, identityKey, {
+						timeoutMs: SUGGESTION_CHECK_TIMEOUT_MS,
+					}),
 			});
 			if (request !== ideasRequest.current) return;
 			for (const idea of next) shownIdeas.current.add(idea.name);
@@ -258,12 +262,14 @@ export function RegisterHandle() {
 		try {
 			await registerHandle(target, { wallet, chain, identityKey }, { ownName });
 			play("success");
-			setName("");
-			setChecked(null);
-			setExisting(null);
+			// The handle list replaces this form once it refetches, so the
+			// form keeps its state until then rather than flashing back.
 			await queryClient.invalidateQueries({
 				queryKey: walletHandlesQueryKey(chain, identityKey),
 			});
+			setName("");
+			setChecked(null);
+			setExisting(null);
 		} catch (caught) {
 			console.error(`[handles] ${kind} failed`, { chain, error: caught });
 			if (
@@ -271,16 +277,17 @@ export function RegisterHandle() {
 				caught.code === "accountHasHandle" &&
 				caught.existing
 			) {
+				// Not a failure: the account already has its one handle.
 				setExisting(caught.existing);
-			} else {
-				setError(
-					caught instanceof HandleRegistrationError
-						? caught.message
-						: kind === "restore"
-							? "The handle couldn't be restored. Try again."
-							: "The handle couldn't be registered. Try again.",
-				);
+				return;
 			}
+			setError(
+				caught instanceof HandleRegistrationError
+					? caught.message
+					: kind === "restore"
+						? "The handle couldn't be restored. Try again."
+						: "The handle couldn't be registered. Try again.",
+			);
 			play("error");
 		} finally {
 			setBusy(null);

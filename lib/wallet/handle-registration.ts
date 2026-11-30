@@ -119,6 +119,20 @@ export const allowsRegistration = (a: HandleAvailability | null): boolean =>
 
 type Fetch = typeof fetch;
 
+/** How long one request to a handle host may take before it is abandoned. */
+export const HANDLE_HOST_TIMEOUT_MS = 10_000;
+
+/** `base`, with every request aborted after `ms` (on top of any caller signal). */
+function timed(base: Fetch, ms: number): Fetch {
+	return ((url, init) => {
+		const deadline = AbortSignal.timeout(ms);
+		const signal = init?.signal
+			? AbortSignal.any([init.signal, deadline])
+			: deadline;
+		return base(url, { ...init, signal });
+	}) as Fetch;
+}
+
 /**
  * Asks the handle host's BRC-169 resolver for `@name@<domain>`. The host
  * doesn't resolve a name nobody holds, so a 404 from its resolve endpoint
@@ -128,7 +142,7 @@ export async function checkHandleAvailability(
 	input: string,
 	chain: Chain,
 	identityKey: string,
-	deps: { fetch?: Fetch } = {},
+	deps: { fetch?: Fetch; timeoutMs?: number } = {},
 ): Promise<HandleAvailability> {
 	const username = normalizeHandleUsername(input);
 	if (!username) return { kind: "invalid" };
@@ -136,7 +150,10 @@ export async function checkHandleAvailability(
 		handle: username,
 		domain: endpointsOf(chain).handleDomain,
 	});
-	const base = deps.fetch ?? fetch;
+	const base = timed(
+		deps.fetch ?? fetch,
+		deps.timeoutMs ?? HANDLE_HOST_TIMEOUT_MS,
+	);
 	let last: { url: string; status: number } | null = null;
 	const recording: Fetch = (async (url, init) => {
 		const response = await base(url, init);
@@ -273,7 +290,7 @@ export async function skeinHostOf(
 	const url = `https://${domain}${SKEIN_HOST_PATH}`;
 	let response: Response;
 	try {
-		response = await (deps.fetch ?? fetch)(url);
+		response = await timed(deps.fetch ?? fetch, HANDLE_HOST_TIMEOUT_MS)(url);
 	} catch (error) {
 		console.error("[handles] reading the skein host failed; using the domain", {
 			url,
@@ -337,7 +354,10 @@ export async function skeinCertifierKeyOf(
 		`Couldn't read which key certifies ${name}'s handles (${reason}), so nothing was registered. Try again later.`;
 	let response: Response;
 	try {
-		response = await (deps.fetch ?? fetch)(manifest);
+		response = await timed(
+			deps.fetch ?? fetch,
+			HANDLE_HOST_TIMEOUT_MS,
+		)(manifest);
 	} catch (error) {
 		console.error("[handles] reading the handle certifier failed", {
 			manifest,

@@ -249,6 +249,22 @@ describe("checkHandleAvailability", () => {
 			"invalid",
 		);
 	});
+
+	it("gives up on a host that never answers, as unknown", async () => {
+		const hanging = ((_url: string, init?: RequestInit) =>
+			new Promise<Response>((_resolve, reject) => {
+				init?.signal?.addEventListener("abort", () =>
+					reject(init.signal?.reason),
+				);
+			})) as unknown as typeof fetch;
+		const started = Date.now();
+		const a = await checkHandleAvailability("alice", "test", subject, {
+			fetch: hanging,
+			timeoutMs: 50,
+		});
+		assert.equal(a.kind, "unknown");
+		assert.ok(Date.now() - started < 2_000);
+	});
 });
 
 const mainHost = host(
