@@ -386,7 +386,9 @@ export function WalletHomeActions() {
 							</DialogDescription>
 						</DialogHeader>
 					)}
-					{sendState.status === "review" || sendState.status === "sending" ? (
+					{/* A finished send shows only its confirmation until Done. */}
+					{sendState.status === "success" ? null : sendState.status ===
+							"review" || sendState.status === "sending" ? (
 						<>
 							<DetailList>
 								<DetailRow label="Recipient" stack>

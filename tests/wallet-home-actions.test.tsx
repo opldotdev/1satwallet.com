@@ -279,6 +279,25 @@ describe("wallet home Send and Receive", () => {
 				],
 			},
 		]);
-		assert.match(document.body.textContent ?? "", /Payment sent/);
+		assertOnlyConfirmation();
 	});
+
+	it("shows only the confirmation after paying an address", async () => {
+		await mount();
+		await type("wallet-home-recipient", "1BoatSLRHtKNngkdXEeobR76b53LETtpyT");
+		await type("wallet-home-amount", "0.0001");
+		await press(button("Review payment"));
+		await press(button("Confirm and send"));
+		assert.equal(stubs.sent.length, 1);
+		assertOnlyConfirmation();
+	});
+
+	const assertOnlyConfirmation = () => {
+		const text = document.body.textContent ?? "";
+		assert.match(text, /Payment sent/);
+		assert.equal(document.getElementById("wallet-home-recipient"), null);
+		assert.equal(document.getElementById("wallet-home-amount"), null);
+		assert.equal(document.getElementById("wallet-home-memo"), null);
+		assert.doesNotMatch(text, /Review payment|Waiting to be claimed/);
+	};
 });
