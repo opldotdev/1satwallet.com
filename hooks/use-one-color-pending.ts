@@ -19,7 +19,7 @@ export function useOneColorPending(assetId: string) {
 		useWalletToolbox();
 	return useQuery({
 		queryKey: [
-			...oneColorBalancesQueryKey(chain, identityKey),
+			...oneColorBalancesQueryKey(chain, identityKey, connectionMode),
 			"pending",
 			assetId,
 		],

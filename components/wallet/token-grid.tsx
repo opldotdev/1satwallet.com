@@ -2,9 +2,9 @@
 
 import { type Bsv21Balance, getBsv21Balances } from "@1sat/actions";
 import { useQueryClient } from "@tanstack/react-query";
-import { Coins, KeyRound, Loader2, RefreshCw, Send } from "lucide-react";
+import { Coins, Loader2, RefreshCw, Send } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { type ReactNode, useCallback, useState } from "react";
+import { useCallback, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DetailList, DetailRow } from "@/components/ui/detail-list";
 import { DialogFooter } from "@/components/ui/dialog";
@@ -24,6 +24,7 @@ import { useSound } from "@/hooks/use-sound";
 import { bsv21IconSrc } from "@/lib/bsv21-icon";
 import type { Chain } from "@/lib/chain-endpoints";
 import { useBsv21Availability } from "@/lib/hooks/use-stack-features";
+import { useWalletChain } from "@/lib/hooks/use-wallet-chain";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
 import {
 	type AssetSurfaceState,
@@ -36,16 +37,7 @@ import {
 	parseBsv21Amount,
 	parseBsv21Destination,
 } from "@/lib/wallet/bsv21-actions";
-import { tokenDetailHref } from "@/lib/wallet/create-token";
-import { shortOutpoint } from "@/lib/wallet/wallet-output-utils";
 import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
-import { Bsv21AuthorityManager } from "./bsv21-authority-manager";
-import {
-	TokenGroup,
-	TokenList,
-	TokenRow,
-	TokenRowsSkeleton,
-} from "./token-row";
 
 /** A BSV-21 token's ticker: its symbol, else the start of its id. */
 export const bsv21Ticker = (token: { sym?: string; id: string }) =>
@@ -82,14 +74,20 @@ export function Bsv21Unreadable({ state }: { state: AssetSurfaceState }) {
 export const bsv21Icon = (token: Bsv21Balance, chain: Chain, size: 40 | 64) =>
 	bsv21IconSrc(token.id, token.icon, size * 2, chain);
 
-/** Says why BSV-21 sends, mints and creates are off, once the stack has answered. */
+/**
+ * Says why BSV-21 sends, mints and creates are off, once the stack has
+ * answered that it doesn't serve BSV-21. The testnet service runs without
+ * the BSV-21 indexer, so there it says so; on mainnet it is an outage.
+ */
 export function Bsv21UnavailableNotice() {
+	const chain = useWalletChain();
 	const { available, checking } = useBsv21Availability();
 	if (available || checking) return null;
 	return (
 		<Notice tone="warning">
-			The wallet service isn't offering BSV-21 right now, so sending, minting
-			and creating BSV-21 tokens is off until it is.
+			{chain === "test"
+				? "BSV-21 isn't indexed on testnet yet, so BSV-21 balances, sends, mints and creates are off here."
+				: "The wallet service isn't offering BSV-21 right now, so sending, minting and creating BSV-21 tokens is off until it is."}
 		</Notice>
 	);
 }
@@ -351,81 +349,5 @@ export function Bsv21SendDialog({
 				</DialogFooter>
 			</DialogContent>
 		</SoundDialog>
-	);
-}
-
-/**
- * The BSV-21 group of the Tokens section: one row per token, each opening
- * the token's wallet page. Minting by token ID (for an authority whose token
- * this wallet holds none of) opens from the group's heading.
- */
-export default function TokenGrid() {
-	const {
-		bsv21Tokens: tokens,
-		bsv21State,
-		chain,
-		isBalanceLoading,
-		oneSatContext,
-	} = useWalletToolbox();
-	const { available } = useBsv21Availability();
-	const [authorityStatus, setAuthorityStatus] = useState<string | null>(null);
-
-	let content: ReactNode;
-	if (isBalanceLoading) {
-		content = <TokenRowsSkeleton />;
-	} else if (bsv21State.kind !== "ready" && bsv21State.kind !== "empty") {
-		content = <Bsv21Unreadable state={bsv21State} />;
-	} else if (tokens.length === 0) {
-		content = (
-			<EmptyState
-				description="Tokens you receive or create show up here."
-				icon={Coins}
-				title="No BSV-21 tokens yet"
-			/>
-		);
-	} else {
-		content = (
-			<TokenList>
-				{tokens.map((token) => (
-					<TokenRow
-						amount={formatBsv21Amount(bsv21Spendable(token), token.dec)}
-						caption={shortOutpoint(token.id)}
-						href={tokenDetailHref("bsv21", token.id)}
-						icon={bsv21Icon(token, chain, 40)}
-						key={token.id}
-						ticker={bsv21Ticker(token)}
-					/>
-				))}
-			</TokenList>
-		);
-	}
-
-	return (
-		<TokenGroup
-			action={
-				<Bsv21AuthorityManager
-					onDone={setAuthorityStatus}
-					trigger={
-						<Button
-							disabled={!(oneSatContext && available)}
-							size="sm"
-							variant="ghost"
-						>
-							<KeyRound data-icon="inline-start" /> Mint by token ID
-						</Button>
-					}
-				/>
-			}
-			id="tokens-bsv21"
-			title="BSV-21"
-		>
-			<Bsv21UnavailableNotice />
-			{authorityStatus ? (
-				<p className="text-primary text-sm wrap-anywhere" role="status">
-					{authorityStatus}
-				</p>
-			) : null}
-			{content}
-		</TokenGroup>
 	);
 }

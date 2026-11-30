@@ -366,12 +366,15 @@ describe("1Color receive view", () => {
 		assert.match(view, /export function OneColorReceiveDialog/);
 	});
 
-	it("opens from the 1Color page", () => {
+	it("opens from the Tokens section", () => {
 		const grid = readFileSync(
-			join(process.cwd(), "components/wallet/one-color-grid.tsx"),
+			join(process.cwd(), "components/wallet/tokens-section.tsx"),
 			"utf8",
 		);
-		assert.match(grid, /<OneColorReceiveDialog \/>/);
+		assert.match(
+			grid,
+			/oneColorAccess === "ready" \? <OneColorReceiveDialog \/> : null/,
+		);
 	});
 });
 

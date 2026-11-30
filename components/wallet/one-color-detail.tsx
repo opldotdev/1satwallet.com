@@ -11,7 +11,6 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { SectionHeader } from "@/components/ui/section-header";
 import {
 	OneColorAuthorityChip,
-	OneColorExternalWallet,
 	OneColorLoading,
 	OneColorNotice,
 	useOneColorAccess,
@@ -51,10 +50,11 @@ const DIRECTION_LABEL: Record<OneColorDirection, string> = {
 };
 
 function useOverlayOrigin(assetId: string) {
-	const { chain, identityKey, colorOverlay } = useWalletToolbox();
+	const { chain, connectionMode, identityKey, colorOverlay } =
+		useWalletToolbox();
 	return useQuery({
 		queryKey: [
-			...oneColorBalancesQueryKey(chain, identityKey),
+			...oneColorBalancesQueryKey(chain, identityKey, connectionMode),
 			"overlay",
 			assetId,
 		],
@@ -276,8 +276,15 @@ function LastMintNotice({
 	);
 }
 
-function OneColorDetailBody({ assetId }: { assetId: string }) {
-	const { chain, identityKey, colorOverlay } = useWalletToolbox();
+function OneColorDetailBody({
+	assetId,
+	readOnly,
+}: {
+	assetId: string;
+	readOnly: boolean;
+}) {
+	const { chain, connectionMode, identityKey, colorOverlay } =
+		useWalletToolbox();
 	const queryClient = useQueryClient();
 	const { state, retry } = useOneColorToken(assetId);
 	const overlay = useOverlayOrigin(assetId);
@@ -358,13 +365,19 @@ function OneColorDetailBody({ assetId }: { assetId: string }) {
 	return (
 		<TokenDetailLayout
 			actions={
-				<OneColorActions
-					token={token}
-					onWriteStart={onWriteStart}
-					onSendOutcome={onSendOutcome}
-					onMinted={onMinted}
-					onMintFailed={onMintFailed}
-				/>
+				readOnly ? (
+					<p className="text-muted-foreground text-sm">
+						Send and mint this token from your connected wallet.
+					</p>
+				) : (
+					<OneColorActions
+						token={token}
+						onWriteStart={onWriteStart}
+						onSendOutcome={onSendOutcome}
+						onMinted={onMinted}
+						onMintFailed={onMintFailed}
+					/>
+				)
 			}
 			badge={<OneColorAuthorityChip authorities={token.authorities} />}
 			balance={formatBsv21Amount(token.available, token.dec)}
@@ -400,34 +413,42 @@ function OneColorDetailBody({ assetId }: { assetId: string }) {
 			}
 			ticker={ticker}
 		>
-			<OneColorPendingSends
-				token={token}
-				undelivered={undelivered}
-				onCancelOutcome={onCancelOutcome}
-			/>
-			<section
-				aria-labelledby="one-color-history"
-				className="flex flex-col gap-3"
-			>
-				<SectionHeader
-					action={
-						<Button
-							type="button"
-							variant="ghost"
-							size="sm"
-							onClick={() =>
-								void queryClient.invalidateQueries({
-									queryKey: oneColorBalancesQueryKey(chain, identityKey),
-								})
+			{readOnly ? null : (
+				<>
+					<OneColorPendingSends
+						token={token}
+						undelivered={undelivered}
+						onCancelOutcome={onCancelOutcome}
+					/>
+					<section
+						aria-labelledby="one-color-history"
+						className="flex flex-col gap-3"
+					>
+						<SectionHeader
+							action={
+								<Button
+									type="button"
+									variant="ghost"
+									size="sm"
+									onClick={() =>
+										void queryClient.invalidateQueries({
+											queryKey: oneColorBalancesQueryKey(
+												chain,
+												identityKey,
+												connectionMode,
+											),
+										})
+									}
+								>
+									<RefreshCw data-icon="inline-start" /> Refresh
+								</Button>
 							}
-						>
-							<RefreshCw data-icon="inline-start" /> Refresh
-						</Button>
-					}
-					title={<span id="one-color-history">History</span>}
-				/>
-				<OneColorHistory assetId={assetId} dec={token.dec} />
-			</section>
+							title={<span id="one-color-history">History</span>}
+						/>
+						<OneColorHistory assetId={assetId} dec={token.dec} />
+					</section>
+				</>
+			)}
 		</TokenDetailLayout>
 	);
 }
@@ -452,19 +473,21 @@ function OneColorDetailGate({ children }: { children: ReactNode }) {
 			<EmptyState icon={Coins} title="Unlock your wallet to see this token" />
 		);
 	}
-	if (access === "external") return <OneColorExternalWallet />;
 	return children;
 }
 
 /**
  * One 1Color token (testnet only): balance, Receive, Send and Mint, sends
- * waiting to be claimed, history and the token's facts. The wallet header
- * is the page's h1 and back arrow to Tokens.
+ * waiting to be claimed, history and the token's facts. A connected wallet's
+ * token is read-only here: balance and facts, since that wallet sends,
+ * mints and keeps its own history. The wallet header is the page's h1 and
+ * back arrow to Tokens.
  */
 export default function OneColorDetail({ assetId }: { assetId: string }) {
+	const access = useOneColorAccess();
 	return (
 		<OneColorDetailGate>
-			<OneColorDetailBody assetId={assetId} />
+			<OneColorDetailBody assetId={assetId} readOnly={access === "external"} />
 		</OneColorDetailGate>
 	);
 }

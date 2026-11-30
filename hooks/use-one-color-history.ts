@@ -24,7 +24,7 @@ export function useOneColorHistory(assetId: string) {
 		useWalletToolbox();
 	return useInfiniteQuery({
 		queryKey: [
-			...oneColorBalancesQueryKey(chain, identityKey),
+			...oneColorBalancesQueryKey(chain, identityKey, connectionMode),
 			"history",
 			assetId,
 		],

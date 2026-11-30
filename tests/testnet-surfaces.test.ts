@@ -196,8 +196,11 @@ describe("testnet surfaces", () => {
 		const loadingAt = grid.indexOf('if (!mounted) return "loading";');
 		assert.ok(loadingAt > 0);
 		assert.ok(loadingAt < grid.indexOf("if (!isOneColorAvailable(chain))"));
-		// The Tokens group renders nothing at all on a chain without 1Color.
-		assert.match(grid, /if \(access === "unavailable"\) return null;/);
+		// The Tokens list shows 1Color rows only once access is known.
+		assert.match(
+			read("components/wallet/wallet-token-list.tsx"),
+			/const oneColorShown =\s*oneColorAccess === "ready" \|\| oneColorAccess === "external";/,
+		);
 	});
 
 	it("drops cached 1Color holdings when the wallet identity changes", () => {

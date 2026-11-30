@@ -9,10 +9,10 @@ import {
 	waitForOpenDialog,
 	waitForSettledPage,
 } from "./support/layout";
-import type { Locator } from "./support/page-query";
+import { containing, type Locator } from "./support/page-query";
 import { CHAIN_TIMEOUT, sectionLink, walletTest } from "./support/wallet";
 
-// The Tokens section as testnet wallet A: BSV-21 and 1Color in one section,
+// The Tokens section as testnet wallet A: BSV-21 and 1Color in one list,
 // a Create token sheet that asks which standard and keeps what was typed
 // across a switch, and token rows that open the wallet's own token page,
 // never the market. Read-only: the sheet is closed before any review.
@@ -57,18 +57,18 @@ function readPicker(browser: Browser) {
 	}, null);
 }
 
-/** Every token row's href, by group. */
+/** Every token row's href, by the standard its badge names. */
 function readRows(browser: Browser) {
 	return browser.evaluate(() => {
-		const hrefs = (group: string) =>
+		const hrefs = (protocol: string) =>
 			Array.from(
 				document.querySelectorAll(
-					`section[aria-labelledby="${group}"] a[data-slot="token-row"]`,
+					`section[aria-labelledby="tokens-list"] a[data-slot="token-row"][data-protocol="${protocol}"]`,
 				),
 			).map((el) => el.getAttribute("href") ?? "");
 		return {
-			bsv21: hrefs("tokens-bsv21"),
-			oneColor: hrefs("tokens-1color"),
+			bsv21: hrefs("bsv21"),
+			oneColor: hrefs("1color"),
 			market: Array.from(
 				document.querySelectorAll('a[data-slot="token-row"]'),
 			).filter((el) => (el.getAttribute("href") ?? "").startsWith("/market"))
@@ -205,21 +205,18 @@ walletTest(
 			(result) => result.count === 0,
 		);
 
-		// Both standards' groups are on testnet, each settled past its skeleton.
+		// The one list settles past its skeleton and every standard's loading line.
 		await browser.waitFor(
-			"the BSV-21 and 1Color groups to finish loading",
-			(groups: string[]) =>
-				groups.every((group) => {
-					const section = document.querySelector(
-						`section[aria-labelledby="${group}"]`,
-					);
-					return (
-						section !== null &&
-						section.querySelector('[role="status"][aria-live="polite"]') ===
-							null
-					);
-				}),
-			["tokens-bsv21", "tokens-1color"],
+			"the token list to finish loading",
+			() => {
+				const section = document.querySelector(
+					'section[aria-labelledby="tokens-list"]',
+				);
+				return (
+					section !== null && section.querySelector('[role="status"]') === null
+				);
+			},
+			null,
 			CHAIN_TIMEOUT,
 		);
 		// Rows open the wallet's own token page, never the market.
@@ -241,7 +238,7 @@ walletTest(
 		}
 		await checkBsv21Icons(
 			browser,
-			'section[aria-labelledby="tokens-bsv21"]',
+			'a[data-protocol="bsv21"]',
 			"/wallet/tokens",
 			problems,
 		);
@@ -254,7 +251,8 @@ walletTest(
 		if (firstOneColor) {
 			await browser.click({
 				role: "link",
-				within: { role: "region", name: "1Color" },
+				text: containing("1Color"),
+				within: { role: "region", name: "Your tokens" },
 				index: 0,
 			});
 			await waitForSettledPage(browser, firstOneColor, null, CHAIN_TIMEOUT);
@@ -293,7 +291,8 @@ walletTest(
 		}
 		await browser.click({
 			role: "link",
-			within: { role: "region", name: "BSV-21" },
+			text: containing("BSV-21"),
+			within: { role: "region", name: "Your tokens" },
 			index: 0,
 		});
 		await waitForSettledPage(browser, first, null, CHAIN_TIMEOUT);
