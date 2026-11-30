@@ -729,6 +729,17 @@ describe("registerHandle on testnet (skein)", () => {
 		});
 		assert.equal(one.posted.length, 0);
 
+		const unnamed = skeinManifest(certifierPub);
+		delete (unnamed.metanet.handles as { version?: unknown }).version;
+		const noVersion = await skeinRegister(skein({ manifest: unnamed }), () =>
+			json({}),
+		);
+		await assert.rejects(noVersion.result, {
+			message:
+				"testnet.1sat.app offers handles in a version this wallet doesn't support (none), so nothing was registered.",
+		});
+		assert.equal(noVersion.posted.length, 0);
+
 		for (const publicKey of [
 			undefined,
 			"not a key",
@@ -772,6 +783,14 @@ describe("registerHandle on testnet (skein)", () => {
 				"testnet.1sat.app publishes no handle manifest (HTTP 404), so nothing was registered.",
 		});
 		assert.equal(missing.posted.length, 0);
+		const limited = await skeinRegister(skein({ manifestStatus: 429 }), () =>
+			json({}),
+		);
+		await assert.rejects(limited.result, {
+			message:
+				"Couldn't reach testnet.1sat.app to find where its handles are registered (it answered HTTP 429), so nothing was registered. Try again later.",
+		});
+		assert.equal(limited.posted.length, 0);
 	});
 
 	it("refuses a certificate from another certifier, for another key, or for another domain", async () => {

@@ -326,9 +326,11 @@ export async function handleHostOf(
 			body: text.slice(0, 2_000),
 		});
 		throw new HandleRegistrationError(
-			response.status >= 500
-				? unreachable(`it answered HTTP ${response.status}`)
-				: `${domain} publishes no handle manifest (HTTP ${response.status}), so nothing was registered.`,
+			// Only "not found" and "gone" say there is no manifest; a 403, 429
+			// or 5xx is a host that can't be read right now.
+			response.status === 404 || response.status === 410
+				? `${domain} publishes no handle manifest (HTTP ${response.status}), so nothing was registered.`
+				: unreachable(`it answered HTTP ${response.status}`),
 		);
 	}
 	let body: unknown;
@@ -372,7 +374,7 @@ export async function handleHostOf(
 			},
 		);
 		throw new HandleRegistrationError(
-			`${domain} offers handles in a version this wallet doesn't support (${String(version)}), so nothing was registered.`,
+			`${domain} offers handles in a version this wallet doesn't support (${typeof version === "string" ? version : (JSON.stringify(version) ?? "none")}), so nothing was registered.`,
 		);
 	}
 	const hex = metanet?.trust?.publicKey;
