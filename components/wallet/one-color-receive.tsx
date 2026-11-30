@@ -14,7 +14,10 @@ import {
 } from "@/components/ui/sound-dialog";
 import { useCopyWithSound } from "@/hooks/use-copy-with-sound";
 import { useWalletHandles } from "@/hooks/use-wallet-handles";
+import { endpointsOf } from "@/lib/chain-endpoints";
+import { accountHandleState } from "@/lib/wallet/handle-registration";
 import { formatHandle } from "@/lib/wallet/handles";
+import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
 import { RegisterHandle } from "./register-handle";
 
 export const ONE_COLOR_RECEIVE_NOTE =
@@ -82,6 +85,8 @@ function HandleList({ handles }: { handles: string[] }) {
  */
 export function WalletHandles() {
 	const handles = useWalletHandles({ refetchOnMount: "always" });
+	const { chain } = useWalletToolbox();
+	const { handleDomain } = endpointsOf(chain);
 
 	if (handles.isPending) {
 		return (
@@ -107,15 +112,24 @@ export function WalletHandles() {
 			</div>
 		);
 	}
-	if (handles.data.length === 0) {
+	const listed = [...new Set(handles.data.map(formatHandle))];
+	// One handle per account at this chain's domain: registration shows only
+	// while the account holds none there.
+	if (accountHandleState(handles.data, handleDomain).kind === "none") {
 		return (
-			<div className="space-y-3 text-sm">
-				<p className="text-muted-foreground">This wallet has no handle yet.</p>
+			<div className="space-y-4 text-sm">
+				{listed.length > 0 ? (
+					<HandleList handles={listed} />
+				) : (
+					<p className="text-muted-foreground">
+						This wallet has no handle yet.
+					</p>
+				)}
 				<RegisterHandle />
 			</div>
 		);
 	}
-	return <HandleList handles={[...new Set(handles.data.map(formatHandle))]} />;
+	return <HandleList handles={listed} />;
 }
 
 /**

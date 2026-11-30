@@ -3,20 +3,22 @@
  * `HandleRegistration` and `HandleHost`, on the chain's handle host
  * (`handleHostKindOf`):
  *
- * - Mainnet: TS `AccountClient.register` from 1sat-sdk
- *   `packages/wallet-server/src/accounts/client.ts`, `POST /account/register
- *   {username}` to the chain's account host, answered with a direct
- *   certificate.
- * - Testnet: a skein host (opldotdev/1sat-accounts `registerHandle` and
+ * - Both chains: a skein host (opldotdev/1sat-accounts `registerHandle` and
  *   `register`, with the signed text skein-onboard checks), found from the
- *   domain's `/.well-known/skein-host`: `POST <origin>/account/register
+ *   handle domain's `/.well-known/skein-host` (1sat.app on mainnet,
+ *   testnet.1sat.app on testnet): `POST <origin>/account/register
  *   {username, identityKey, signature}`, answered with `{handle, domain,
- *   certificate, keyringForSubject}`.
+ *   certificate, keyringForSubject}`. skein-onboard enforces the rules: one
+ *   handle per account, names of at least `HANDLE_MIN_LENGTH` characters.
+ * - The wallet-server path, TS `AccountClient.register` from 1sat-sdk
+ *   `packages/wallet-server/src/accounts/client.ts` (`POST /account/register
+ *   {username}` to an account host, answered with a direct certificate), is
+ *   kept for a host passed in `deps.host`; no chain uses it by default.
  *
  * Either way: check a name with the handle host's resolver, read the host's
  * certifier, post over BRC-103 authentication, check the certificate in the
  * answer against that certifier, and file it in the wallet with a direct
- * `acquireCertificate`. Registration is permanent and one per identity.
+ * `acquireCertificate`. Registration is permanent and one per account.
  */
 
 import { resolveHandle } from "@1sat/client";
@@ -31,15 +33,62 @@ import {
 } from "@bsv/sdk";
 import { type Chain, endpointsOf } from "@/lib/chain-endpoints";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
-import { formatHandle, listHandles } from "@/lib/wallet/handles";
+import {
+	formatHandle,
+	type HeldHandle,
+	listHandles,
+} from "@/lib/wallet/handles";
 
-export const HANDLE_USERNAME_RULES =
-	"A handle is 3 to 63 lowercase letters, digits and hyphens, and does not start or end with a hyphen.";
+/** The shortest new handle: skein-onboard reserves names of 3 or fewer. */
+export const HANDLE_MIN_LENGTH = 4;
+export const HANDLE_MAX_LENGTH = 63;
 
-/** `normalizeUsername` in the host's `store.ts`: trimmed, lowercased, checked. */
-export function normalizeHandleUsername(input: string): string | null {
+export const HANDLE_USERNAME_RULES = `A handle is ${HANDLE_MIN_LENGTH} to ${HANDLE_MAX_LENGTH} lowercase letters, digits and hyphens, and does not start or end with a hyphen.`;
+
+const HANDLE_GRAMMAR = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
+
+function normalizeWithin(input: string, minimum: number): string | null {
 	const name = input.trim().toLowerCase();
-	return /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(name) ? name : null;
+	return name.length >= minimum &&
+		name.length <= HANDLE_MAX_LENGTH &&
+		HANDLE_GRAMMAR.test(name)
+		? name
+		: null;
+}
+
+/**
+ * A new handle as the user typed it: trimmed, lowercased, checked against the
+ * host's grammar and `HANDLE_MIN_LENGTH` to `HANDLE_MAX_LENGTH` characters.
+ */
+export const normalizeHandleUsername = (input: string): string | null =>
+	normalizeWithin(input, HANDLE_MIN_LENGTH);
+
+/**
+ * The grammar alone, 1 to `HANDLE_MAX_LENGTH` characters: only for
+ * re-registering a name the host says is already this account's, which may
+ * predate the length rule. New names always go through
+ * `normalizeHandleUsername`.
+ */
+export const normalizeOwnHandle = (input: string): string | null =>
+	normalizeWithin(input, 1);
+
+/**
+ * Whether the account already holds its one handle at the chain's handle
+ * domain (iOS `accountHandleState`). A handle at another domain doesn't
+ * count.
+ */
+export type AccountHandleState =
+	| { kind: "none" }
+	| { kind: "holds"; handle: string };
+
+export function accountHandleState(
+	held: readonly Pick<HeldHandle, "handle" | "domain">[],
+	domain: string,
+): AccountHandleState {
+	const here = held.find((h) => h.domain === domain);
+	return here
+		? { kind: "holds", handle: formatHandle(here) }
+		: { kind: "none" };
 }
 
 export type HandleAvailability =
@@ -70,6 +119,20 @@ export const allowsRegistration = (a: HandleAvailability | null): boolean =>
 
 type Fetch = typeof fetch;
 
+/** How long one request to a handle host may take before it is abandoned. */
+export const HANDLE_HOST_TIMEOUT_MS = 10_000;
+
+/** `base`, with every request aborted after `ms` (on top of any caller signal). */
+function timed(base: Fetch, ms: number): Fetch {
+	return ((url, init) => {
+		const deadline = AbortSignal.timeout(ms);
+		const signal = init?.signal
+			? AbortSignal.any([init.signal, deadline])
+			: deadline;
+		return base(url, { ...init, signal });
+	}) as Fetch;
+}
+
 /**
  * Asks the handle host's BRC-169 resolver for `@name@<domain>`. The host
  * doesn't resolve a name nobody holds, so a 404 from its resolve endpoint
@@ -79,7 +142,7 @@ export async function checkHandleAvailability(
 	input: string,
 	chain: Chain,
 	identityKey: string,
-	deps: { fetch?: Fetch } = {},
+	deps: { fetch?: Fetch; timeoutMs?: number } = {},
 ): Promise<HandleAvailability> {
 	const username = normalizeHandleUsername(input);
 	if (!username) return { kind: "invalid" };
@@ -87,7 +150,10 @@ export async function checkHandleAvailability(
 		handle: username,
 		domain: endpointsOf(chain).handleDomain,
 	});
-	const base = deps.fetch ?? fetch;
+	const base = timed(
+		deps.fetch ?? fetch,
+		deps.timeoutMs ?? HANDLE_HOST_TIMEOUT_MS,
+	);
 	let last: { url: string; status: number } | null = null;
 	const recording: Fetch = (async (url, init) => {
 		const response = await base(url, init);
@@ -113,27 +179,41 @@ export async function checkHandleAvailability(
 }
 
 export class HandleRegistrationError extends Error {
-	constructor(message: string, options?: { cause?: unknown }) {
+	/** `accountHasHandle`: the host says this account already has `existing`. */
+	readonly code?: "accountHasHandle";
+	/** The account's own handle name, with `accountHasHandle`. */
+	readonly existing?: string;
+	constructor(
+		message: string,
+		options?: {
+			cause?: unknown;
+			code?: "accountHasHandle";
+			existing?: string;
+		},
+	) {
 		super(message, options);
 		this.name = "HandleRegistrationError";
+		this.code = options?.code;
+		this.existing = options?.existing;
 	}
 }
 
+export const accountHasHandleMessage = (existing: string, domain: string) =>
+	`This account already has ${formatHandle({ handle: existing, domain })}. Each account gets one handle.`;
+
 /**
  * Which kind of host a chain's handles are registered on (iOS
- * `HandleHostKind`): mainnet `@…@1sat.app` handles come from the wallet-server
- * at the chain's account host; testnet `@…@testnet.1sat.app` handles come
- * from a skein host, found from the domain's `/.well-known/skein-host`.
+ * `HandleHostKind.for`): both chains' handles (`@…@1sat.app`,
+ * `@…@testnet.1sat.app`) come from a skein host, found from the domain's
+ * `/.well-known/skein-host`. `walletServer` is the older wallet-server
+ * account host, reachable only through `deps.host`.
  */
 export type HandleHostKind =
 	| { kind: "walletServer"; accounts: string; domain: string }
 	| { kind: "skein"; domain: string };
 
 export function handleHostKindOf(chain: Chain): HandleHostKind {
-	const { account, handleDomain } = endpointsOf(chain);
-	return chain === "main"
-		? { kind: "walletServer", accounts: account, domain: handleDomain }
-		: { kind: "skein", domain: handleDomain };
+	return { kind: "skein", domain: endpointsOf(chain).handleDomain };
 }
 
 /**
@@ -210,7 +290,7 @@ export async function skeinHostOf(
 	const url = `https://${domain}${SKEIN_HOST_PATH}`;
 	let response: Response;
 	try {
-		response = await (deps.fetch ?? fetch)(url);
+		response = await timed(deps.fetch ?? fetch, HANDLE_HOST_TIMEOUT_MS)(url);
 	} catch (error) {
 		console.error("[handles] reading the skein host failed; using the domain", {
 			url,
@@ -274,7 +354,10 @@ export async function skeinCertifierKeyOf(
 		`Couldn't read which key certifies ${name}'s handles (${reason}), so nothing was registered. Try again later.`;
 	let response: Response;
 	try {
-		response = await (deps.fetch ?? fetch)(manifest);
+		response = await timed(
+			deps.fetch ?? fetch,
+			HANDLE_HOST_TIMEOUT_MS,
+		)(manifest);
 	} catch (error) {
 		console.error("[handles] reading the handle certifier failed", {
 			manifest,
@@ -345,6 +428,18 @@ export interface HandleRegistrationDeps {
 	/** `POST /account/register` over BRC-103; answers the raw Response. */
 	post?: (url: string, body: string) => Promise<Response>;
 	listHandles?: typeof listHandles;
+	/** The host to register on, in place of the chain's (`handleHostKindOf`). */
+	host?: HandleHostKind;
+}
+
+export interface RegisterHandleOptions extends HandleRegistrationDeps {
+	/**
+	 * The name is one the host says is already this account's (its
+	 * `accountHasHandle` refusal): only its grammar is checked, not the
+	 * minimum length, so a short handle registered before the rule can still
+	 * fetch its certificate.
+	 */
+	ownName?: boolean;
 }
 
 const BAD_CERTIFICATE =
@@ -420,15 +515,19 @@ async function hostError(response: Response, chain: Chain): Promise<string> {
 }
 
 /**
- * A skein host's refusal in its own words (iOS `rejected`, from
- * `AccountClient.send`'s `error`, else the body, else `<path> <status>`),
- * cut to `HOST_TEXT_MAX` characters. The full body is logged.
+ * A skein host's refusal (iOS `rejected`). skein-onboard's 409s get fixed
+ * text: `already registered as <name>` is this account's one handle
+ * (`accountHasHandle`, with the name), `username <name> is taken` and
+ * `username <name> is reserved…` refuse the name. Any other refusal is shown
+ * in the host's own words (`AccountClient.send`'s `error`, else the body,
+ * else `<path> <status>`), cut to `HOST_TEXT_MAX` characters. The full body
+ * is logged.
  */
-async function skeinHostError(
+async function skeinRefusal(
 	response: Response,
-	chain: Chain,
-	origin: string,
-): Promise<string> {
+	context: { chain: Chain; origin: string; username: string; domain: string },
+): Promise<HandleRegistrationError> {
+	const { chain, origin, username, domain } = context;
 	const text = await response.text().catch((error: unknown) => {
 		console.error("[handles] reading a refused registration failed", {
 			error,
@@ -447,11 +546,35 @@ async function skeinHostError(
 		if (typeof parsed.error === "string") message = parsed.error;
 	} catch {}
 	message = message.replace(/\s+/g, " ").trim();
+	if (response.status === 409) {
+		const handle = formatHandle({ handle: username, domain });
+		const held = /^already registered as ([a-z0-9-]{1,63})$/.exec(message);
+		if (held) {
+			return new HandleRegistrationError(
+				accountHasHandleMessage(held[1], domain),
+				{ code: "accountHasHandle", existing: held[1] },
+			);
+		}
+		if (/^username .* is taken$/.test(message)) {
+			return new HandleRegistrationError(
+				`${handle} is taken. Try another name.`,
+			);
+		}
+		if (/reserved/.test(message)) {
+			return new HandleRegistrationError(
+				username.length < HANDLE_MIN_LENGTH
+					? `${handle} isn't available. Handles are at least ${HANDLE_MIN_LENGTH} characters.`
+					: `${handle} isn't available. Try another name.`,
+			);
+		}
+	}
 	if (!message) message = `/account/register ${response.status}`;
 	if (message.length > HOST_TEXT_MAX) {
 		message = `${message.slice(0, HOST_TEXT_MAX - 1)}…`;
 	}
-	return `The handle host refused the registration: ${message}`;
+	return new HandleRegistrationError(
+		`The handle host refused the registration: ${message}`,
+	);
 }
 
 const authPost =
@@ -478,25 +601,29 @@ async function postRegistration(
 }
 
 /**
- * Registers `input` at the chain's handle domain and files its certificate.
- * The host's certifier key is read before anything is posted, so nothing is
- * registered whose certificate couldn't then be checked. A certificate the
- * wallet already holds is not filed again.
+ * Registers `input` at the chain's handle domain (or `deps.host`) and files
+ * its certificate. The host's certifier key is read before anything is
+ * posted, so nothing is registered whose certificate couldn't then be
+ * checked. A certificate the wallet already holds is not filed again. With
+ * `ownName`, `input` is the account's own handle, which may be shorter than
+ * `HANDLE_MIN_LENGTH` (`normalizeOwnHandle`).
  */
 export async function registerHandle(
 	input: string,
 	account: { wallet: RegistrationWallet; chain: Chain; identityKey: string },
-	deps: HandleRegistrationDeps = {},
+	deps: RegisterHandleOptions = {},
 ): Promise<string> {
-	const username = normalizeHandleUsername(input);
+	const username = deps.ownName
+		? normalizeOwnHandle(input)
+		: normalizeHandleUsername(input);
 	if (!username) throw new HandleRegistrationError(HANDLE_USERNAME_RULES);
-	const host = handleHostKindOf(account.chain);
+	const host = deps.host ?? handleHostKindOf(account.chain);
 	return host.kind === "skein"
 		? registerAtSkeinHost(username, host.domain, account, deps)
 		: registerAtWalletServer(username, host, account, deps);
 }
 
-/** Mainnet: `AccountClient.register({ username })` on the wallet-server. */
+/** `AccountClient.register({ username })` on a wallet-server (`deps.host`). */
 async function registerAtWalletServer(
 	username: string,
 	host: { accounts: string; domain: string },
@@ -606,7 +733,7 @@ export function directFromSkeinCertificate(
 }
 
 /**
- * Testnet: the signed registration at a skein host. A wallet that already
+ * The signed registration at a skein host. A wallet that already
  * holds a certificate for this handle at the host's domain from the host's
  * certifier, whatever its serial, has it registered: nothing is posted. A
  * skein host issues a new serial on every registration of the same key and
@@ -667,9 +794,7 @@ async function registerAtSkeinHost(
 	);
 	// 1sat-accounts `register` takes 200 only.
 	if (response.status !== 200) {
-		throw new HandleRegistrationError(
-			await skeinHostError(response, chain, origin),
-		);
+		throw await skeinRefusal(response, { chain, origin, username, domain });
 	}
 	const text = await response.text().catch((error: unknown) => {
 		console.error("[handles] reading the registration answer failed", {
