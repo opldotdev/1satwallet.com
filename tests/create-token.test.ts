@@ -216,10 +216,4 @@ describe("Tokens section", () => {
 		const page = read("app/(main)/wallet/bsv21/[tokenId]/page.tsx");
 		assert.match(page, /if \(!isBsv21TokenId\(tokenId\)\) notFound\(\);/);
 	});
-
-	it("builds the overview's Assets rows from the chain's tabs", () => {
-		const status = read("components/wallet/wallet-home-status.tsx");
-		assert.match(status, /walletTabsFor\(useWalletChain\(\)\)\.filter\(/);
-		assert.doesNotMatch(status, /"\/wallet\/bsv21"|"BSV21"/);
-	});
 });

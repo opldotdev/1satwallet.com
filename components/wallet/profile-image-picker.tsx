@@ -21,8 +21,10 @@ import { getDisplayOutpoint } from "@/lib/wallet/wallet-output-utils";
 import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
 
 /**
- * The wallet's image ordinals. Picking one hands back `1sat://txid.vout` for
- * its origin, the reference the iOS app and Yours write for a BAP image.
+ * The wallet's image ordinals and Theme Tokens, as the iOS app's picker
+ * offers them. Picking one hands back `1sat://txid.vout` for its origin, the
+ * reference the iOS app and Yours write for a BAP image. A Theme Token is
+ * drawn from its share image wherever the profile is shown.
  */
 export function ProfileImagePicker({
 	open,
@@ -47,7 +49,7 @@ export function ProfileImagePicker({
 			const { artworkUrl, kind, name } = presentation;
 			const reference = ordinalImageReference(presentation.originOutpoint);
 			if (
-				kind !== "image" ||
+				(kind !== "image" && kind !== "theme-token") ||
 				!artworkUrl ||
 				!reference ||
 				seen.has(reference)
@@ -106,7 +108,7 @@ export function ProfileImagePicker({
 	} else if (images.length === 0) {
 		body = (
 			<p className="text-muted-foreground text-sm" role="status">
-				No image ordinals in this wallet.
+				No images or Theme Tokens in this wallet.
 			</p>
 		);
 	} else {
@@ -147,8 +149,7 @@ export function ProfileImagePicker({
 				<DialogHeader>
 					<DialogTitle>{title}</DialogTitle>
 					<DialogDescription>
-						Image ordinals held by the active wallet. The profile stores the
-						ordinal as a 1sat:// reference.
+						Images and Theme Tokens held by the active wallet.
 					</DialogDescription>
 				</DialogHeader>
 				{body}

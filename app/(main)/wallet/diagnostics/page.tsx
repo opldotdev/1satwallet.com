@@ -11,6 +11,10 @@ import {
 	CardHeader,
 	CardTitle,
 } from "@/components/ui/card";
+import {
+	WalletConnectionStatus,
+	WalletIdentityKey,
+} from "@/components/wallet/wallet-connection-status";
 import { useWalletChain } from "@/lib/hooks/use-wallet-chain";
 import {
 	createCorrelationId,
@@ -147,26 +151,11 @@ export default function WalletDiagnosticsPage() {
 							<StatusRow label="Mode" value={toolbox.connectionMode} />
 							<StatusRow label="Provider" value={providerName} />
 							<StatusRow label="Chain" value={chain} />
+							<WalletIdentityKey />
 						</CardContent>
 					</Card>
 
-					<Card>
-						<CardHeader>
-							<CardTitle>Sync state</CardTitle>
-							<CardDescription>
-								Counts and status, without payloads
-							</CardDescription>
-						</CardHeader>
-						<CardContent>
-							{Object.entries(toolbox.syncTasks).map(([name, task]) => (
-								<StatusRow
-									key={name}
-									label={name}
-									value={`${task.status} · ${task.processed ?? 0} processed · ${task.failed ?? 0} failed`}
-								/>
-							))}
-						</CardContent>
-					</Card>
+					<WalletConnectionStatus />
 				</div>
 
 				<Card>

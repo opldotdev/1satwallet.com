@@ -116,6 +116,29 @@ function describeWalletHome(browser: Browser): Promise<string> {
 	}, null);
 }
 
+/** Opens Diagnostics from the wallet header's status dot. */
+export async function openWalletStatus(browser: Browser) {
+	await browser.click({ role: "link", name: "Wallet status" });
+	await browser.waitFor(
+		"the Diagnostics page",
+		() => location.pathname === "/wallet/diagnostics",
+		null,
+	);
+}
+
+/**
+ * Leaves Diagnostics for the page that opened it. Diagnostics is a sub-page
+ * with no wallet tabs, so this goes back through history rather than a tab.
+ */
+export async function closeWalletStatus(browser: Browser) {
+	await browser.evaluate(() => history.back(), null);
+	await browser.waitFor(
+		"the page that opened Diagnostics",
+		() => location.pathname !== "/wallet/diagnostics",
+		null,
+	);
+}
+
 /**
  * Wallet home is usable: balance rendered and the first sync of both address
  * kinds done: the legacy deposit addresses ("addresses") and the built-in
@@ -146,6 +169,8 @@ export async function waitForWalletReady(browser: Browser) {
 			cause: error,
 		});
 	}
+	// Sync rows live on Diagnostics, which the header's status dot opens.
+	await openWalletStatus(browser);
 	for (const task of ["addresses", "receive-addresses"]) {
 		const selector = `[data-testid="wallet-sync-state"][data-task="${task}"]`;
 		await browser.waitFor(
@@ -165,6 +190,12 @@ export async function waitForWalletReady(browser: Browser) {
 		}, selector);
 		if (failed !== null) throw new Error(`${task} sync failed: ${failed}`);
 	}
+	await closeWalletStatus(browser);
+	await browser.waitFor(
+		"wallet home",
+		() => location.pathname === "/wallet",
+		null,
+	);
 }
 
 /** Spendable balance in satoshis, as wallet home shows it. */

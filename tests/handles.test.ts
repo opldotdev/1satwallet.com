@@ -381,7 +381,7 @@ describe("1Color receive view", () => {
 describe("handle surfaces stay calm", () => {
 	it("shows the Handle inbox row only to a wallet holding a handle", () => {
 		const status = readFileSync(
-			join(process.cwd(), "components/wallet/wallet-home-status.tsx"),
+			join(process.cwd(), "components/wallet/wallet-connection-status.tsx"),
 			"utf8",
 		);
 		assert.match(
