@@ -4,20 +4,23 @@
  * (`handleHostKindOf`):
  *
  * - Both chains: a skein host (opldotdev/1sat-accounts `registerHandle` and
- *   `register`, with the signed text skein-onboard checks), found from the
- *   handle domain's `/.well-known/skein-host` (1sat.app on mainnet,
- *   testnet.1sat.app on testnet): `POST <origin>/account/register
- *   {username, identityKey, signature}`, answered with `{handle, domain,
- *   certificate, keyringForSubject}`. skein-onboard enforces the rules: one
- *   handle per account, names of at least `HANDLE_MIN_LENGTH` characters.
+ *   `register`, with the signed text skein-onboard checks), found by BRC-169
+ *   discovery from the handle domain's `manifest.json` (1sat.app on mainnet,
+ *   registering at id.1sat.app; testnet.1sat.app on testnet, its own host):
+ *   the registrar is the origin of `metanet.handles.resolve`, the certifier
+ *   `metanet.trust.publicKey` (`handleHostOf`). `POST
+ *   <origin>/account/register {username, identityKey, signature}`, answered
+ *   with `{handle, domain, certificate, keyringForSubject}`. skein-onboard
+ *   enforces the rules: one handle per account, names of at least
+ *   `HANDLE_MIN_LENGTH` characters.
  * - The wallet-server path, TS `AccountClient.register` from 1sat-sdk
  *   `packages/wallet-server/src/accounts/client.ts` (`POST /account/register
  *   {username}` to an account host, answered with a direct certificate), is
  *   kept for a host passed in `deps.host`; no chain uses it by default.
  *
- * Either way: check a name with the handle host's resolver, read the host's
- * certifier, post over BRC-103 authentication, check the certificate in the
- * answer against that certifier, and file it in the wallet with a direct
+ * Either way: check a name with the handle host's resolver, read the
+ * certifier from a BRC-169 manifest, post over BRC-103 authentication,
+ * check the certificate in the answer against that certifier, and file it in the wallet with a direct
  * `acquireCertificate`. Registration is permanent and one per account.
  */
 
@@ -205,8 +208,8 @@ export const accountHasHandleMessage = (existing: string, domain: string) =>
  * Which kind of host a chain's handles are registered on (iOS
  * `HandleHostKind.for`): both chains' handles (`@…@1sat.app`,
  * `@…@testnet.1sat.app`) come from a skein host, found from the domain's
- * `/.well-known/skein-host`. `walletServer` is the older wallet-server
- * account host, reachable only through `deps.host`.
+ * BRC-169 `manifest.json` (`handleHostOf`). `walletServer` is the older
+ * wallet-server account host, reachable only through `deps.host`.
  */
 export type HandleHostKind =
 	| { kind: "walletServer"; accounts: string; domain: string }
@@ -217,22 +220,15 @@ export function handleHostKindOf(chain: Chain): HandleHostKind {
 }
 
 /**
- * `metanet.trust.publicKey` from a manifest, as a compressed key; with
- * `requiresHandles`, only from a manifest that also names
- * `metanet.handles.resolve`. Null when it names none that parses.
+ * `metanet.trust.publicKey` from a manifest, as a compressed key. Null when
+ * it names none that parses.
  */
-function manifestCertifier(
-	body: unknown,
-	requiresHandles: boolean,
-): string | null {
+function manifestCertifier(body: unknown): string | null {
 	const metanet = (body as { metanet?: unknown } | null)?.metanet as
-		| { trust?: { publicKey?: unknown }; handles?: { resolve?: unknown } }
+		| { trust?: { publicKey?: unknown } }
 		| undefined;
 	const hex = metanet?.trust?.publicKey;
 	if (typeof hex !== "string") return null;
-	if (requiresHandles && typeof metanet?.handles?.resolve !== "string") {
-		return null;
-	}
 	try {
 		return PublicKey.fromString(hex).toString();
 	} catch (error) {
@@ -249,7 +245,7 @@ const unknownCertifier = (name: string) =>
 /**
  * The key that certifies the wallet-server's handles: the `manifest.json`
  * `metanet.trust.publicKey` of its accounts host (iOS `HandleHost.discover`,
- * `.walletServer`). The handle domain itself (1sat.app) serves no manifest.
+ * `.walletServer`).
  */
 export async function certifierKeyOf(
 	accounts: string,
@@ -267,91 +263,43 @@ export async function certifierKeyOf(
 			cause: error,
 		});
 	}
-	const key = manifestCertifier(body, false);
+	const key = manifestCertifier(body);
 	if (!key) throw new HandleRegistrationError(unknownCertifier(name));
 	return key;
 }
 
-/** What a skein router answers at every host name it serves (skein `src/host/router.ts`). */
-export const SKEIN_HOST_PATH = "/.well-known/skein-host";
+/** Where BRC-169 (section 5.1) has a domain publish its manifest. */
+export const HANDLE_MANIFEST_PATH = "/manifest.json";
 
-/**
- * The skein router's origin (scheme, host and port only) and the handle
- * domain it reports at `https://<domain>/.well-known/skein-host`, else
- * `https://<domain>` and the domain itself: a domain that answers no
- * skein-host is its own host (iOS `HandleHost.skeinHost`, 1sat-accounts
- * `hostInfo`). The certifier read that follows says if that host is down.
- */
-export async function skeinHostOf(
-	domain: string,
-	deps: { fetch?: Fetch } = {},
-): Promise<{ origin: string; domain: string }> {
-	const own = { origin: `https://${domain}`, domain };
-	const url = `https://${domain}${SKEIN_HOST_PATH}`;
-	let response: Response;
-	try {
-		response = await timed(deps.fetch ?? fetch, HANDLE_HOST_TIMEOUT_MS)(url);
-	} catch (error) {
-		console.error("[handles] reading the skein host failed; using the domain", {
-			url,
-			error,
-		});
-		return own;
-	}
-	// A domain that is its own host answers no 200 here: an expected miss.
-	if (response.status !== 200) return own;
-	let body: unknown;
-	try {
-		body = await response.json();
-	} catch (error) {
-		console.error(
-			"[handles] the skein host answer isn't JSON; using the domain",
-			{
-				url,
-				error,
-			},
-		);
-		return own;
-	}
-	const answer =
-		body && typeof body === "object" && !Array.isArray(body)
-			? (body as { origin?: unknown; domain?: unknown })
-			: {};
-	let origin: URL | null = null;
-	try {
-		origin = typeof answer.origin === "string" ? new URL(answer.origin) : null;
-	} catch {
-		origin = null;
-	}
-	if (origin?.protocol !== "https:" || !origin.hostname) {
-		console.error(
-			"[handles] the skein host names no https origin; using the domain",
-			{
-				url,
-				body,
-			},
-		);
-		return own;
-	}
-	const reported =
-		typeof answer.domain === "string" ? answer.domain.toLowerCase() : "";
-	return { origin: origin.origin, domain: reported || domain };
+/** The BRC-169 major version this wallet reads (`metanet.handles.version`). */
+const HANDLES_MAJOR_VERSION = "1";
+
+const COMPRESSED_KEY = /^0[23][0-9a-fA-F]{64}$/;
+
+/** Where a handle domain's handles are registered, and who certifies them. */
+export interface HandleHost {
+	/** Scheme, host and port of the registrar: `POST <origin>/account/register`. */
+	origin: string;
+	/** `metanet.trust.publicKey`, compressed: the only key its certificates may be from. */
+	certifier: string;
 }
 
 /**
- * The key that certifies a skein host's handles: `<origin>/manifest.json`
- * `metanet.trust.publicKey`, from a manifest that also names the BRC-169
- * resolver (1sat-accounts `hostInfo`). A manifest that can't be read says so
- * apart from one that names no certifier, as iOS `certifierKey` does.
+ * The handle host of `domain`, from its BRC-169 manifest at
+ * `https://<domain>/manifest.json` (section 5.1): the certifier is
+ * `metanet.trust.publicKey` (a handle certificate's certifier MUST equal it),
+ * and the registrar is the origin of `metanet.handles.resolve`, else of the
+ * default resolver `https://<domain>/.well-known/metanet-handles/resolve`,
+ * that is `https://<domain>`. A manifest without `metanet.handles` offers no
+ * handles. Nothing is registered unless all of it reads.
  */
-export async function skeinCertifierKeyOf(
-	origin: string,
+export async function handleHostOf(
+	domain: string,
 	deps: { fetch?: Fetch } = {},
-): Promise<string> {
-	const manifest = `${origin}/manifest.json`;
-	const name = new URL(manifest).hostname;
+): Promise<HandleHost> {
+	const manifest = `https://${domain}${HANDLE_MANIFEST_PATH}`;
 	const unreachable = (reason: string) =>
-		`Couldn't read which key certifies ${name}'s handles (${reason}), so nothing was registered. Try again later.`;
+		`Couldn't reach ${domain} to find where its handles are registered (${reason}), so nothing was registered. Try again later.`;
 	let response: Response;
 	try {
 		response = await timed(
@@ -359,7 +307,7 @@ export async function skeinCertifierKeyOf(
 			HANDLE_HOST_TIMEOUT_MS,
 		)(manifest);
 	} catch (error) {
-		console.error("[handles] reading the handle certifier failed", {
+		console.error("[handles] reading the handle domain's manifest failed", {
 			manifest,
 			error,
 		});
@@ -372,36 +320,99 @@ export async function skeinCertifierKeyOf(
 			console.error("[handles] reading a refused manifest failed", { error });
 			return "";
 		});
-		console.error("[handles] the handle certifier manifest was refused", {
+		console.error("[handles] the handle domain's manifest was refused", {
 			manifest,
 			status: response.status,
 			body: text.slice(0, 2_000),
 		});
 		throw new HandleRegistrationError(
-			unreachable(`it answered HTTP ${response.status}`),
+			// Only "not found" and "gone" say there is no manifest; a 403, 429
+			// or 5xx is a host that can't be read right now.
+			response.status === 404 || response.status === 410
+				? `${domain} publishes no handle manifest (HTTP ${response.status}), so nothing was registered.`
+				: unreachable(`it answered HTTP ${response.status}`),
 		);
 	}
 	let body: unknown;
 	try {
 		body = await response.json();
 	} catch (error) {
-		console.error("[handles] the handle certifier manifest isn't JSON", {
+		console.error("[handles] the handle domain's manifest isn't JSON", {
 			manifest,
 			error,
 		});
-		throw new HandleRegistrationError(unknownCertifier(name), {
-			cause: error,
-		});
+		throw new HandleRegistrationError(
+			`${domain}'s manifest can't be read, so nothing was registered.`,
+			{ cause: error },
+		);
 	}
-	const key = manifestCertifier(body, true);
-	if (!key) {
-		console.error("[handles] the manifest names no handle certifier", {
+	const metanet = (body as { metanet?: unknown } | null)?.metanet as
+		| { trust?: { publicKey?: unknown }; handles?: unknown }
+		| undefined;
+	const handles = metanet?.handles;
+	if (!handles || typeof handles !== "object" || Array.isArray(handles)) {
+		console.error("[handles] the handle domain's manifest offers no handles", {
 			manifest,
 			body,
 		});
-		throw new HandleRegistrationError(unknownCertifier(name));
+		throw new HandleRegistrationError(
+			`${domain} doesn't offer handles, so nothing was registered.`,
+		);
 	}
-	return key;
+	const { version, resolve } = handles as {
+		version?: unknown;
+		resolve?: unknown;
+	};
+	// A string, as the resolver reads it: a domain whose handles can't resolve isn't registered at.
+	const major = typeof version === "string" ? version.split(".")[0] : null;
+	if (major !== HANDLES_MAJOR_VERSION) {
+		console.error(
+			"[handles] the handle domain's manifest has another version",
+			{
+				manifest,
+				version,
+			},
+		);
+		throw new HandleRegistrationError(
+			`${domain} offers handles in a version this wallet doesn't support (${typeof version === "string" ? version : (JSON.stringify(version) ?? "none")}), so nothing was registered.`,
+		);
+	}
+	const hex = metanet?.trust?.publicKey;
+	let certifier: string | null = null;
+	if (typeof hex === "string" && COMPRESSED_KEY.test(hex)) {
+		try {
+			certifier = PublicKey.fromString(hex).toString();
+		} catch (error) {
+			console.error("[handles] the manifest's certifier key doesn't parse", {
+				manifest,
+				error,
+			});
+		}
+	}
+	if (!certifier) {
+		console.error("[handles] the manifest names no handle certifier", {
+			manifest,
+			publicKey: hex,
+		});
+		throw new HandleRegistrationError(unknownCertifier(domain));
+	}
+	if (resolve === undefined) return { origin: `https://${domain}`, certifier };
+	let resolver: URL | null = null;
+	try {
+		resolver = typeof resolve === "string" ? new URL(resolve) : null;
+	} catch {
+		resolver = null;
+	}
+	if (resolver?.protocol !== "https:" || !resolver.hostname) {
+		console.error("[handles] the manifest's handle resolver isn't https", {
+			manifest,
+			resolve,
+		});
+		throw new HandleRegistrationError(
+			`${domain}'s manifest names a handle resolver that isn't an https address, so nothing was registered.`,
+		);
+	}
+	return { origin: resolver.origin, certifier };
 }
 
 /** The host's `DirectCertificate`: the arguments of a direct `acquireCertificate`. */
@@ -733,9 +744,9 @@ export function directFromSkeinCertificate(
 }
 
 /**
- * The signed registration at a skein host. A wallet that already
- * holds a certificate for this handle at the host's domain from the host's
- * certifier, whatever its serial, has it registered: nothing is posted. A
+ * The signed registration at the handle domain's skein host, under the
+ * handle domain itself. A wallet that already holds a certificate for this
+ * handle at that domain from the manifest's certifier, whatever its serial, has it registered: nothing is posted. A
  * skein host issues a new serial on every registration of the same key and
  * name, so posting again would file a second certificate for one handle.
  */
@@ -746,8 +757,8 @@ async function registerAtSkeinHost(
 	deps: HandleRegistrationDeps,
 ): Promise<string> {
 	const { chain, identityKey, wallet } = account;
-	const { origin, domain } = await skeinHostOf(handleDomain, deps);
-	const certifier = await skeinCertifierKeyOf(origin, deps);
+	const { origin, certifier } = await handleHostOf(handleDomain, deps);
+	const domain = handleDomain;
 	const handle = formatHandle({ handle: username, domain });
 
 	try {
