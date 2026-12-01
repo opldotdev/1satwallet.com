@@ -11,8 +11,10 @@ import {
 	Users,
 } from "lucide-react";
 import {
+	createContext,
 	type ReactNode,
 	useCallback,
+	useContext,
 	useEffect,
 	useRef,
 	useState,
@@ -396,10 +398,22 @@ function PeerContextMenu({
 	);
 }
 
+/**
+ * True where the floor bar sits in the page's flow instead of floating over
+ * the bottom of the screen: on the wallet tabs a floating bar would cover
+ * their buttons.
+ */
+export const FloorBarInline = createContext(false);
+
 function FloorBar({ children }: { children: ReactNode }) {
+	const inline = useContext(FloorBarInline);
 	return (
 		<div
-			className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-3 pb-[max(--spacing(3),env(safe-area-inset-bottom))] pointer-events-none"
+			className={
+				inline
+					? "mx-auto flex w-full max-w-[1320px] justify-center px-4 pt-4 md:px-6 xl:px-8"
+					: "fixed inset-x-0 bottom-0 z-40 flex justify-center px-3 pb-[max(--spacing(3),env(safe-area-inset-bottom))] pointer-events-none"
+			}
 			data-testid="floor-bar"
 		>
 			<div

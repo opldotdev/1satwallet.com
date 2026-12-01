@@ -2,6 +2,7 @@
 
 import { createContext, type ReactNode, useContext } from "react";
 import {
+	FloorBarInline,
 	type LandingFloor,
 	SharedPresence,
 	useLandingFloor,
@@ -39,18 +40,21 @@ export function floorBarShown(floor: LandingFloor): boolean {
 	);
 }
 
-/** The wallet tabs with the floor around them, as on the home page. */
+/**
+ * The wallet tabs with the floor on them. The bar sits at the top of the
+ * page instead of floating at the bottom, so it never covers a button.
+ */
 export function WalletFloorFrame({ children }: { children: ReactNode }) {
 	const floor = useFloor();
 	return (
-		<div
-			className={`relative flex min-h-0 flex-1 flex-col overflow-x-clip ${floorBarShown(floor) ? "pb-28" : ""}`}
-		>
+		<div className="relative flex min-h-0 flex-1 flex-col overflow-x-clip">
+			<FloorBarInline.Provider value={true}>
+				<SharedPresence floor={floor} />
+			</FloorBarInline.Provider>
 			{/* Above the peer cursors (z-30) so a cursor never takes a click. */}
 			<div className="relative z-40 flex min-h-0 flex-1 flex-col">
 				{children}
 			</div>
-			<SharedPresence floor={floor} />
 		</div>
 	);
 }

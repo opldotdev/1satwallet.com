@@ -114,6 +114,8 @@ describe("landing presence restoration", () => {
 		assert.match(hero, /useFloor\(\)/);
 		assert.equal(hero.match(/<SharedPresence floor=\{floor\} \/>/g)?.length, 1);
 		assert.match(walletLayout, /<WalletFloorFrame>/);
+		// On the wallet tabs the bar sits in the page, not over its buttons.
+		assert.match(floorProvider, /<FloorBarInline\.Provider value=\{true\}>/);
 		assert.match(floorProvider, /<SharedPresence floor=\{floor\} \/>/);
 
 		for (const restoredTradeUi of [
