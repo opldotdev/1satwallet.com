@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import Artifact from "@/components/artifact";
 import { MainnetOnly } from "@/components/mainnet-only";
 import BuyButton from "@/components/market/buy-button";
+import { readItemPreview } from "@/lib/item-preview";
 import { itemPageMetadata, listingPriceText } from "@/lib/listing-share";
 import {
 	fetchStackCapabilities,
@@ -274,22 +275,10 @@ export async function generateMetadata({
 	if (!isValidOutpoint(rawOutpoint)) {
 		return fallbackMetadata;
 	}
-	// The listing read is best effort: without it the preview still names the item.
-	const [metadata, listing] = await Promise.all([
-		ordfsClient.getMetadata(outpoint).catch(() => null),
-		marketClient
-			.getListing(outpoint)
-			.then((output) => (output ? listingFromOutput(output) : null))
-			.catch(() => null),
-	]);
+	const { metadata, listing, name } = await readItemPreview(outpoint);
 	if (!metadata && !listing) {
 		return fallbackMetadata;
 	}
-	const name =
-		(metadata?.map?.name as string | undefined) ||
-		listing?.name ||
-		metadata?.contentType ||
-		"Inscription";
 	const { title, description } = itemPageMetadata(name, listing);
 	return {
 		title,

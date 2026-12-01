@@ -1,10 +1,11 @@
+import { isActiveListing as isBuyable } from "@/lib/ordinal-marketplace";
 import type { ListingData } from "@/lib/stack";
 
-/** A listing that can still be bought: unspent, with a price. */
+/** A listing that can still be bought: unspent, with a safe positive price. */
 export const isActiveListing = (
 	listing: ListingData | null | undefined,
 ): listing is ListingData & { price: number } =>
-	!!listing && !listing.spend_txid && !!listing.price && listing.price > 0;
+	!!listing && isBuyable(listing);
 
 const SATOSHIS_PER_BSV = 100_000_000n;
 

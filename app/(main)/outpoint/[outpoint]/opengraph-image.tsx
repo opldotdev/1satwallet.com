@@ -1,16 +1,11 @@
+import { readItemPreview } from "@/lib/item-preview";
 import { isActiveListing, listingPriceText } from "@/lib/listing-share";
 import {
 	itemCard,
 	itemCardContentType,
 	itemCardSize,
 } from "@/lib/og/item-card";
-import {
-	listingFromOutput,
-	marketClient,
-	ordfsClient,
-	stackContentUrl,
-	toStackOutpoint,
-} from "@/lib/stack";
+import { stackContentUrl, toStackOutpoint } from "@/lib/stack";
 
 export const alt = "1Sat item";
 export const size = itemCardSize;
@@ -31,20 +26,7 @@ export default async function Image({
 	}
 	const outpoint = toStackOutpoint(rawOutpoint);
 
-	// Both reads are best effort: the card still draws with what came back.
-	const [metadata, listing] = await Promise.all([
-		ordfsClient.getMetadata(outpoint).catch(() => null),
-		marketClient
-			.getListing(outpoint)
-			.then((output) => (output ? listingFromOutput(output) : null))
-			.catch(() => null),
-	]);
-
-	const name =
-		(metadata?.map?.name as string | undefined) ||
-		listing?.name ||
-		metadata?.contentType ||
-		"Inscription";
+	const { metadata, listing, name } = await readItemPreview(outpoint);
 	const type = metadata?.contentType ?? listing?.content_type;
 	const origin = metadata?.origin || listing?.origin || outpoint;
 
