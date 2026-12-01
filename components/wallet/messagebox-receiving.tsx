@@ -1,83 +1,90 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { endpointsOf } from "@/lib/chain-endpoints";
-import { reportDiagnostic } from "@/lib/runtime-diagnostics";
-import {
-	advertisedMessageboxHosts,
-	messageboxHostName,
-} from "@/lib/wallet/peerpay-inbox";
+import { messageboxHostName } from "@/lib/wallet/peerpay-inbox";
 import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
+import { DISCOVERY_PROMPT, useWalletDiscovery } from "./wallet-discovery";
 
 /**
- * Where this account receives PeerPay: the MessageBox host the overlay lists
- * as advertised for it, and the boxes its inbox is read from. Read-only, as
- * iOS `MessageBoxReceivingSection` shows the status.
+ * Where this account receives PeerPay: whether wallet discovery (the overlay
+ * advertisement of its own MessageBox host) is on, with the tap that turns it
+ * on or off, and the further boxes its inbox is read from. As iOS
+ * `MessageBoxReceivingSection`.
  */
 export function MessageboxReceiving() {
-	const { wallet, chain, identityKey } = useWalletToolbox();
+	const { chain } = useWalletToolbox();
 	const { messagebox, extraMessageboxes } = endpointsOf(chain);
 	const ownHost = messageboxHostName(messagebox);
-	const advertised = useQuery({
-		queryKey: ["messagebox-advertisement", chain, identityKey],
-		enabled: !!wallet && !!identityKey,
-		staleTime: 5 * 60_000,
-		queryFn: async () => {
-			if (!wallet || !identityKey) return [];
-			try {
-				return await advertisedMessageboxHosts(wallet, chain, identityKey);
-			} catch (error) {
-				reportDiagnostic({
-					category: "action",
-					code: "action.failed",
-					operation: "wallet.peerpay.advertisement",
-					recoverable: true,
-				});
-				console.error("[peerpay] advertisement lookup failed", {
-					chain,
-					error,
-				});
-				throw error;
-			}
-		},
-	});
+	const discovery = useWalletDiscovery();
+	const others = [
+		...new Set(
+			(discovery.status.data?.other ?? []).map((t) =>
+				messageboxHostName(t.host),
+			),
+		),
+	];
+	const busy = discovery.turnOn.isPending || discovery.turnOff.isPending;
 
 	let status: React.ReactNode;
-	if (advertised.isPending) {
-		status = "Checking the advertisement…";
-	} else if (advertised.isError) {
-		status = "The advertisement couldn't be checked.";
-	} else if (advertised.data.includes(ownHost)) {
+	if (discovery.isPending) {
 		status = (
 			<>
-				Advertised at <code className="font-mono">{ownHost}</code>.
+				Wallet discovery is on at <code className="font-mono">{ownHost}</code>.
+				The overlay may take a minute to list it.
 			</>
 		);
-	} else if (advertised.data.length > 0) {
+	} else if (discovery.status.isPending) {
+		status = "Checking wallet discovery…";
+	} else if (discovery.statusMessage) {
+		status = discovery.statusMessage;
+	} else if (discovery.isOn) {
 		status = (
 			<>
-				Advertised at{" "}
-				<code className="font-mono">{advertised.data.join(", ")}</code>, not at
-				this wallet's box <code className="font-mono">{ownHost}</code>.
+				Wallet discovery is on. Wallets that only have your identity key deliver
+				to <code className="font-mono">{ownHost}</code>.
 			</>
 		);
 	} else {
-		status = (
-			<>
-				No advertisement found. This wallet's box is{" "}
-				<code className="font-mono">{ownHost}</code>.
-			</>
-		);
+		status = DISCOVERY_PROMPT;
 	}
 
 	return (
 		<div className="flex flex-col space-y-1">
-			<Label className="text-base">Receiving</Label>
-			<span className="text-sm text-muted-foreground">
-				{status} Other wallets look up the advertisement to deliver PeerPay
-				payments.
-			</span>
+			<Label className="text-base">Wallet discovery</Label>
+			<span className="text-sm text-muted-foreground">{status}</span>
+			{others.length > 0 && (
+				<span className="text-sm text-muted-foreground">
+					Also advertised at{" "}
+					<code className="font-mono">{others.join(", ")}</code>.
+				</span>
+			)}
+			{(discovery.isOff || discovery.isOn) && (
+				<div className="pt-1">
+					<Button
+						disabled={busy}
+						onClick={() =>
+							discovery.isOn
+								? discovery.turnOff.mutate()
+								: discovery.turnOn.mutate()
+						}
+						size="sm"
+						variant="outline"
+					>
+						{busy && (
+							<Loader2 className="animate-spin" data-icon="inline-start" />
+						)}
+						{discovery.isOn ? "Turn off" : "Turn on"}
+					</Button>
+				</div>
+			)}
+			{discovery.errorMessage && (
+				<span className="text-destructive text-sm">
+					{discovery.errorMessage}
+				</span>
+			)}
 			{extraMessageboxes.length > 0 && (
 				<span className="text-sm text-muted-foreground">
 					Also read from{" "}

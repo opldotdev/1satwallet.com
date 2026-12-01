@@ -12,11 +12,7 @@ import {
 	Validation,
 	type WalletInterface,
 } from "@bsv/sdk";
-import {
-	type Chain,
-	endpointsOf,
-	messageboxReadHostsOf,
-} from "@/lib/chain-endpoints";
+import { type Chain, messageboxReadHostsOf } from "@/lib/chain-endpoints";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
 import {
 	type InboxSyncOutcome,
@@ -716,24 +712,4 @@ export function messageboxHostName(url: string): string {
 	} catch {
 		return url;
 	}
-}
-
-/**
- * The host names the overlay lists as this account's MessageBox
- * advertisements (`ls_messagebox`). The SDK lookup returns an empty list when
- * the overlay could not be asked, so an empty list means "none found", not
- * "none".
- */
-export async function advertisedMessageboxHosts(
-	wallet: WalletInterface,
-	chain: Chain,
-	identityKey: string,
-): Promise<string[]> {
-	const client = messageBoxClientFor(
-		wallet,
-		chain,
-		endpointsOf(chain).messagebox,
-	);
-	const ads = await client.queryAdvertisements(identityKey);
-	return [...new Set(ads.map((ad) => messageboxHostName(ad.host)))];
 }

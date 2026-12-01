@@ -14,6 +14,8 @@ import {
 	PAYMAIL_REFUSED,
 	parseHandlePaymentDescription,
 	parseIdentityKeyRecipient,
+	parsePeerPayLink,
+	peerPayLink,
 	runHandleSend,
 	runHandleSendCancel,
 } from "@/lib/wallet/bsv-send";
@@ -57,6 +59,37 @@ describe("recipient parsing", () => {
 		assert.equal(parseIdentityKeyRecipient(` peerpay:${key} `), key);
 		assert.equal(parseIdentityKeyRecipient(`04${key.slice(2)}`), null);
 		assert.equal(parseIdentityKeyRecipient("bob@example.com"), null);
+	});
+
+	it("reads a BRC-125 link's requested amount", () => {
+		assert.deepEqual(parsePeerPayLink(`peerpay:${key}?sats=12345`), {
+			identityKey: key,
+			satoshis: 12345,
+		});
+		assert.deepEqual(parsePeerPayLink(`PeerPay:${key}?sats=0`), {
+			identityKey: key,
+			satoshis: null,
+		});
+		assert.deepEqual(parsePeerPayLink(`peerpay:${key}?label=x`), {
+			identityKey: key,
+			satoshis: null,
+		});
+		assert.equal(parsePeerPayLink(`peerpay:${key}?sats=1&sats=2`), null);
+		assert.equal(parsePeerPayLink(`peerpay:${key}?sats=-1`), null);
+		assert.equal(parsePeerPayLink(`peerpay:${key}?sats=`), null);
+		assert.equal(parsePeerPayLink(`peerpay:${key}?sats=1e9`), null);
+		assert.equal(parsePeerPayLink(`${key}?sats=5`), null);
+	});
+
+	it("builds the link with an amount only when one is asked", () => {
+		assert.equal(peerPayLink(key), `peerpay:${key}`);
+		assert.equal(peerPayLink(key, null), `peerpay:${key}`);
+		assert.equal(peerPayLink(key, 0), `peerpay:${key}`);
+		assert.equal(peerPayLink(key, 500), `peerpay:${key}?sats=500`);
+		assert.deepEqual(parsePeerPayLink(peerPayLink(key, 500)), {
+			identityKey: key,
+			satoshis: 500,
+		});
 	});
 
 	it("formats a resolution in the @ form, with its tag", () => {
