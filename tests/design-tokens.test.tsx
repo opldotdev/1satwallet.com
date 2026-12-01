@@ -222,10 +222,15 @@ describe("dialogs", () => {
 		assert.match(alert, /max-sm:\*:w-full sm:flex-row/);
 	});
 
-	it("artifact preview keeps its 96dvh height and its own close button", () => {
+	it("artifact preview is a 96dvh sheet on phones, sized to content from sm, with its own close button", () => {
 		const modal = read("components/modal/artifact-modal.tsx");
 		assert.match(modal, /showCloseButton=\{false\}/);
 		assert.match(modal, /h-\[96dvh\] max-h-\[96dvh\] max-sm:max-h-\[96dvh\]/);
+		// Media fits its own aspect ratio; documents get a wide reader; nothing
+		// falls back to the shared dialog's narrow sm:max-w-lg column.
+		assert.match(modal, /sm:w-fit sm:min-w-80/);
+		assert.match(modal, /sm:max-w-\[min\(80rem,calc\(100vw-4rem\)\)\]/);
+		assert.match(modal, /sm:has-\[iframe\]:max-w-\[min\(64rem/);
 	});
 
 	it("leave no per-screen height patches behind", () => {
