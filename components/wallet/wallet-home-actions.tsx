@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/sound-dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useCopyWithSound } from "@/hooks/use-copy-with-sound";
+import { useOwnHandle } from "@/hooks/use-display-name";
 import { useSound } from "@/hooks/use-sound";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
 import {
@@ -253,6 +254,7 @@ export function WalletHomeActions() {
 		}
 	};
 	const receiveAvailable = !!depositAddress;
+	const ownHandle = useOwnHandle();
 
 	return (
 		<div className="grid grid-cols-2 gap-2 sm:flex">
@@ -277,10 +279,13 @@ export function WalletHomeActions() {
 						</DialogDescription>
 					</DialogHeader>
 					{connectionMode === "built-in" && identityKey ? (
-						<Tabs defaultValue="address">
+						<Tabs
+							defaultValue={ownHandle ? "handle" : "address"}
+							key={ownHandle ? "with-handle" : "no-handle"}
+						>
 							<TabsList className="grid h-auto w-full grid-cols-3 [&>*]:max-md:min-h-11">
-								<TabsTrigger value="address">Address</TabsTrigger>
 								<TabsTrigger value="handle">Handle</TabsTrigger>
+								<TabsTrigger value="address">Address</TabsTrigger>
 								<TabsTrigger value="peerpay">PeerPay</TabsTrigger>
 							</TabsList>
 							<TabsContent

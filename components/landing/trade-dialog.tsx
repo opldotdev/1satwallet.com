@@ -26,6 +26,7 @@ import {
 	DialogTitle,
 	SoundDialog,
 } from "@/components/ui/sound-dialog";
+import { WalletName } from "@/components/wallet-name";
 import { signP2PCommand } from "@/lib/p2p-auth";
 import type { P2PTradeItem } from "@/lib/types/p2p";
 import { formatBsv21Amount } from "@/lib/wallet/bsv21-actions";
@@ -51,10 +52,6 @@ interface TradeDialogProps {
 	peerIdentity: string;
 	sessionId: string;
 	myIdentity: string;
-}
-
-function shortIdentity(value: string): string {
-	return `${value.slice(0, 8)}…${value.slice(-6)}`;
 }
 
 /**
@@ -300,8 +297,8 @@ export function TradeDialog({
 						</div>
 						<DialogDescription className="flex flex-wrap items-center gap-2">
 							<Fingerprint className="size-4 text-primary" /> Trading with
-							<span className="font-mono font-bold text-primary">
-								{shortIdentity(peerIdentity)}
+							<span className="font-bold text-primary">
+								<WalletName identityKey={peerIdentity} />
 							</span>
 							<Badge variant="outline">BRC-100 verified</Badge>
 						</DialogDescription>
