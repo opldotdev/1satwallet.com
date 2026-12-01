@@ -320,7 +320,7 @@ describe("BSV21 P2P pre-lock validation", () => {
 		assert.ok(validateAt > 0);
 		assert.ok(signAt > validateAt);
 		assert.match(source, /if \(!validation\.ok\)/);
-		assert.match(source, /Checking BSV21 assets/);
+		assert.match(source, /Checking your tokens/);
 		assert.doesNotMatch(source, /createAction|signAction/);
 	});
 });

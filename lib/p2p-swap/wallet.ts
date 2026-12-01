@@ -25,6 +25,7 @@ import {
 	Transaction,
 	UnlockingScript,
 	Utils,
+	type WalletAction,
 	type WalletOutput,
 	type WalletProtocol,
 } from "@bsv/sdk";
@@ -1136,18 +1137,25 @@ export async function receiveSwap(
 		}
 	});
 	if (outputs.length > 0) {
-		await internalizeBeef({
-			beef: Uint8Array.from(beefBytes),
-			wallet: ctx.wallet,
-			services: svc,
-			chain: ctx.chain,
-			outputs: outputs.map((o) => ({
-				...o,
-				protocolID: ONESAT_PROTOCOL,
-				counterparty: "self",
-				senderIdentityKey: peerIdentity,
-			})),
-		});
+		await recordReceipt(
+			ctx,
+			"assets",
+			txid,
+			outputs.map((o) => o.outputIndex),
+			() =>
+				internalizeBeef({
+					beef: Uint8Array.from(beefBytes),
+					wallet: ctx.wallet,
+					services: svc,
+					chain: ctx.chain,
+					outputs: outputs.map((o) => ({
+						...o,
+						protocolID: ONESAT_PROTOCOL,
+						counterparty: "self",
+						senderIdentityKey: peerIdentity,
+					})),
+				}),
+		);
 	}
 	const paymentScript = keys.receive.satoshis;
 	if (paymentScript) {
@@ -1160,27 +1168,111 @@ export async function receiveSwap(
 				"The BSV payment is missing from the swap.",
 			);
 		}
-		const result = await ctx.wallet.internalizeAction({
-			tx: beef.toBinaryAtomic(txid),
-			outputs: [
-				{
-					outputIndex,
-					protocol: "wallet payment",
-					paymentRemittance: {
-						...paymentDerivation(session.sessionId),
-						senderIdentityKey: peerIdentity,
+		await recordReceipt(ctx, "payment", txid, [outputIndex], async () => {
+			const result = await ctx.wallet.internalizeAction({
+				tx: beef.toBinaryAtomic(txid),
+				outputs: [
+					{
+						outputIndex,
+						protocol: "wallet payment",
+						paymentRemittance: {
+							...paymentDerivation(session.sessionId),
+							senderIdentityKey: peerIdentity,
+						},
 					},
-				},
-			],
-			labels: ["p2p swap"],
-			description: "P2P swap payment received",
+				],
+				labels: ["p2p swap"],
+				description: "P2P swap payment received",
+			});
+			if (result?.accepted !== true) {
+				throw new SwapError(
+					"payment-refused",
+					"The wallet didn't accept the BSV payment.",
+				);
+			}
 		});
-		if (result?.accepted !== true) {
-			throw new SwapError(
-				"payment-refused",
-				"The wallet didn't accept the BSV payment.",
-			);
+	}
+}
+
+/** How long to wait before recording a receipt the wallet refused again. */
+const RECEIPT_RETRY_MS = 2_000;
+
+/**
+ * Records what this side received. A wallet can report an error after it
+ * already stored the receipt (its server hides the detail behind "An internal
+ * error has occurred"), so on any error this asks the wallet whether it now
+ * holds the outputs before calling the swap failed, and tries once more.
+ * Every error is logged in full; the person sees one specific line.
+ */
+export async function recordReceipt(
+	ctx: OneSatContext,
+	what: "assets" | "payment",
+	txid: string,
+	outputIndexes: number[],
+	record: () => Promise<unknown>,
+	retryMs = RECEIPT_RETRY_MS,
+): Promise<void> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			await record();
+			return;
+		} catch (error) {
+			reportSwapFailure(`receive-${what}-${attempt}`, error);
+			if (await walletHolds(ctx, txid, outputIndexes)) return;
+			if (attempt >= 2) {
+				throw new SwapError(
+					`receive-${what}:${errorCode(error)}`,
+					what === "payment"
+						? "The swap went through, but your wallet didn't record the BSV you received yet. It will try again next time you open this page."
+						: "The swap went through, but your wallet didn't record what you received yet. It will try again next time you open this page.",
+				);
+			}
+			await new Promise((resolve) => setTimeout(resolve, retryMs));
 		}
+	}
+}
+
+function errorCode(error: unknown): string {
+	if (error instanceof SwapError) return error.code;
+	if (error instanceof Error) return error.name || "Error";
+	return "unknown";
+}
+
+/** How many of the wallet's newest actions to look through for a receipt. */
+const RECEIPT_LOOKBACK = 100;
+
+/**
+ * Whether the wallet already lists `txid` as one of its actions with every
+ * output in `outputIndexes` as its own. Read failures count as "no".
+ */
+export async function walletHolds(
+	ctx: OneSatContext,
+	txid: string,
+	outputIndexes: number[],
+): Promise<boolean> {
+	try {
+		const head = await ctx.wallet.listActions({ labels: [], limit: 1 });
+		const last = Math.max(0, (head.totalActions ?? 0) - RECEIPT_LOOKBACK);
+		// Wallets differ on which end of the list is newest, so read both.
+		let action: WalletAction | undefined;
+		for (const offset of new Set([last, 0])) {
+			const page = await ctx.wallet.listActions({
+				labels: [],
+				includeOutputs: true,
+				limit: RECEIPT_LOOKBACK,
+				offset,
+			});
+			action = page.actions.find((entry) => entry.txid === txid);
+			if (action) break;
+		}
+		if (!action) return false;
+		const mine = new Set(
+			(action.outputs ?? []).map((output) => output.outputIndex),
+		);
+		return outputIndexes.every((index) => mine.has(index));
+	} catch (error) {
+		reportSwapFailure("receive-check", error);
+		return false;
 	}
 }
 
