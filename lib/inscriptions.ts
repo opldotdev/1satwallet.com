@@ -133,7 +133,7 @@ export function validateInscriptionDraft(
 	}
 	if (!draft.contentType.trim()) fieldErrors.contentType = "Enter a file type.";
 	if (!collectionMode && draft.stream && draft.signWithBap) {
-		fieldErrors.signWithBap = "Signing is not available for large files.";
+		fieldErrors.signWithBap = "Signing is not available when sending in parts.";
 	}
 	if (!collectionMode && draft.metadata?.trim()) {
 		try {
@@ -205,5 +205,5 @@ export function inscriptionFailureMessage(value: unknown): string {
 	if (/too large|size|stream/.test(code)) {
 		return "This content is too large for this kind of inscription.";
 	}
-	return "Something went wrong. Nothing was sent, so you can try again.";
+	return "Something went wrong. Your draft is kept, so you can try again.";
 }

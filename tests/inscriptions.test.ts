@@ -65,7 +65,7 @@ describe("inscription draft contracts", () => {
 		});
 		assert.match(
 			streamedSigned.fieldErrors.signWithBap ?? "",
-			/not available for large files/,
+			/not available when sending in parts/,
 		);
 		assert.equal(
 			validateInscriptionDraft({ ...base, byteLength: 1, metadata: "[1]" })
@@ -133,10 +133,10 @@ describe("inscription draft contracts", () => {
 		assert.match(source, /capabilities\.has\("ordfs"\)/);
 		assert.match(source, /shows the fee before you approve/);
 		assert.match(source, /signWithBAP: sign/);
-		// Streaming is derived from size, never a default-visible option.
+		// Streaming turns on by itself above the limit.
 		assert.match(
 			source,
-			/const stream = !collectionMode && byteLength > SINGLE_TX_INSCRIPTION_LIMIT/,
+			/!collectionMode && byteLength > SINGLE_TX_INSCRIPTION_LIMIT/,
 		);
 		assert.doesNotMatch(
 			source,

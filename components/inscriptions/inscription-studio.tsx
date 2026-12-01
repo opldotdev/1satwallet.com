@@ -216,6 +216,7 @@ export function InscriptionStudio() {
 	const [text, setText] = useState("");
 	const [metadata, setMetadata] = useState("");
 	const [signWithBap, setSignWithBap] = useState(false);
+	const [sendInParts, setSendInParts] = useState(false);
 	const [usePermissionModule, setUsePermissionModule] = useState(false);
 	const [name, setName] = useState("");
 	const [description, setDescription] = useState("");
@@ -225,6 +226,7 @@ export function InscriptionStudio() {
 	const [rank, setRank] = useState("");
 	const [advancedOpen, setAdvancedOpen] = useState(false);
 	const [showErrors, setShowErrors] = useState(false);
+	const [submitAttempt, setSubmitAttempt] = useState(0);
 	const [result, setResult] = useState<MintResult | null>(null);
 	const [failure, setFailure] = useState("");
 	const [partialTxids, setPartialTxids] = useState<string[]>([]);
@@ -237,11 +239,22 @@ export function InscriptionStudio() {
 		[previewUrl],
 	);
 
+	// After a failed Continue, move focus to the first field with an error.
+	useEffect(() => {
+		if (submitAttempt === 0) return;
+		document
+			.querySelector<HTMLElement>('[data-inscribe-form] [aria-invalid="true"]')
+			?.focus();
+	}, [submitAttempt]);
+
 	const byteLength = mode === "text" ? textByteLength(text) : (file?.size ?? 0);
 	const collectionMode = mode === "collection" || mode === "collection-item";
-	// Streaming is only needed (and only offered) above the single-transaction
-	// limit, where it is required. Collections never stream.
-	const stream = !collectionMode && byteLength > SINGLE_TX_INSCRIPTION_LIMIT;
+	// Streaming is required above the single-transaction limit and turns on by
+	// itself there; below it, it stays an opt-in under Advanced. Collections
+	// never stream.
+	const streamRequired =
+		!collectionMode && byteLength > SINGLE_TX_INSCRIPTION_LIMIT;
+	const stream = streamRequired || (!collectionMode && sendInParts);
 	// A streamed inscription cannot carry the identity signature.
 	const sign = signWithBap && !stream;
 	const validation = useMemo(
@@ -344,6 +357,7 @@ export function InscriptionStudio() {
 			) {
 				setAdvancedOpen(true);
 			}
+			setSubmitAttempt((attempt) => attempt + 1);
 			return;
 		}
 		setFailure("");
@@ -394,11 +408,13 @@ export function InscriptionStudio() {
 					// 0.0.200's collection Sigma path still reads this deprecated alias.
 					useModule: usePermissionModule || undefined,
 				});
-				if (response.error || !response.txid || !response.collectionId)
-					throw new Error(response.error || "no-collection-id-returned");
+				if (response.error || !response.txid)
+					throw new Error(response.error || "no-txid-returned");
+				// A broadcast without a returned collection ID still happened; show
+				// it as done rather than inviting a second mint.
 				completed = {
 					txid: response.txid,
-					outpoint: response.collectionId,
+					outpoint: response.collectionId ?? `${response.txid}_0`,
 					collectionId: response.collectionId,
 				};
 			} else {
@@ -543,10 +559,10 @@ export function InscriptionStudio() {
 
 					{stage === "edit" && (
 						<>
-							<CardContent className="space-y-5">
+							<CardContent className="space-y-5" data-inscribe-form>
 								{contentField}
 
-								{stream && (
+								{streamRequired && (
 									<Notice>
 										Large file. It will be sent in parts of{" "}
 										{formatBytes(DEFAULT_INSCRIPTION_STREAM_CHUNK)}.
@@ -702,10 +718,23 @@ export function InscriptionStudio() {
 									)}
 									{!collectionMode && (
 										<SweepToggleRow
+											label="Send in parts"
+											hint={
+												streamRequired
+													? "On, because this file is over the single-transaction limit."
+													: `Only needed above ${formatBytes(SINGLE_TX_INSCRIPTION_LIMIT)}.`
+											}
+											checked={stream}
+											disabled={streamRequired}
+											onCheckedChange={setSendInParts}
+										/>
+									)}
+									{!collectionMode && (
+										<SweepToggleRow
 											label="Sign with your identity"
 											hint={
 												stream
-													? "Not available for large files."
+													? "Not available when sending in parts."
 													: "Your wallet asks before signing."
 											}
 											checked={sign}
