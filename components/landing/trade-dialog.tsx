@@ -167,11 +167,7 @@ export function TradeDialog({
 }: TradeDialogProps) {
 	const session = useQuery(api.p2p.getSession, { sessionId });
 	const updateOffer = useMutation(api.p2p.updateOffer);
-	const { wallet, ordinals, oneSatContext, connectionMode } =
-		useWalletToolbox();
-	// Swaps run on the built-in wallet only (docs/p2p-settlement-protocol.md,
-	// release gates), so an external wallet can't lock an offer it can't sign.
-	const canSwap = connectionMode === "built-in";
+	const { wallet, ordinals, oneSatContext } = useWalletToolbox();
 	const [inventoryOpen, setInventoryOpen] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [verifyingAssets, setVerifyingAssets] = useState(false);
@@ -371,7 +367,6 @@ export function TradeDialog({
 									disabled={
 										busy ||
 										swapping ||
-										(!myLocked && !canSwap) ||
 										(myItems.length === 0 && peerItems.length === 0)
 									}
 									onClick={() => void publishOffer(myItems, !myLocked)}

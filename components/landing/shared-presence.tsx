@@ -53,7 +53,6 @@ import {
 	landingFloorState,
 	readFloorLeft,
 	readSavedExternalWallet,
-	TRADE_NEEDS_BUILT_IN,
 	writeFloorLeft,
 } from "@/lib/p2p-floor";
 import {
@@ -433,8 +432,7 @@ function LiveFloor({
 	const updateCursor = useMutation(api.presence.updateCursor);
 	const sendRequest = useMutation(api.p2p.sendRequest);
 	const { play } = useSound();
-	const { wallet, identityKey, connectionMode } = useWalletToolbox();
-	const canSwap = connectionMode === "built-in";
+	const { wallet, identityKey } = useWalletToolbox();
 	const [peersOpen, setPeersOpen] = useState(false);
 	const [confirming, setConfirming] = useState<PeerIdentity | null>(null);
 	const [requesting, setRequesting] = useState(false);
@@ -516,10 +514,6 @@ function LiveFloor({
 	};
 
 	const askToTrade = (peer: PeerIdentity) => {
-		if (!canSwap) {
-			toast.error(TRADE_NEEDS_BUILT_IN);
-			return;
-		}
 		play("click");
 		setConfirming(peer);
 	};
@@ -596,15 +590,9 @@ function LiveFloor({
 					<p className="truncate text-sm font-medium">
 						Live floor · {floorCountLabel(peers.length)}
 					</p>
-					{canSwap ? (
-						<p className="truncate text-xs text-muted-foreground">
-							You're visible as <span className="font-mono">{selfName}</span>
-						</p>
-					) : (
-						<p className="text-xs text-destructive">
-							This wallet can't trade yet. Switch to Built-in to trade.
-						</p>
-					)}
+					<p className="truncate text-xs text-muted-foreground">
+						You're visible as <span className="font-mono">{selfName}</span>
+					</p>
 				</div>
 				<Button
 					className="shrink-0"

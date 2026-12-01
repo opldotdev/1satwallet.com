@@ -15,7 +15,6 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { signP2PCommand } from "@/lib/p2p-auth";
-import { TRADE_NEEDS_BUILT_IN } from "@/lib/p2p-floor";
 import {
 	clearPendingSwap,
 	listPendingSwaps,
@@ -131,10 +130,10 @@ export function AllowGiftsSwitch({
  * went away, and adds their receipts to the wallet.
  */
 export function useSwapRecovery(identityKey: string | null) {
-	const { oneSatContext, connectionMode } = useWalletToolbox();
+	const { oneSatContext } = useWalletToolbox();
 	const ran = useRef<string | null>(null);
 	useEffect(() => {
-		if (!identityKey || !oneSatContext || connectionMode !== "built-in") return;
+		if (!identityKey || !oneSatContext) return;
 		if (ran.current === identityKey) return;
 		ran.current = identityKey;
 		void (async () => {
@@ -159,7 +158,7 @@ export function useSwapRecovery(identityKey: string | null) {
 				}
 			}
 		})();
-	}, [identityKey, oneSatContext, connectionMode]);
+	}, [identityKey, oneSatContext]);
 }
 
 type Phase =
@@ -180,8 +179,7 @@ export function SwapPanel({
 	me: SwapSide;
 	myIdentity: string;
 }) {
-	const { wallet, oneSatContext, connectionMode, refreshBalance } =
-		useWalletToolbox();
+	const { wallet, oneSatContext, refreshBalance } = useWalletToolbox();
 	const settle = useMutation(api.p2p.settle);
 	const [phase, setPhase] = useState<Phase>({ kind: "idle" });
 	const attempted = useRef(new Set<string>());
@@ -192,7 +190,6 @@ export function SwapPanel({
 	const settlement = session.settlement as SwapSettlementView | undefined;
 	const builder = settlement?.builder ?? (terms.ok ? terms.builder : null);
 	const iBuild = builder === me;
-	const supported = connectionMode === "built-in";
 	const sessionId = session.sessionId;
 	const status = session.status;
 
@@ -252,7 +249,7 @@ export function SwapPanel({
 	);
 
 	const revisionKey = `${swap.initiatorRevision}-${swap.participantRevision}`;
-	const ctx = supported ? oneSatContext : null;
+	const ctx = oneSatContext;
 	const termsOk = terms.ok;
 
 	// The non-builder sends its half as soon as both offers are locked.
@@ -516,9 +513,6 @@ export function SwapPanel({
 		note = received
 			? "Swap complete. What you received is in your wallet."
 			: "Swap sent. Adding what you received to your wallet.";
-	} else if (!supported) {
-		note = "Swaps need the built-in wallet for now.";
-		problem = TRADE_NEEDS_BUILT_IN;
 	} else if (session.status === "negotiating") {
 		note =
 			"Lock both offers to swap. Closing cancels the session for both of you.";

@@ -125,8 +125,11 @@ to the wallet.
 
 ## Release gates
 
-The site implements this in `lib/p2p-swap` for the built-in wallet only. Other
-connection modes show the swap as unsupported. Wider release still needs:
+The site implements this in `lib/p2p-swap` for every connected wallet: the
+built-in wallet, a browser extension (injected) and the desktop app. Each side
+checks before it signs that its wallet shares the signing details
+(customInstructions) of every output it offered, and stops with a clear error
+if not. Still needed:
 
 - the draft BRC reviewed;
 - Yours-injected, 1Sat Desktop, and embedded mobile providers pass
