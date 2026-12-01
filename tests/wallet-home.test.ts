@@ -80,7 +80,14 @@ describe("wallet home amount parsing", () => {
 			read("components/wallet/wallet-header.tsx"),
 			/href="\/wallet\/diagnostics"/,
 		);
-		assert.match(read("components/nav-user.tsx"), /switchWallet/);
+		const navUser = read("components/nav-user.tsx");
+		assert.match(navUser, /switchWallet/);
+		// A switch that fails keeps the wallet in use and says why.
+		assert.match(
+			navUser,
+			/if \(!outcome\.ok\) toast\.error\(outcome\.reason\)/,
+		);
+		assert.match(navUser, /"Not set up"/);
 		assert.match(read("components/wallet/wallet-token-list.tsx"), /bsv21State/);
 		assert.match(
 			read("components/wallet/wallet-token-list.tsx"),

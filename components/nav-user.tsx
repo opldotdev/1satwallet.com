@@ -35,10 +35,14 @@ import {
 import { useSound } from "@/hooks/use-sound";
 import { useWalletDiscovery } from "@/hooks/use-wallet-discovery";
 import { CONNECTION_OPTION_KEY } from "@/lib/wallet/connection-mode";
-import type { WalletConnectionOption } from "@/lib/wallet/connection-options";
+import {
+	switchFailureReason,
+	type WalletConnectionOption,
+} from "@/lib/wallet/connection-options";
 import { coverageFor } from "@/lib/wallet/discovery/discovery";
 import { readLoopbackPermission } from "@/lib/wallet/discovery/loopback-permission";
 import { canReachLocalWallet } from "@/lib/wallet/discovery/platform";
+import { useWallet } from "@/providers/wallet-provider";
 import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
 
 export function NavUser({
@@ -58,6 +62,7 @@ export function NavUser({
 		isInitializing,
 		switchWallet,
 	} = useWalletToolbox();
+	const { hasWallet: hasBuiltInWallet } = useWallet();
 	const [menuOpen, setMenuOpen] = useState(false);
 	const discovery = useWalletDiscovery(menuOpen);
 	const { snapshot, phase } = discovery;
@@ -104,7 +109,7 @@ export function NavUser({
 
 	const statusText = (option: WalletConnectionOption) => {
 		if (option === activeOption) return "In use";
-		if (option === "embedded") return "";
+		if (option === "embedded") return hasBuiltInWallet ? "" : "Not set up";
 		const coverage = option === "injected" ? windowCoverage : local;
 		if (found(option)) return "Available";
 		if (option === "desktop" && waiting) return "Waiting";
@@ -115,9 +120,17 @@ export function NavUser({
 		return "Not detected";
 	};
 
-	const switchTo = (option: WalletConnectionOption) => {
+	// A failed switch keeps the current wallet and says why; the provider
+	// logs the full error.
+	const switchTo = async (option: WalletConnectionOption) => {
 		play("click");
-		void switchWallet(option);
+		try {
+			const outcome = await switchWallet(option);
+			if (!outcome.ok) toast.error(outcome.reason);
+		} catch (error) {
+			console.error("[nav-user] wallet switch threw", { option, error });
+			toast.error(switchFailureReason(option, error));
+		}
 	};
 
 	// Read the permission at the click, not from a scan that may not have
@@ -133,7 +146,7 @@ export function NavUser({
 			setTimeout(() => setLocalPanel(panel), 0);
 			return;
 		}
-		switchTo("desktop");
+		void switchTo("desktop");
 	};
 
 	const lookForLocalWallet = async () => {
@@ -149,7 +162,7 @@ export function NavUser({
 			if (
 				result.snapshot.candidates.some(({ adapter }) => adapter === "loopback")
 			) {
-				switchTo("desktop");
+				void switchTo("desktop");
 			} else {
 				toast.error("No desktop wallet found. Open it, then try again.");
 			}
@@ -207,7 +220,7 @@ export function NavUser({
 							<DropdownMenuRadioItem
 								disabled={isInitializing}
 								onSelect={() => {
-									if (activeOption !== "injected") switchTo("injected");
+									if (activeOption !== "injected") void switchTo("injected");
 								}}
 								value="injected"
 							>
@@ -248,7 +261,7 @@ export function NavUser({
 							<DropdownMenuRadioItem
 								disabled={isInitializing}
 								onSelect={() => {
-									if (activeOption !== "embedded") switchTo("embedded");
+									if (activeOption !== "embedded") void switchTo("embedded");
 								}}
 								value="embedded"
 							>
