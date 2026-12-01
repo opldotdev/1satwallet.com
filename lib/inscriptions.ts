@@ -18,6 +18,7 @@ export interface InscriptionDraft {
 	contentType: string;
 	stream: boolean;
 	signWithBap: boolean;
+	metadata?: string;
 	name?: string;
 	description?: string;
 	quantity?: string;
@@ -26,13 +27,35 @@ export interface InscriptionDraft {
 	rank?: string;
 }
 
+/** Form fields a validation message can belong to. */
+export type InscriptionField =
+	| "content"
+	| "contentType"
+	| "metadata"
+	| "signWithBap"
+	| "name"
+	| "description"
+	| "quantity"
+	| "collectionId"
+	| "mintNumber"
+	| "rank";
+
+/** Fields the inscribe page keeps under Advanced. */
+export const ADVANCED_INSCRIPTION_FIELDS: readonly InscriptionField[] = [
+	"contentType",
+	"metadata",
+	"signWithBap",
+	"mintNumber",
+	"rank",
+];
+
 export interface DraftValidation {
 	valid: boolean;
 	errors: string[];
+	fieldErrors: Partial<Record<InscriptionField, string>>;
 }
 
 const TXID_PATTERN = /^[0-9a-f]{64}$/i;
-
 export function formatBytes(bytes: number): string {
 	if (bytes < 1024) return `${bytes} B`;
 	if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KiB`;
@@ -69,57 +92,82 @@ export function parseOptionalNonNegativeInteger(
 	return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
+/**
+ * MAP metadata: an optional JSON object whose values are all strings.
+ * Returns undefined for an empty draft and throws on anything else.
+ */
+export function parseInscriptionMetadata(
+	value: string,
+): Record<string, string> | undefined {
+	if (!value.trim()) return undefined;
+	const parsed: unknown = JSON.parse(value);
+	if (
+		!parsed ||
+		Array.isArray(parsed) ||
+		typeof parsed !== "object" ||
+		Object.values(parsed).some((item) => typeof item !== "string")
+	) {
+		throw new Error("invalid-metadata");
+	}
+	return parsed as Record<string, string>;
+}
+
 export function validateInscriptionDraft(
 	draft: InscriptionDraft,
 ): DraftValidation {
-	const errors: string[] = [];
-	if (draft.byteLength < 1) errors.push("Content cannot be empty.");
-	if (!draft.contentType.trim()) errors.push("A content type is required.");
-
+	const fieldErrors: Partial<Record<InscriptionField, string>> = {};
 	const collectionMode =
 		draft.mode === "collection" || draft.mode === "collection-item";
-	if (collectionMode && draft.byteLength > SINGLE_TX_INSCRIPTION_LIMIT) {
-		errors.push(
-			`Collection artwork must be ${formatBytes(SINGLE_TX_INSCRIPTION_LIMIT)} or smaller. The installed collection actions do not stream.`,
-		);
-	}
-	if (
+
+	if (draft.byteLength < 1) {
+		fieldErrors.content =
+			draft.mode === "text" ? "Enter some text." : "Choose a file.";
+	} else if (collectionMode && draft.byteLength > SINGLE_TX_INSCRIPTION_LIMIT) {
+		fieldErrors.content = `Artwork must be ${formatBytes(SINGLE_TX_INSCRIPTION_LIMIT)} or smaller. Collections do not stream.`;
+	} else if (
 		!collectionMode &&
 		!draft.stream &&
 		draft.byteLength > SINGLE_TX_INSCRIPTION_LIMIT
 	) {
-		errors.push(
-			`Content over ${formatBytes(SINGLE_TX_INSCRIPTION_LIMIT)} must use OrdFS streaming.`,
-		);
+		fieldErrors.content = `Content over ${formatBytes(SINGLE_TX_INSCRIPTION_LIMIT)} must be sent in parts.`;
 	}
+	if (!draft.contentType.trim()) fieldErrors.contentType = "Enter a file type.";
 	if (!collectionMode && draft.stream && draft.signWithBap) {
-		errors.push("BAP signing is not supported for streamed inscriptions.");
+		fieldErrors.signWithBap = "Signing is not available for large files.";
+	}
+	if (!collectionMode && draft.metadata?.trim()) {
+		try {
+			parseInscriptionMetadata(draft.metadata);
+		} catch {
+			fieldErrors.metadata = "Metadata must be a JSON object of text values.";
+		}
 	}
 
 	if (collectionMode && !draft.name?.trim()) {
-		errors.push("A name is required.");
+		fieldErrors.name = "Enter a name.";
 	}
 	if (draft.mode === "collection") {
 		if (!draft.description?.trim()) {
-			errors.push("A collection description is required.");
+			fieldErrors.description = "Enter a description.";
 		}
 		if (parsePositiveInteger(draft.quantity ?? "") === null) {
-			errors.push("Quantity must be a positive whole number.");
+			fieldErrors.quantity = "Enter a whole number above 0.";
 		}
 	}
 	if (draft.mode === "collection-item") {
 		if (!normalizeCollectionId(draft.collectionId ?? "")) {
-			errors.push("Collection ID must be a txid and output index.");
+			fieldErrors.collectionId = "Enter a collection ID like txid_0.";
 		}
 		if (parseOptionalNonNegativeInteger(draft.mintNumber ?? "") === null) {
-			errors.push("Mint number must be a non-negative whole number.");
+			fieldErrors.mintNumber = "Enter a whole number.";
 		}
 		if (parseOptionalNonNegativeInteger(draft.rank ?? "") === null) {
-			errors.push("Rank must be a non-negative whole number.");
+			fieldErrors.rank = "Enter a whole number.";
 		}
 	}
 
-	return { valid: errors.length === 0, errors };
+	const errors = Object.values(fieldErrors);
+	return { valid: errors.length === 0, errors, fieldErrors };
 }
 
 export async function fileToBase64(file: File): Promise<string> {
@@ -149,13 +197,13 @@ export function textToBase64(value: string): string {
 export function inscriptionFailureMessage(value: unknown): string {
 	const code = typeof value === "string" ? value.toLowerCase() : "";
 	if (/denied|declin|reject|permission/.test(code)) {
-		return "The wallet declined the requested permission. Your draft is unchanged.";
+		return "Your wallet declined. Nothing was sent.";
 	}
 	if (/insufficient|fund/.test(code)) {
-		return "The wallet does not have enough spendable BSV for this transaction.";
+		return "Not enough spendable BSV in your wallet.";
 	}
 	if (/too large|size|stream/.test(code)) {
-		return "The selected content is not valid for this inscription mode. Review the size and streaming options.";
+		return "This content is too large for this kind of inscription.";
 	}
-	return "The wallet could not complete the inscription. Your draft is unchanged, so you can retry.";
+	return "Something went wrong. Nothing was sent, so you can try again.";
 }

@@ -57,14 +57,28 @@ describe("inscription draft contracts", () => {
 			}).valid,
 			true,
 		);
+		const streamedSigned = validateInscriptionDraft({
+			...base,
+			byteLength: 1,
+			stream: true,
+			signWithBap: true,
+		});
 		assert.match(
+			streamedSigned.fieldErrors.signWithBap ?? "",
+			/not available for large files/,
+		);
+		assert.equal(
+			validateInscriptionDraft({ ...base, byteLength: 1, metadata: "[1]" })
+				.fieldErrors.metadata !== undefined,
+			true,
+		);
+		assert.equal(
 			validateInscriptionDraft({
 				...base,
 				byteLength: 1,
-				stream: true,
-				signWithBap: true,
-			}).errors.join(" "),
-			/BAP signing is not supported/,
+				metadata: '{"name":"x"}',
+			}).valid,
+			true,
 		);
 	});
 
@@ -80,7 +94,7 @@ describe("inscription draft contracts", () => {
 			quantity: "10",
 		});
 		assert.equal(collection.valid, false);
-		assert.match(collection.errors.join(" "), /do not stream/);
+		assert.match(collection.fieldErrors.content ?? "", /do not stream/);
 		assert.equal(parsePositiveInteger("1"), 1);
 		assert.equal(parsePositiveInteger("0"), null);
 		assert.equal(parsePositiveInteger("9007199254740992"), null);
@@ -117,8 +131,13 @@ describe("inscription draft contracts", () => {
 		assert.doesNotMatch(source, /createContext\(/);
 		assert.match(source, /services\.ordfs\.getMetadata/);
 		assert.match(source, /capabilities\.has\("ordfs"\)/);
-		assert.match(source, /Network fee and total are not quoted/);
-		assert.match(source, /BAP\/Sigma/);
+		assert.match(source, /shows the fee before you approve/);
+		assert.match(source, /signWithBAP: sign/);
+		// Streaming is derived from size, never a default-visible option.
+		assert.match(
+			source,
+			/const stream = !collectionMode && byteLength > SINGLE_TX_INSCRIPTION_LIMIT/,
+		);
 		assert.doesNotMatch(
 			source,
 			/@\/lib\/wallet-(?:storage|backup|migration)|\bindexedDB\b|\bwalletKeys\b|\brootKey\b|\bPrivateKey\b/,

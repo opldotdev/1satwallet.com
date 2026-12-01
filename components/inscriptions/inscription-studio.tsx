@@ -4,18 +4,17 @@ import { inscribe, mintCollection, mintCollectionItem } from "@1sat/actions";
 import { HttpError } from "@1sat/client";
 import {
 	CheckCircle2,
+	ChevronDown,
 	ExternalLink,
 	FileText,
 	Image as ImageIcon,
 	Loader2,
 	RefreshCcw,
-	ShieldCheck,
 	Upload,
 } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
 	Card,
@@ -25,19 +24,25 @@ import {
 	CardHeader,
 	CardTitle,
 } from "@/components/ui/card";
+import { DetailList, DetailRow } from "@/components/ui/detail-list";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Notice } from "@/components/ui/notice";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { SweepToggleRow } from "@/components/wallet/sweep/sweep-toggle-row";
 import { useSound } from "@/hooks/use-sound";
 import { useStackFeatures } from "@/lib/hooks/use-stack-features";
 import {
+	ADVANCED_INSCRIPTION_FIELDS,
 	DEFAULT_INSCRIPTION_STREAM_CHUNK,
 	fileToBase64,
 	formatBytes,
+	type InscriptionField,
 	type InscriptionMode,
 	inscriptionFailureMessage,
 	normalizeCollectionId,
+	parseInscriptionMetadata,
 	parseOptionalNonNegativeInteger,
 	parsePositiveInteger,
 	SINGLE_TX_INSCRIPTION_LIMIT,
@@ -47,6 +52,7 @@ import {
 } from "@/lib/inscriptions";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
 import { toStackOutpoint } from "@/lib/stack";
+import { cn } from "@/lib/utils";
 import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
 
 type Stage = "edit" | "review" | "submitting" | "success" | "error";
@@ -74,42 +80,61 @@ const labels: Record<InscriptionMode, string> = {
 	"collection-item": "Collection item",
 };
 
-function parseMetadata(value: string): Record<string, string> | undefined {
-	if (!value.trim()) return undefined;
-	const parsed: unknown = JSON.parse(value);
-	if (
-		!parsed ||
-		Array.isArray(parsed) ||
-		typeof parsed !== "object" ||
-		Object.values(parsed).some((item) => typeof item !== "string")
-	) {
-		throw new Error("invalid-metadata");
-	}
-	return parsed as Record<string, string>;
+const descriptions: Record<InscriptionMode, string> = {
+	file: "Put a file on chain.",
+	text: "Put text on chain.",
+	collection: "Create a collection with its cover art.",
+	"collection-item": "Add an item to a collection.",
+};
+
+const indexingLabels: Record<IndexingState, string> = {
+	idle: "Not checked.",
+	checking: "Checking…",
+	confirmed: "Ready to view.",
+	pending: "Not visible yet. It usually shows up shortly.",
+	error: "Couldn't check right now.",
+	unavailable: "Can't be checked on this network.",
+};
+
+/** A validation message under its field, shown after the first Continue. */
+function FieldError({ id, message }: { id: string; message?: string }) {
+	if (!message) return null;
+	return (
+		<p id={id} className="text-destructive text-xs" role="alert">
+			{message}
+		</p>
+	);
 }
 
-function Toggle({
-	checked,
-	disabled,
+/** Apple-style disclosure, matching the "Transaction details" pattern. */
+function Disclosure({
+	label,
+	open,
+	onOpenChange,
 	children,
-	onChange,
+	className,
 }: {
-	checked: boolean;
-	disabled?: boolean;
+	label: string;
+	open?: boolean;
+	onOpenChange?: (open: boolean) => void;
 	children: React.ReactNode;
-	onChange: (value: boolean) => void;
+	className?: string;
 }) {
 	return (
-		<label className="flex items-start gap-3 text-sm">
-			<input
-				type="checkbox"
-				checked={checked}
-				disabled={disabled}
-				onChange={(event) => onChange(event.target.checked)}
-				className="mt-1"
-			/>
-			<span>{children}</span>
-		</label>
+		<details
+			className={cn("group", className)}
+			open={open}
+			onToggle={(event) => onOpenChange?.(event.currentTarget.open)}
+		>
+			<summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md text-muted-foreground text-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring md:min-h-9 [&::-webkit-details-marker]:hidden">
+				{label}
+				<ChevronDown
+					aria-hidden="true"
+					className="size-4 transition-transform group-open:rotate-180 motion-reduce:transition-none"
+				/>
+			</summary>
+			<div className="mt-3 space-y-4">{children}</div>
+		</details>
 	);
 }
 
@@ -124,9 +149,14 @@ function ContentPreview({
 	mode: InscriptionMode;
 	text: string;
 }) {
-	if (mode === "text" && text) {
+	if (mode === "text") {
+		if (!text) {
+			return (
+				<p className="text-muted-foreground text-sm">Nothing to preview yet.</p>
+			);
+		}
 		return (
-			<pre className="max-h-80 w-full overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-4 text-xs">
+			<pre className="max-h-80 w-full overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted p-4 text-sm">
 				{text}
 			</pre>
 		);
@@ -159,19 +189,16 @@ function ContentPreview({
 	}
 	if (file) {
 		return (
-			<div className="space-y-3 text-center">
+			<div className="space-y-2 text-center">
 				<FileText className="mx-auto size-12 text-muted-foreground" />
 				<p className="font-medium">{file.name}</p>
-				<p className="text-sm text-muted-foreground">
-					{formatBytes(file.size)} · {file.type || "application/octet-stream"}
-				</p>
 			</div>
 		);
 	}
 	return (
 		<div className="space-y-3 text-center text-muted-foreground">
 			<ImageIcon className="mx-auto size-12 opacity-30" />
-			<p>Select content to preview it.</p>
+			<p className="text-sm">Nothing to preview yet.</p>
 		</div>
 	);
 }
@@ -184,10 +211,10 @@ export function InscriptionStudio() {
 	const [stage, setStage] = useState<Stage>("edit");
 	const [file, setFile] = useState<File | null>(null);
 	const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+	const [dragging, setDragging] = useState(false);
 	const [contentType, setContentType] = useState("application/octet-stream");
 	const [text, setText] = useState("");
 	const [metadata, setMetadata] = useState("");
-	const [stream, setStream] = useState(false);
 	const [signWithBap, setSignWithBap] = useState(false);
 	const [usePermissionModule, setUsePermissionModule] = useState(false);
 	const [name, setName] = useState("");
@@ -196,6 +223,8 @@ export function InscriptionStudio() {
 	const [collectionId, setCollectionId] = useState("");
 	const [mintNumber, setMintNumber] = useState("");
 	const [rank, setRank] = useState("");
+	const [advancedOpen, setAdvancedOpen] = useState(false);
+	const [showErrors, setShowErrors] = useState(false);
 	const [result, setResult] = useState<MintResult | null>(null);
 	const [failure, setFailure] = useState("");
 	const [partialTxids, setPartialTxids] = useState<string[]>([]);
@@ -210,6 +239,11 @@ export function InscriptionStudio() {
 
 	const byteLength = mode === "text" ? textByteLength(text) : (file?.size ?? 0);
 	const collectionMode = mode === "collection" || mode === "collection-item";
+	// Streaming is only needed (and only offered) above the single-transaction
+	// limit, where it is required. Collections never stream.
+	const stream = !collectionMode && byteLength > SINGLE_TX_INSCRIPTION_LIMIT;
+	// A streamed inscription cannot carry the identity signature.
+	const sign = signWithBap && !stream;
 	const validation = useMemo(
 		() =>
 			validateInscriptionDraft({
@@ -217,7 +251,8 @@ export function InscriptionStudio() {
 				byteLength,
 				contentType,
 				stream,
-				signWithBap,
+				signWithBap: sign,
+				metadata,
 				name,
 				description,
 				quantity,
@@ -230,7 +265,8 @@ export function InscriptionStudio() {
 			byteLength,
 			contentType,
 			stream,
-			signWithBap,
+			sign,
+			metadata,
 			name,
 			description,
 			quantity,
@@ -239,6 +275,20 @@ export function InscriptionStudio() {
 			rank,
 		],
 	);
+	const fieldError = (field: InscriptionField) =>
+		showErrors ? validation.fieldErrors[field] : undefined;
+	const invalidProps = (field: InscriptionField, id: string) =>
+		fieldError(field)
+			? { "aria-invalid": true, "aria-describedby": `${id}-error` }
+			: {};
+
+	const resetOutcome = () => {
+		setStage("edit");
+		setFailure("");
+		setResult(null);
+		setPartialTxids([]);
+		setIndexing("idle");
+	};
 
 	const selectFile = (selected: File | null) => {
 		if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -257,11 +307,8 @@ export function InscriptionStudio() {
 				? "text/plain;charset=utf-8"
 				: file?.type || "application/octet-stream",
 		);
-		setStage("edit");
-		setFailure("");
-		setResult(null);
-		setPartialTxids([]);
-		setIndexing("idle");
+		setShowErrors(false);
+		resetOutcome();
 		play("click");
 	};
 
@@ -287,14 +334,17 @@ export function InscriptionStudio() {
 	);
 
 	const openReview = () => {
-		if (!validation.valid) return;
-		if ((mode === "file" || mode === "text") && metadata.trim()) {
-			try {
-				parseMetadata(metadata);
-			} catch {
-				setFailure("MAP metadata must be a JSON object with string values.");
-				return;
+		setShowErrors(true);
+		if (!validation.valid) {
+			// Never leave an error hidden inside a closed Advanced section.
+			if (
+				ADVANCED_INSCRIPTION_FIELDS.some(
+					(field) => validation.fieldErrors[field],
+				)
+			) {
+				setAdvancedOpen(true);
 			}
+			return;
 		}
 		setFailure("");
 		setStage("review");
@@ -318,9 +368,9 @@ export function InscriptionStudio() {
 				const response = await inscribe.execute(oneSatContext, {
 					base64Content,
 					contentType,
-					map: parseMetadata(metadata),
+					map: parseInscriptionMetadata(metadata),
 					stream: stream || undefined,
-					signWithBAP: signWithBap || undefined,
+					signWithBAP: sign || undefined,
 					usePermissionModule: usePermissionModule || undefined,
 				});
 				if (response.partialTxids) setPartialTxids(response.partialTxids);
@@ -372,6 +422,7 @@ export function InscriptionStudio() {
 			refreshBalance?.();
 			void checkIndexing(completed.outpoint);
 		} catch (error) {
+			const message = error instanceof Error ? error.message : undefined;
 			reportDiagnostic({
 				category: "action",
 				code: "action.failed",
@@ -379,11 +430,8 @@ export function InscriptionStudio() {
 				recoverable: true,
 				context: { retryable: true },
 			});
-			setFailure(
-				inscriptionFailureMessage(
-					error instanceof Error ? error.message : undefined,
-				),
-			);
+			console.error(`[inscribe] ${mode} failed`, error);
+			setFailure(inscriptionFailureMessage(message));
 			setStage("error");
 			play("error");
 		}
@@ -393,6 +441,88 @@ export function InscriptionStudio() {
 		result && services
 			? services.ordfs.getContentUrl(toStackOutpoint(result.outpoint))
 			: null;
+	const defaultContentType =
+		mode === "text"
+			? "text/plain;charset=utf-8"
+			: file?.type || "application/octet-stream";
+
+	const contentField =
+		mode === "text" ? (
+			<div className="space-y-2">
+				<Label htmlFor="inscription-text" className="sr-only">
+					Text
+				</Label>
+				<Textarea
+					id="inscription-text"
+					className="min-h-48"
+					value={text}
+					onChange={(event) => setText(event.target.value)}
+					placeholder="Write something"
+					{...invalidProps("content", "inscription-text")}
+				/>
+				<div className="flex justify-between gap-4 text-xs">
+					<FieldError
+						id="inscription-text-error"
+						message={fieldError("content")}
+					/>
+					<span className="ml-auto text-muted-foreground tabular-nums">
+						{formatBytes(byteLength)}
+					</span>
+				</div>
+			</div>
+		) : (
+			<div className="space-y-2">
+				{collectionMode && <Label htmlFor="inscription-file">Artwork</Label>}
+				<label
+					htmlFor="inscription-file"
+					onDragOver={(event) => {
+						event.preventDefault();
+						setDragging(true);
+					}}
+					onDragLeave={() => setDragging(false)}
+					onDrop={(event) => {
+						event.preventDefault();
+						setDragging(false);
+						const dropped = event.dataTransfer.files?.[0];
+						if (dropped) selectFile(dropped);
+					}}
+					className={cn(
+						"flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed p-8 text-center text-sm transition-colors hover:bg-muted/40",
+						dragging && "border-primary bg-muted/40",
+						fieldError("content") && "border-destructive",
+					)}
+				>
+					{file ? (
+						<>
+							<span className="max-w-full truncate font-medium">
+								{file.name}
+							</span>
+							<span className="text-muted-foreground">
+								{formatBytes(file.size)} · Replace
+							</span>
+						</>
+					) : (
+						<>
+							<Upload className="size-5 text-muted-foreground" />
+							<span className="text-muted-foreground">
+								Choose or drop a file
+							</span>
+						</>
+					)}
+				</label>
+				<input
+					id="inscription-file"
+					type="file"
+					className="sr-only"
+					onChange={(event) => selectFile(event.target.files?.[0] ?? null)}
+					{...invalidProps("content", "inscription-file")}
+				/>
+				<FieldError
+					id="inscription-file-error"
+					message={fieldError("content")}
+				/>
+			</div>
+		);
 
 	return (
 		<div className="mx-auto grid max-w-5xl gap-6 lg:grid-cols-[1.15fr_0.85fr]">
@@ -408,225 +538,202 @@ export function InscriptionStudio() {
 				</Tabs>
 				<Card>
 					<CardHeader>
-						<CardTitle>{labels[mode]}</CardTitle>
-						<CardDescription>
-							{mode === "text"
-								? "Encode UTF-8 text exactly as shown."
-								: collectionMode
-									? "Mint canonical 1Sat collection metadata with on-chain artwork."
-									: "Create a file inscription through the connected BRC-100 wallet."}
-						</CardDescription>
+						<CardDescription>{descriptions[mode]}</CardDescription>
 					</CardHeader>
 
 					{stage === "edit" && (
 						<>
 							<CardContent className="space-y-5">
-								{mode === "text" ? (
-									<div className="space-y-2">
-										<Label htmlFor="inscription-text">Text</Label>
-										<Textarea
-											id="inscription-text"
-											className="min-h-48 font-mono"
-											value={text}
-											onChange={(event) => setText(event.target.value)}
-											placeholder="Text is encoded as UTF-8"
-										/>
-									</div>
-								) : (
-									<div className="space-y-2">
-										<Label htmlFor="inscription-file">
-											{collectionMode ? "Artwork" : "Content"}
-										</Label>
-										<label
-											htmlFor="inscription-file"
-											className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed p-8 text-sm text-muted-foreground hover:bg-muted/40"
-										>
-											<Upload className="size-4" />
-											{file ? "Replace file" : "Choose a file"}
-										</label>
-										<input
-											id="inscription-file"
-											type="file"
-											className="sr-only"
-											onChange={(event) =>
-												selectFile(event.target.files?.[0] ?? null)
-											}
-										/>
-									</div>
-								)}
-								<div className="space-y-2">
-									<Label htmlFor="content-type">Content type</Label>
-									<Input
-										id="content-type"
-										value={contentType}
-										onChange={(event) => setContentType(event.target.value)}
-									/>
-								</div>
+								{contentField}
 
-								{(mode === "file" || mode === "text") && (
-									<>
-										<div className="space-y-2">
-											<Label htmlFor="metadata">
-												MAP metadata (optional JSON)
-											</Label>
-											<Textarea
-												id="metadata"
-												className="min-h-24 font-mono"
-												value={metadata}
-												onChange={(event) => setMetadata(event.target.value)}
-												placeholder={'{"name":"My inscription"}'}
-											/>
-										</div>
-										<Toggle
-											checked={stream}
-											onChange={(checked) => {
-												setStream(checked);
-												if (checked) setSignWithBap(false);
-											}}
-										>
-											Stream as an OrdFS chain (
-											{formatBytes(DEFAULT_INSCRIPTION_STREAM_CHUNK)} chunks).
-											Required only above{" "}
-											{formatBytes(SINGLE_TX_INSCRIPTION_LIMIT)}.
-										</Toggle>
-										<Toggle
-											checked={signWithBap}
-											disabled={stream}
-											onChange={setSignWithBap}
-										>
-											Add a BAP/Sigma signature. The wallet must grant the
-											identity-signing request; this page never reads its key.
-										</Toggle>
-									</>
+								{stream && (
+									<Notice>
+										Large file. It will be sent in parts of{" "}
+										{formatBytes(DEFAULT_INSCRIPTION_STREAM_CHUNK)}.
+									</Notice>
 								)}
 
 								{collectionMode && (
+									<div className="space-y-2">
+										<Label htmlFor="mint-name">Name</Label>
+										<Input
+											id="mint-name"
+											value={name}
+											onChange={(event) => setName(event.target.value)}
+											{...invalidProps("name", "mint-name")}
+										/>
+										<FieldError
+											id="mint-name-error"
+											message={fieldError("name")}
+										/>
+									</div>
+								)}
+
+								{mode === "collection" && (
 									<>
 										<div className="space-y-2">
-											<Label htmlFor="mint-name">Name</Label>
-											<Input
-												id="mint-name"
-												value={name}
-												onChange={(event) => setName(event.target.value)}
+											<Label htmlFor="collection-description">
+												Description
+											</Label>
+											<Textarea
+												id="collection-description"
+												value={description}
+												onChange={(event) => setDescription(event.target.value)}
+												{...invalidProps(
+													"description",
+													"collection-description",
+												)}
+											/>
+											<FieldError
+												id="collection-description-error"
+												message={fieldError("description")}
 											/>
 										</div>
-										{mode === "collection" ? (
-											<>
-												<div className="space-y-2">
-													<Label htmlFor="collection-description">
-														Description
-													</Label>
-													<Textarea
-														id="collection-description"
-														value={description}
-														onChange={(event) =>
-															setDescription(event.target.value)
-														}
-													/>
-												</div>
-												<div className="space-y-2">
-													<Label htmlFor="collection-quantity">Quantity</Label>
-													<Input
-														id="collection-quantity"
-														inputMode="numeric"
-														value={quantity}
-														onChange={(event) =>
-															setQuantity(event.target.value.replace(/\D/g, ""))
-														}
-													/>
-												</div>
-											</>
-										) : (
-											<>
-												<div className="space-y-2">
-													<Label htmlFor="collection-id">
-														Collection origin
-													</Label>
-													<Input
-														id="collection-id"
-														className="font-mono"
-														value={collectionId}
-														onChange={(event) =>
-															setCollectionId(event.target.value)
-														}
-														placeholder="txid_0"
-													/>
-												</div>
-												<div className="grid grid-cols-2 gap-3">
-													<div className="space-y-2">
-														<Label htmlFor="mint-number">
-															Mint number (optional)
-														</Label>
-														<Input
-															id="mint-number"
-															inputMode="numeric"
-															value={mintNumber}
-															onChange={(event) =>
-																setMintNumber(
-																	event.target.value.replace(/\D/g, ""),
-																)
-															}
-														/>
-													</div>
-													<div className="space-y-2">
-														<Label htmlFor="rank">Rank (optional)</Label>
-														<Input
-															id="rank"
-															inputMode="numeric"
-															value={rank}
-															onChange={(event) =>
-																setRank(event.target.value.replace(/\D/g, ""))
-															}
-														/>
-													</div>
-												</div>
-											</>
-										)}
-										<div className="rounded-md border bg-muted/30 p-3 text-sm">
-											<ShieldCheck className="mr-2 inline size-4" />
-											The installed collection action always adds a BAP/Sigma
-											seal. Your wallet can approve or decline the signing
-											permission.
+										<div className="space-y-2">
+											<Label htmlFor="collection-quantity">Quantity</Label>
+											<Input
+												id="collection-quantity"
+												inputMode="numeric"
+												value={quantity}
+												onChange={(event) =>
+													setQuantity(event.target.value.replace(/\D/g, ""))
+												}
+												{...invalidProps("quantity", "collection-quantity")}
+											/>
+											<FieldError
+												id="collection-quantity-error"
+												message={fieldError("quantity")}
+											/>
 										</div>
 									</>
 								)}
 
-								<Toggle
-									checked={usePermissionModule}
-									onChange={setUsePermissionModule}
+								{mode === "collection-item" && (
+									<div className="space-y-2">
+										<Label htmlFor="collection-id">Collection ID</Label>
+										<Input
+											id="collection-id"
+											className="font-mono"
+											value={collectionId}
+											onChange={(event) => setCollectionId(event.target.value)}
+											placeholder="txid_0"
+											{...invalidProps("collectionId", "collection-id")}
+										/>
+										<FieldError
+											id="collection-id-error"
+											message={fieldError("collectionId")}
+										/>
+									</div>
+								)}
+
+								<Disclosure
+									label="Advanced"
+									open={advancedOpen}
+									onOpenChange={setAdvancedOpen}
 								>
-									Route this action through the optional 1Sat permission module.
-									The connected wallet remains the authority.
-								</Toggle>
-								<div className="flex justify-between gap-4 rounded-md border p-3 text-sm">
-									<span>Exact content size</span>
-									<span className="font-mono">{formatBytes(byteLength)}</span>
-								</div>
-								{validation.errors.length > 0 && (
-									<ul
-										className="space-y-1 text-sm text-destructive"
-										role="alert"
-									>
-										{validation.errors.map((error) => (
-											<li key={error}>{error}</li>
-										))}
-									</ul>
-								)}
-								{failure && (
-									<p className="text-sm text-destructive" role="alert">
-										{failure}
-									</p>
-								)}
+									{mode === "collection-item" && (
+										<div className="grid grid-cols-2 gap-3">
+											<div className="space-y-2">
+												<Label htmlFor="mint-number">Mint number</Label>
+												<Input
+													id="mint-number"
+													inputMode="numeric"
+													placeholder="Optional"
+													value={mintNumber}
+													onChange={(event) =>
+														setMintNumber(event.target.value.replace(/\D/g, ""))
+													}
+													{...invalidProps("mintNumber", "mint-number")}
+												/>
+												<FieldError
+													id="mint-number-error"
+													message={fieldError("mintNumber")}
+												/>
+											</div>
+											<div className="space-y-2">
+												<Label htmlFor="rank">Rank</Label>
+												<Input
+													id="rank"
+													inputMode="numeric"
+													placeholder="Optional"
+													value={rank}
+													onChange={(event) =>
+														setRank(event.target.value.replace(/\D/g, ""))
+													}
+													{...invalidProps("rank", "rank")}
+												/>
+												<FieldError
+													id="rank-error"
+													message={fieldError("rank")}
+												/>
+											</div>
+										</div>
+									)}
+									<div className="space-y-2">
+										<Label htmlFor="content-type">File type</Label>
+										<Input
+											id="content-type"
+											className="font-mono"
+											value={contentType}
+											onChange={(event) => setContentType(event.target.value)}
+											{...invalidProps("contentType", "content-type")}
+										/>
+										<FieldError
+											id="content-type-error"
+											message={fieldError("contentType")}
+										/>
+									</div>
+									{!collectionMode && (
+										<div className="space-y-2">
+											<Label htmlFor="metadata">Metadata</Label>
+											<Textarea
+												id="metadata"
+												className="min-h-20 font-mono"
+												value={metadata}
+												onChange={(event) => setMetadata(event.target.value)}
+												placeholder={'{"name":"My inscription"}'}
+												{...invalidProps("metadata", "metadata")}
+											/>
+											<FieldError
+												id="metadata-error"
+												message={fieldError("metadata")}
+											/>
+										</div>
+									)}
+									{!collectionMode && (
+										<SweepToggleRow
+											label="Sign with your identity"
+											hint={
+												stream
+													? "Not available for large files."
+													: "Your wallet asks before signing."
+											}
+											checked={sign}
+											disabled={stream}
+											onCheckedChange={setSignWithBap}
+										/>
+									)}
+									<SweepToggleRow
+										label="Use the 1Sat permission module"
+										hint="Your wallet still approves every step."
+										checked={usePermissionModule}
+										onCheckedChange={setUsePermissionModule}
+									/>
+									{collectionMode && (
+										<p className="text-muted-foreground text-xs">
+											Collections are always signed with your identity. Your
+											wallet asks first.
+										</p>
+									)}
+								</Disclosure>
 							</CardContent>
 							<CardFooter>
 								<Button
 									className="w-full"
-									disabled={!validation.valid || !oneSatContext}
+									disabled={!oneSatContext}
 									onClick={openReview}
 								>
-									{oneSatContext
-										? "Review transaction"
-										: "Connect a wallet to continue"}
+									{oneSatContext ? "Continue" : "Connect a wallet to continue"}
 								</Button>
 							</CardFooter>
 						</>
@@ -634,51 +741,41 @@ export function InscriptionStudio() {
 
 					{stage === "review" && (
 						<>
-							<CardContent className="space-y-3 text-sm">
-								<div className="flex justify-between gap-4">
-									<span>Action</span>
-									<strong>{labels[mode]}</strong>
-								</div>
-								<div className="flex justify-between gap-4">
-									<span>Content</span>
-									<span className="text-right font-mono">
-										{formatBytes(byteLength)} · {contentType}
-									</span>
-								</div>
-								<div className="flex justify-between gap-4">
-									<span>Inscription output</span>
-									<span>1 satoshi</span>
-								</div>
-								{stream && (
-									<div className="flex justify-between gap-4">
-										<span>Delivery</span>
-										<span>OrdFS stream chain</span>
-									</div>
-								)}
-								{signWithBap && (
-									<div className="flex justify-between gap-4">
-										<span>Identity seal</span>
-										<span>BAP/Sigma permission requested</span>
-									</div>
-								)}
-								{collectionMode && (
-									<div className="flex justify-between gap-4">
-										<span>Identity seal</span>
-										<span>BAP/Sigma required by action</span>
-									</div>
-								)}
-								<div className="rounded-md border border-warning/30 bg-warning/10 p-3">
-									Network fee and total are not quoted by the installed action.
-									The connected wallet calculates them and must ask for final
-									approval.
-								</div>
+							<CardContent className="space-y-4">
+								<DetailList>
+									<DetailRow label="Type" mono={false}>
+										{labels[mode]}
+									</DetailRow>
+									<DetailRow label="Size">{formatBytes(byteLength)}</DetailRow>
+									{contentType !== defaultContentType && (
+										<DetailRow label="File type">{contentType}</DetailRow>
+									)}
+									{stream && (
+										<DetailRow label="Sent in parts" mono={false}>
+											Yes
+										</DetailRow>
+									)}
+									{(sign || collectionMode) && (
+										<DetailRow label="Signed with your identity" mono={false}>
+											Yes
+										</DetailRow>
+									)}
+									{usePermissionModule && (
+										<DetailRow label="Permission module" mono={false}>
+											On
+										</DetailRow>
+									)}
+								</DetailList>
+								<p className="text-muted-foreground text-xs">
+									Your wallet shows the fee before you approve.
+								</p>
 							</CardContent>
 							<CardFooter className="gap-2">
 								<Button variant="outline" onClick={() => setStage("edit")}>
 									Back
 								</Button>
 								<Button className="flex-1" onClick={execute}>
-									Approve in wallet
+									Confirm
 								</Button>
 							</CardFooter>
 						</>
@@ -689,12 +786,11 @@ export function InscriptionStudio() {
 							className="flex min-h-56 flex-col items-center justify-center gap-4 text-center"
 							role="status"
 						>
-							<Loader2 className="size-8 animate-spin" />
+							<Loader2 className="size-8 animate-spin text-muted-foreground" />
 							<div>
-								<p className="font-medium">Waiting for wallet and broadcast</p>
-								<p className="text-sm text-muted-foreground">
-									Keep this page open. A permission or spending prompt may
-									appear.
+								<p className="font-medium">Confirm in your wallet</p>
+								<p className="text-muted-foreground text-sm">
+									Keep this page open.
 								</p>
 							</div>
 						</CardContent>
@@ -702,25 +798,21 @@ export function InscriptionStudio() {
 
 					{stage === "error" && (
 						<>
-							<CardContent className="space-y-4" role="alert">
-								<p className="text-sm text-destructive">{failure}</p>
+							<CardContent className="space-y-3" role="alert">
+								<p className="text-destructive text-sm">{failure}</p>
 								{partialTxids.length > 0 && (
-									<div className="rounded-md border p-3 text-sm">
-										<p className="font-medium">Unbroadcast stream recovery</p>
-										<p className="text-muted-foreground">
-											The action created {partialTxids.length} local chunk
-											transaction(s), but did not batch-broadcast the incomplete
-											chain. Retrying keeps this draft intact.
-										</p>
-									</div>
+									<p className="text-muted-foreground text-sm">
+										{partialTxids.length} of the parts were prepared but none
+										were broadcast. Your draft is kept, so you can try again.
+									</p>
 								)}
 							</CardContent>
 							<CardFooter className="gap-2">
 								<Button variant="outline" onClick={() => setStage("edit")}>
-									Edit draft
+									Edit
 								</Button>
 								<Button className="flex-1" onClick={() => setStage("review")}>
-									Review and retry
+									Try again
 								</Button>
 							</CardFooter>
 						</>
@@ -729,69 +821,14 @@ export function InscriptionStudio() {
 					{stage === "success" && result && (
 						<>
 							<CardContent className="space-y-4" aria-live="polite">
-								<div className="flex items-center gap-2 text-primary">
-									<CheckCircle2 className="size-5" />
-									<strong>Broadcast accepted</strong>
-								</div>
-								<div className="break-all rounded-md border p-3 font-mono text-xs">
-									{result.txid}
-								</div>
-								{result.collectionId && (
-									<div className="space-y-1">
-										<p className="text-sm font-medium">Collection ID</p>
-										<p className="break-all font-mono text-xs">
-											{result.collectionId}
-										</p>
-									</div>
-								)}
-								{result.contentHash && (
-									<div className="space-y-1">
-										<p className="text-sm font-medium">Content SHA-256</p>
-										<p className="break-all font-mono text-xs">
-											{result.contentHash}
-										</p>
-									</div>
-								)}
-								{result.streamed && (
-									<Badge variant="secondary">
-										Streamed · {result.txids?.length ?? 1} transactions
-									</Badge>
-								)}
-								<div className="rounded-md border p-3 text-sm">
-									<p className="font-medium">Indexer status</p>
-									<p className="text-muted-foreground">
-										{indexing === "checking" &&
-											"Checking typed ORDFS metadata…"}
-										{indexing === "confirmed" && "ORDFS metadata is available."}
-										{indexing === "pending" &&
-											"Not indexed yet. Broadcast success is preserved; try again shortly."}
-										{indexing === "error" &&
-											"The ORDFS status check failed. Broadcast success is preserved; retry when the service recovers."}
-										{indexing === "unavailable" &&
-											"Index confirmation is disabled because ORDFS capability or services are unavailable. The mint result is still valid."}
-										{indexing === "idle" &&
-											"This action does not expose an index confirmation."}
+								<div className="flex flex-col items-center gap-2 py-4 text-center">
+									<CheckCircle2 className="size-10 text-primary" />
+									<CardTitle>Inscribed</CardTitle>
+									<p className="text-muted-foreground text-sm">
+										{indexingLabels[indexing]}
 									</p>
-									{(indexing === "pending" ||
-										indexing === "error" ||
-										indexing === "unavailable") &&
-										stackFeatures.data?.capabilities.has("ordfs") &&
-										services && (
-											<Button
-												className="mt-3"
-												size="sm"
-												variant="outline"
-												onClick={() => checkIndexing(result.outpoint)}
-											>
-												<RefreshCcw
-													className="size-3.5"
-													data-icon="inline-start"
-												/>
-												Check again
-											</Button>
-										)}
 								</div>
-								<div className="flex flex-wrap gap-2">
+								<div className="flex flex-wrap justify-center gap-2">
 									<Button asChild size="sm" variant="outline">
 										<Link href={`/tx/${result.txid}`}>
 											Transaction
@@ -821,16 +858,54 @@ export function InscriptionStudio() {
 											</a>
 										</Button>
 									)}
+									{(indexing === "pending" ||
+										indexing === "error" ||
+										indexing === "unavailable") &&
+										stackFeatures.data?.capabilities.has("ordfs") &&
+										services && (
+											<Button
+												size="sm"
+												variant="outline"
+												onClick={() => checkIndexing(result.outpoint)}
+											>
+												<RefreshCcw
+													className="size-3.5"
+													data-icon="inline-start"
+												/>
+												Check again
+											</Button>
+										)}
 								</div>
+								<Disclosure label="Transaction details" className="text-sm">
+									<DetailList>
+										<DetailRow label="Transaction" stack>
+											{result.txid}
+										</DetailRow>
+										{result.collectionId && (
+											<DetailRow label="Collection ID" stack>
+												{result.collectionId}
+											</DetailRow>
+										)}
+										{result.contentHash && (
+											<DetailRow label="Content SHA-256" stack>
+												{result.contentHash}
+											</DetailRow>
+										)}
+										{result.streamed && (
+											<DetailRow label="Parts">
+												{result.txids?.length ?? 1}
+											</DetailRow>
+										)}
+									</DetailList>
+								</Disclosure>
 							</CardContent>
 							<CardFooter>
 								<Button
 									variant="outline"
 									className="w-full"
 									onClick={() => {
-										setStage("edit");
-										setResult(null);
-										setIndexing("idle");
+										setShowErrors(false);
+										resetOutcome();
 									}}
 								>
 									Start another
@@ -845,7 +920,7 @@ export function InscriptionStudio() {
 				<CardHeader>
 					<CardTitle>Preview</CardTitle>
 					<CardDescription>
-						Local preview only; nothing is uploaded before wallet approval.
+						Nothing leaves this page until you approve.
 					</CardDescription>
 				</CardHeader>
 				<CardContent className="flex min-h-72 items-center justify-center overflow-hidden">
