@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { getBsv21Balances, listLocks } from "@1sat/actions";
+import {
+	getBsv21Balances,
+	listLocks,
+	loadBasketOutputBeef,
+} from "@1sat/actions";
 import {
 	BSOCIAL_BASKET,
 	BSV20_BASKET,
@@ -27,6 +31,7 @@ import {
 	listOutputsWithLegacy,
 	withLegacyBasketReads,
 } from "@/lib/wallet/legacy-baskets";
+import { ordinalAssetId } from "@/lib/wallet/ordinal-actions";
 
 type Row = WalletOutput & { tx?: Transaction };
 
@@ -273,7 +278,6 @@ describe("legacy-aware wallet context", () => {
 			calls.map((call) => call.basket),
 			[LOCK_BASKET],
 		);
-		assert.equal(ctx.wallet, wallet);
 	});
 
 	it("wraps once and forwards every other wallet method", async () => {
@@ -283,5 +287,57 @@ describe("legacy-aware wallet context", () => {
 		assert.deepEqual(await wrapped.getVersion({}), {
 			version: "fake-1.0.0",
 		});
+	});
+});
+
+describe("untagged ordinals (outpoint stand-in ids)", () => {
+	it("loads an ordinal saved without an id tag, with its BEEF", async () => {
+		const tagged = row(1, ["id:abc_0", "origin"]);
+		const filler = Array.from({ length: 3 }, (_, i) => row(10 + i));
+		const theme = row(7, ["origin", "type:application/ord-fs/json"]);
+		const { wallet, calls } = fakeWallet({
+			[ONESAT_BASKET]: [tagged],
+			ordinals: [...filler, theme],
+		});
+		const ctx = createWalletContext(wallet, { chain: "main", builtIn: true });
+		const { tx: _tx, ...themeOutput } = theme;
+
+		const loaded = await loadBasketOutputBeef(
+			ctx.wallet,
+			ONESAT_BASKET,
+			ordinalAssetId(themeOutput),
+		);
+		assert.ok("output" in loaded, JSON.stringify(loaded));
+		assert.equal(loaded.output.outpoint, theme.outpoint);
+		const beef = Beef.fromBinary(loaded.beef);
+		assert.ok(beef.findTxid(theme.outpoint.split(".")[0]));
+		// The stand-in tag never reaches the wallet itself.
+		assert.ok(
+			calls.every((args) =>
+				(args.tags ?? []).every((tag) => !tag.startsWith("id:outpoint:")),
+			),
+		);
+
+		// A real id still loads by its tag.
+		const { tx: _t, ...taggedOutput } = tagged;
+		const real = await loadBasketOutputBeef(
+			ctx.wallet,
+			ONESAT_BASKET,
+			ordinalAssetId(taggedOutput),
+		);
+		assert.ok("output" in real);
+		assert.equal(real.output.outpoint, tagged.outpoint);
+	});
+
+	it("reports a missing outpoint as not found", async () => {
+		const { wallet } = fakeWallet({ [ONESAT_BASKET]: [row(1)] });
+		const ctx = createWalletContext(wallet, { chain: "main", builtIn: false });
+		const missing = await loadBasketOutputBeef(
+			ctx.wallet,
+			ONESAT_BASKET,
+			`outpoint:${"cd".repeat(32)}.0`,
+		);
+		assert.ok("error" in missing);
+		assert.match(missing.error, /output-not-found/);
 	});
 });

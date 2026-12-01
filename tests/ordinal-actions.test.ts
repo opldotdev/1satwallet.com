@@ -67,7 +67,12 @@ describe("ordinal action inputs", () => {
 		assert.equal(isOrdinalListed(output), true);
 		assert.equal(isOrdinalListed({ ...output, tags: ["ordlock2"] }), true);
 		assert.equal(isOrdinalListed({ ...output, tags: ["id:asset-1"] }), false);
-		assert.equal(ordinalAssetId({ ...output, tags: ["origin:legacy"] }), null);
+		// Saved without an id tag (e.g. an early Theme Token): the outpoint
+		// stand-in, which the wallet context resolves back to this output.
+		assert.equal(
+			ordinalAssetId({ ...output, tags: ["origin:legacy"] }),
+			`outpoint:${output.outpoint}`,
+		);
 	});
 });
 

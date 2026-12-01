@@ -1,0 +1,2 @@
+[test]
+preload = ["./tests/setup/next-async-local-storage.ts"]

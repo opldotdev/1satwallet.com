@@ -15,6 +15,7 @@ import {
 	type WalletInterface,
 	type WalletOutput,
 } from "@bsv/sdk";
+import { withOutpointIdReads } from "@/lib/wallet/outpoint-asset-id";
 
 /** Basket for hosted-content outputs; @1sat/types has no constant for it. */
 export const HOSTING_BASKET = "hosting";
@@ -149,6 +150,7 @@ export function withLegacyBasketReads(
 /**
  * OneSat action context for the website's own wallet. The built-in browser
  * wallet reads legacy basket names; other wallets re-file or never had them.
+ * Every wallet resolves outpoint stand-in ids for untagged outputs.
  */
 export function createWalletContext(
 	wallet: WalletInterface,
@@ -156,7 +158,7 @@ export function createWalletContext(
 ): OneSatContext {
 	const { builtIn, ...contextOptions } = options;
 	return createContext(
-		builtIn ? withLegacyBasketReads(wallet) : wallet,
+		withOutpointIdReads(builtIn ? withLegacyBasketReads(wallet) : wallet),
 		contextOptions,
 	);
 }
