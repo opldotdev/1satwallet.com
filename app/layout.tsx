@@ -24,10 +24,13 @@ const jetbrainsMono = JetBrains_Mono({
 	subsets: ["latin"],
 });
 
+const siteTitle = "1Sat Wallet";
+const siteDescription =
+	"Your accounts. Your keys. A wallet for BSV, ordinals and tokens on the web, iPhone, iPad and Mac.";
+
 export const metadata: Metadata = {
-	title: "1Sat Wallet | BRC-100 Wallet for BSV",
-	description:
-		"Use 1Sat Wallet on the web, connect a compatible BRC-100 wallet, and manage BSV, ordinals, BSV21 tokens, and portable identities.",
+	title: siteTitle,
+	description: siteDescription,
 	metadataBase: new URL("https://1satwallet.com"),
 	keywords: [
 		"1Sat Wallet",
@@ -38,17 +41,16 @@ export const metadata: Metadata = {
 		"BSV21",
 	],
 	openGraph: {
-		title: "1Sat Wallet | BRC-100 Wallet for BSV",
-		description:
-			"A web wallet and BRC-100 connection hub for BSV, ordinals, BSV21 tokens, and portable identities.",
+		title: siteTitle,
+		description: siteDescription,
 		url: "https://1satwallet.com",
 		siteName: "1Sat Wallet",
 		type: "website",
 	},
 	twitter: {
 		card: "summary_large_image",
-		title: "1Sat Wallet | BRC-100 Wallet for BSV",
-		description: "Connect or use a BRC-100 wallet for BSV on the web.",
+		title: siteTitle,
+		description: siteDescription,
 	},
 };
 
