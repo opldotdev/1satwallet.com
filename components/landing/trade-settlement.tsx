@@ -511,8 +511,8 @@ export function SwapPanel({
 
 	if (session.status === "settled" && txid) {
 		note = received
-			? "Swap complete. What you received is in your wallet."
-			: "Swap sent. Adding what you received to your wallet.";
+			? "Swapped. What you received is in your wallet."
+			: "Swapped. Adding what you received to your wallet.";
 	} else if (session.status === "negotiating") {
 		note =
 			"Lock both offers to swap. Closing cancels the session for both of you.";
@@ -526,8 +526,7 @@ export function SwapPanel({
 			? "Waiting for their wallet to prepare its side."
 			: "Preparing your side of the swap.";
 	} else if (unknown) {
-		note =
-			"The swap was sent, and the network hasn't confirmed it yet. Checking.";
+		note = "Sent. Waiting for the network to confirm it.";
 	} else if (!settlement?.candidate) {
 		if (iBuild) {
 			note =
@@ -545,8 +544,7 @@ export function SwapPanel({
 				variant: "secondary",
 			};
 		} else {
-			note =
-				"They confirmed. Your wallet checks the swap matches both offers before it signs.";
+			note = "They confirmed. Checking the swap, then signing.";
 			action = { label: "Confirm swap", onClick: confirmSign };
 		}
 	} else if (iBuild && readSentSwap(sessionId)) {

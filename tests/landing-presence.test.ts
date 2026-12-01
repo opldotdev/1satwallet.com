@@ -105,8 +105,18 @@ describe("landing presence restoration", () => {
 		assert.equal(layout.match(/<\/ConvexClientProvider>/g)?.length, 1);
 		assert.match(convexProvider, /NEXT_PUBLIC_CONVEX_URL/);
 		assert.match(convexProvider, /<ConvexProvider\s+client=\{convex\}>/);
-		assert.match(hero, /import\s*\{\s*SharedPresence,\s*useLandingFloor\s*\}/);
+		const floorProvider = read("components/landing/floor-provider.tsx");
+		const mainLayout = read("app/(main)/layout.tsx");
+		const walletLayout = read("app/(main)/wallet/layout.tsx");
+		// One floor per tab, shown on home and on every wallet tab.
+		assert.equal(mainLayout.match(/<FloorProvider>/g)?.length, 1);
+		assert.equal(floorProvider.match(/useLandingFloor\(\)/g)?.length, 1);
+		assert.match(hero, /useFloor\(\)/);
 		assert.equal(hero.match(/<SharedPresence floor=\{floor\} \/>/g)?.length, 1);
+		assert.match(walletLayout, /<WalletFloorFrame>/);
+		// On the wallet tabs the bar sits in the page, not over its buttons.
+		assert.match(floorProvider, /<FloorBarInline\.Provider value=\{true\}>/);
+		assert.match(floorProvider, /<SharedPresence floor=\{floor\} \/>/);
 
 		for (const restoredTradeUi of [
 			"components/landing/trade-request-listener.tsx",
@@ -116,7 +126,7 @@ describe("landing presence restoration", () => {
 		]) {
 			assert.equal(existsSync(join(root, restoredTradeUi)), true);
 		}
-		assert.match(hero, /TradeRequestListener/);
+		assert.equal(floorProvider.match(/<TradeRequestListener \/>/g)?.length, 1);
 	});
 
 	it("pins the package protocol and validates visual-only presence input", () => {
