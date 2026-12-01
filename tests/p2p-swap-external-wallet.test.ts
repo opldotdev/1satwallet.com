@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { OneSatContext } from "@1sat/actions";
 import { PrivateKey } from "@bsv/sdk";
 import { prepareContribution, type SwapSession } from "../lib/p2p-swap/wallet";
 import type { P2PTradeItem } from "../lib/types/p2p";
@@ -8,8 +9,12 @@ import type { P2PTradeItem } from "../lib/types/p2p";
  * A plain BRC-100 wallet as an extension or desktop app exposes it: lists
  * its 1Sat outputs, with or without signing details, and derives keys.
  */
-function externalWallet(outpoint: string, customInstructions?: string) {
+function externalWallet(
+	outpoint: string,
+	customInstructions?: string,
+): OneSatContext {
 	const key = PrivateKey.fromRandom().toPublicKey().toString();
+	// Only the calls this side makes are stubbed; a minimal BRC-100 stand-in.
 	return {
 		chain: "test",
 		wallet: {
@@ -29,7 +34,7 @@ function externalWallet(outpoint: string, customInstructions?: string) {
 			}),
 			getPublicKey: async () => ({ publicKey: key }),
 		},
-	};
+	} as unknown as OneSatContext;
 }
 
 const outpoint = `${"a".repeat(64)}_0`;
@@ -55,12 +60,7 @@ const session: SwapSession = {
 describe("p2p swap with an external wallet", () => {
 	it("prepares its side when the wallet shares signing details", async () => {
 		const ctx = externalWallet(outpoint, '{"protocolID":[1,"onesat"]}');
-		// biome-ignore lint/suspicious/noExplicitAny: a minimal BRC-100 stand-in
-		const contribution = await prepareContribution(
-			ctx as any,
-			session,
-			"initiator",
-		);
+		const contribution = await prepareContribution(ctx, session, "initiator");
 		assert.deepEqual(contribution.inputs, [outpoint]);
 		assert.ok(contribution.receive.satoshis);
 	});
@@ -68,8 +68,7 @@ describe("p2p swap with an external wallet", () => {
 	it("stops before signing when the wallet hides signing details", async () => {
 		const ctx = externalWallet(outpoint);
 		await assert.rejects(
-			// biome-ignore lint/suspicious/noExplicitAny: a minimal BRC-100 stand-in
-			prepareContribution(ctx as any, session, "initiator"),
+			prepareContribution(ctx, session, "initiator"),
 			(error: Error & { code?: string }) =>
 				/didn't share how to sign Pixel Fox/.test(error.message),
 		);
