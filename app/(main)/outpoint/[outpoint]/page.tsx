@@ -1,10 +1,11 @@
 import { Loader2 } from "lucide-react";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
-import { toBitcoin } from "satoshi-token";
 import Artifact from "@/components/artifact";
 import { MainnetOnly } from "@/components/mainnet-only";
 import BuyButton from "@/components/market/buy-button";
+import { readItemPreview } from "@/lib/item-preview";
+import { itemPageMetadata, listingPriceText } from "@/lib/listing-share";
 import {
 	fetchStackCapabilities,
 	listingFromOutput,
@@ -209,7 +210,7 @@ const Outpoint = async ({
 							<div className="text-lg">
 								Listed for{" "}
 								<span className="text-primary font-bold">
-									{toBitcoin(activeListing.price)} BSV
+									{listingPriceText(activeListing.price)}
 								</span>
 							</div>
 							<MainnetOnly fallback={null}>
@@ -274,17 +275,15 @@ export async function generateMetadata({
 	if (!isValidOutpoint(rawOutpoint)) {
 		return fallbackMetadata;
 	}
-	try {
-		const metadata = await ordfsClient.getMetadata(outpoint);
-		const name =
-			(metadata?.map?.name as string | undefined) ||
-			metadata?.contentType ||
-			"Inscription";
-		return {
-			title: `${name} - 1Sat`,
-			description: `Explore item details for ${name} on 1Sat.`,
-		};
-	} catch {
+	const { metadata, listing, name } = await readItemPreview(outpoint);
+	if (!metadata && !listing) {
 		return fallbackMetadata;
 	}
+	const { title, description } = itemPageMetadata(name, listing);
+	return {
+		title,
+		description,
+		openGraph: { title, description, type: "website", siteName: "1Sat Wallet" },
+		twitter: { card: "summary_large_image", title, description },
+	};
 }
