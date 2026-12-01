@@ -33,6 +33,8 @@ import { reportDiagnostic } from "@/lib/runtime-diagnostics";
 import {
 	type BsvRecipient,
 	checkBsvRecipient,
+	parsePeerPayLink,
+	peerPayLink,
 	runHandleSend,
 } from "@/lib/wallet/bsv-send";
 import {
@@ -44,6 +46,7 @@ import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
 import { BsvPendingSends } from "./bsv-pending-sends";
 import { WalletHandles } from "./one-color-receive";
 import { PaySuccessMark } from "./pay-success-mark";
+import { DiscoveryPrompt } from "./wallet-discovery";
 import {
 	formatSatoshisAsBsv,
 	parseBsvAmount,
@@ -94,6 +97,8 @@ export function WalletHomeActions() {
 	const [amount, setAmount] = useState("");
 	const [memo, setMemo] = useState("");
 	const checkRef = useRef(0);
+	/** The amount a pasted PeerPay link filled, so a later link can replace it. */
+	const prefilledRef = useRef<string | null>(null);
 	const [sendState, setSendState] = useState<SendState>({ status: "idle" });
 
 	useEffect(() => {
@@ -466,6 +471,22 @@ export function WalletHomeActions() {
 									onChange={(event) => {
 										checkRef.current += 1;
 										setRecipient(event.target.value);
+										// A BRC-125 link's requested amount fills the amount
+										// while it is empty or still the one a link filled.
+										const requested = parsePeerPayLink(
+											event.target.value,
+										)?.satoshis;
+										const untouched =
+											!amount.trim() || amount === prefilledRef.current;
+										if (untouched) {
+											const filled = requested
+												? formatSatoshisAsBsv(requested)
+												: "";
+											if (requested || prefilledRef.current) {
+												setAmount(filled);
+											}
+											prefilledRef.current = filled || null;
+										}
 										if (sendState.status === "checking") {
 											setSendState({ status: "idle" });
 										}
@@ -545,10 +566,17 @@ export function WalletHomeActions() {
 	);
 }
 
-/** BRC-125 `peerpay:` link of this wallet's identity key (iOS Receive > PeerPay). */
+/**
+ * BRC-125 `peerpay:` link of this wallet's identity key (iOS Receive >
+ * PeerPay), with an optional amount to ask for (`sats`), and the prompt to
+ * turn on wallet discovery when it's off.
+ */
 function PeerPayReceive({ identityKey }: { identityKey: string }) {
 	const [, copy] = useCopyWithSound();
-	const link = `peerpay:${identityKey}`;
+	const [request, setRequest] = useState("");
+	const requested = request.trim() ? parseBsvAmount(request) : null;
+	const invalid = request.trim() !== "" && requested === null;
+	const link = peerPayLink(identityKey, requested);
 	return (
 		<>
 			<p className="text-muted-foreground text-sm">
@@ -578,6 +606,34 @@ function PeerPayReceive({ identityKey }: { identityKey: string }) {
 					<Copy />
 				</Button>
 			</div>
+			<div className="flex flex-col gap-2">
+				<Label htmlFor="peerpay-request-amount">
+					Amount to request (optional)
+				</Label>
+				<Input
+					aria-describedby="peerpay-request-hint"
+					aria-invalid={invalid}
+					id="peerpay-request-amount"
+					inputMode="decimal"
+					onChange={(event) => setRequest(event.target.value)}
+					placeholder="BSV 0.00000000"
+					type="text"
+					value={request}
+				/>
+				<p
+					className={
+						invalid
+							? "text-destructive text-xs"
+							: "text-muted-foreground text-xs"
+					}
+					id="peerpay-request-hint"
+				>
+					{invalid
+						? "Enter a positive BSV amount with no more than 8 decimals."
+						: "Leave blank to let the sender choose."}
+				</p>
+			</div>
+			<DiscoveryPrompt />
 		</>
 	);
 }

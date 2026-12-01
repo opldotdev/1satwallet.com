@@ -107,6 +107,24 @@ describe("wallet home Send and Receive", () => {
 		mock.module("@/providers/wallet-toolbox-provider", () => ({
 			useWalletToolbox: () => stubs.toolbox,
 		}));
+		// Discovery reads the overlay; here it answers at once that the box
+		// isn't advertised, so no request leaves the test.
+		await stub("@/lib/wallet/messagebox-discovery", (real) => ({
+			...real,
+			liveDiscoveryDeps: () => ({
+				ownHost: "https://messagebox.example",
+				lookup: async () => ({ outputs: 0, answered: true }),
+				client: {
+					queryAdvertisements: async () => [],
+					anointHost: async () => {
+						throw new Error("not in this test");
+					},
+					revokeHostAdvertisement: async () => {
+						throw new Error("not in this test");
+					},
+				},
+			}),
+		}));
 		await stub("@/hooks/use-wallet-handles", (real) => ({
 			...real,
 			useWalletHandles: () => stubs.handles,
@@ -230,6 +248,11 @@ describe("wallet home Send and Receive", () => {
 			document.querySelector(
 				'[aria-label="QR code for this wallet\'s PeerPay link"]',
 			),
+		);
+		// Not advertised, so the discovery prompt and its fee show.
+		assert.match(
+			document.body.textContent ?? "",
+			/Turn on wallet discovery.*1 satoshi plus a small network fee/,
 		);
 	});
 
