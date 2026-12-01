@@ -218,19 +218,20 @@ describe("landing presence restoration", () => {
 		assert.match(footer, /flex-col[\s\S]*sm:flex-row/);
 	});
 
-	it("tells a connected wallet it can't trade before any trade starts", () => {
+	it("lets any connected wallet trade and fails swaps clearly and early", () => {
 		const presence = read("components/landing/shared-presence.tsx");
 		const listener = read("components/landing/trade-request-listener.tsx");
 		const dialog = read("components/landing/trade-dialog.tsx");
 		const footer = read("components/landing/trade-settlement.tsx");
+		const swap = read("lib/p2p-swap/wallet.ts");
 
-		// Asking, accepting and locking all need the built-in wallet.
-		assert.match(
-			presence,
-			/if \(!canSwap\) \{\s*toast\.error\(TRADE_NEEDS_BUILT_IN\)/,
-		);
-		assert.match(listener, /\{canSwap && \(\s*<SoundAlertDialogAction/);
-		assert.match(dialog, /\(!myLocked && !canSwap\)/);
+		// No wallet kind is shut out of asking, accepting, locking or swapping.
+		for (const source of [presence, listener, dialog, footer]) {
+			assert.doesNotMatch(source, /connectionMode === "built-in"/);
+		}
+		// A wallet that won't share signing details is stopped before signing.
+		assert.match(swap, /ordinal-no-signing-details/);
+		assert.match(swap, /token-no-signing-details/);
 		// Problems are red alerts, not muted hints.
 		assert.match(footer, /Last swap failed: /);
 		assert.match(

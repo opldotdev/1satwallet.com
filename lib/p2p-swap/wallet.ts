@@ -271,6 +271,33 @@ async function requireOrdinals(
 			`${missing.name} is no longer in this wallet.`,
 		);
 	}
+	const unsignable = items.find(
+		(i) => i.type === "ordinal" && !owned.get(i.id)?.customInstructions,
+	);
+	if (unsignable) {
+		throw new SwapError(
+			"ordinal-no-signing-details",
+			`This wallet didn't share how to sign ${unsignable.name}, so it can't swap it.`,
+		);
+	}
+}
+
+/**
+ * Every token output I will sign must come with its signing details, which
+ * an external wallet may not share. Checked before anything is signed.
+ */
+async function requireSigningDetails(
+	ctx: OneSatContext,
+	outpoints: readonly string[],
+) {
+	if (outpoints.length === 0) return;
+	const owned = await myOutputs(ctx, outpoints);
+	if (outpoints.some((outpoint) => !owned.get(outpoint)?.customInstructions)) {
+		throw new SwapError(
+			"token-no-signing-details",
+			"This wallet didn't share how to sign the tokens you offered, so it can't swap them.",
+		);
+	}
 }
 
 /** The non-builder's half: what it will sign and where it receives. */
@@ -282,6 +309,10 @@ export async function prepareContribution(
 	const mine = itemsOf(session, me);
 	await requireOrdinals(ctx, mine);
 	const tips = await selectTokenTips(ctx, mine);
+	await requireSigningDetails(
+		ctx,
+		tips.map((tip) => tip.outpoint),
+	);
 	const { receive } = await deriveSwapKeys(ctx, session, me);
 	const list = (map: ReadonlyMap<string, string>) =>
 		[...map].map(([id, script]) => ({ id, script }));
