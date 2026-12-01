@@ -21,7 +21,10 @@ import {
 } from "@1sat/client";
 import { METANET_SEND_EXPIRY_SECONDS } from "@1sat/types";
 import { PublicKey, type WalletAction, type WalletInterface } from "@bsv/sdk";
-import { isP2pkhAddressForChain } from "@/components/wallet/wallet-home-utils";
+import {
+	formatSatoshisAsBsv,
+	isP2pkhAddressForChain,
+} from "@/components/wallet/wallet-home-utils";
 import { type Chain, endpointsOf } from "@/lib/chain-endpoints";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
 import { actionsNewestFirst } from "@/lib/wallet/one-color";
@@ -102,6 +105,28 @@ export function parsePeerPayLink(
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * Send's amount after the recipient field changes: a BRC-125 link's amount
+ * replaces whatever was typed, as opening the link would. A recipient with no
+ * amount clears one a link filled, and leaves a typed one alone. `prefilled` is
+ * the amount a link last filled, or null.
+ */
+export function amountForRecipient(
+	recipient: string,
+	amount: string,
+	prefilled: string | null,
+): { amount: string; prefilled: string | null } {
+	const requested = parsePeerPayLink(recipient)?.satoshis;
+	if (requested) {
+		const filled = formatSatoshisAsBsv(requested);
+		return { amount: filled, prefilled: filled };
+	}
+	if (prefilled !== null && amount === prefilled) {
+		return { amount: "", prefilled: null };
+	}
+	return { amount, prefilled: null };
 }
 
 /** The identity key a recipient names, or null. */
