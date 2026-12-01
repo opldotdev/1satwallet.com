@@ -11,8 +11,10 @@ import {
 	Users,
 } from "lucide-react";
 import {
+	createContext,
 	type ReactNode,
 	useCallback,
+	useContext,
 	useEffect,
 	useRef,
 	useState,
@@ -97,6 +99,8 @@ const ROOM_ID = PRESENCE_ROOM_ID;
 const HEARTBEAT_INTERVAL = 10_000;
 /** How long the relay may take to record a signed announcement. */
 const ANNOUNCE_TIMEOUT_MS = 15_000;
+/** How long the public profile lookup may take before joining without it. */
+const PROFILE_TIMEOUT_MS = 5_000;
 /** How long a saved external wallet gets to start reconnecting on load. */
 const RESUME_GRACE_MS = 3_000;
 const CURSOR_COLORS = [
@@ -228,6 +232,16 @@ export function useLandingFloor(): LandingFloor {
 	const userId = sessionId
 		? getPresenceUserId(identityKey, sessionId, chain)
 		: null;
+	// The announcement reads the context once, when it starts. A new context
+	// object (fresh services) is the same wallet, so it must not restart the
+	// announcement and ask a connected wallet to sign again.
+	const contextRef = useRef(oneSatContext);
+	contextRef.current = oneSatContext;
+	const hasContext = Boolean(oneSatContext);
+	// Likewise the handle: it loads after the page, and each announcement
+	// (refreshed every minute) carries the latest without a second signature.
+	const handleRef = useRef(ownHandle);
+	handleRef.current = ownHandle;
 	const canJoin =
 		convexConfigured &&
 		connectionStatus === "ready" &&
@@ -237,7 +251,8 @@ export function useLandingFloor(): LandingFloor {
 	// react-doctor-disable-next-line react-doctor/effect-needs-cleanup -- the returned cleanup clears refreshTimer and cancelled blocks late async rescheduling.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: attempt re-runs the announcement after Try again.
 	useEffect(() => {
-		if (!canJoin || !userId || !wallet || !oneSatContext || !sessionId) {
+		const ctx = contextRef.current;
+		if (!canJoin || !userId || !wallet || !ctx || !sessionId) {
 			return;
 		}
 		let cancelled = false;
@@ -247,8 +262,9 @@ export function useLandingFloor(): LandingFloor {
 		const publish = async () => {
 			try {
 				if (!profileLoaded) {
-					publicProfile = await publicProfileClaimFromWallet(
-						oneSatContext,
+					publicProfile = await withTimeout(
+						publicProfileClaimFromWallet(ctx),
+						PROFILE_TIMEOUT_MS,
 					).catch((error) => {
 						// The floor works without a profile; the key's short form is shown.
 						console.warn("[p2p-floor] public profile unavailable", error);
@@ -261,7 +277,7 @@ export function useLandingFloor(): LandingFloor {
 					sessionId,
 					userId,
 					...(publicProfile ? { publicProfile } : {}),
-					...(ownHandle ? { handle: ownHandle } : {}),
+					...(handleRef.current ? { handle: handleRef.current } : {}),
 				});
 				await withTimeout(announce(signed), ANNOUNCE_TIMEOUT_MS);
 				if (!cancelled) {
@@ -311,8 +327,7 @@ export function useLandingFloor(): LandingFloor {
 		attempt,
 		canJoin,
 		chain,
-		oneSatContext,
-		ownHandle,
+		hasContext,
 		sessionId,
 		userId,
 		wallet,
@@ -406,10 +421,22 @@ function PeerContextMenu({
 	);
 }
 
+/**
+ * True where the floor bar sits in the page's flow instead of floating over
+ * the bottom of the screen: on the wallet tabs a floating bar would cover
+ * their buttons.
+ */
+export const FloorBarInline = createContext(false);
+
 function FloorBar({ children }: { children: ReactNode }) {
+	const inline = useContext(FloorBarInline);
 	return (
 		<div
-			className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-3 pb-[max(--spacing(3),env(safe-area-inset-bottom))] pointer-events-none"
+			className={
+				inline
+					? "mx-auto flex w-full max-w-[1320px] justify-center px-4 pt-4 md:px-6 xl:px-8"
+					: "fixed inset-x-0 bottom-0 z-40 flex justify-center px-3 pb-[max(--spacing(3),env(safe-area-inset-bottom))] pointer-events-none"
+			}
 			data-testid="floor-bar"
 		>
 			<div

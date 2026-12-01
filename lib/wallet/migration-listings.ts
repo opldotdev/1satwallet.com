@@ -315,7 +315,7 @@ export async function cancelListedAssets(
 	for (const item of listings) {
 		if (!item.id) {
 			errors.push(
-				`Listing ${item.outpoint} cannot be cancelled until the wallet refreshes its asset ID.`,
+				`Listing ${item.outpoint} has no wallet record to cancel from.`,
 			);
 			continue;
 		}

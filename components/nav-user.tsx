@@ -102,10 +102,12 @@ export function NavUser({
 					(savedOption === "injected" || savedOption === "desktop")
 				? savedOption
 				: null;
+	// The menu sizes to its rows (see DropdownMenuContent), so a status
+	// sits on the same line as its wallet, never wrapped under it.
 	const rowStatusClass = (option: WalletConnectionOption) =>
 		option === activeOption
-			? "ml-auto text-xs font-medium text-primary"
-			: "ml-auto text-xs text-muted-foreground";
+			? "ml-auto pl-4 text-xs font-medium text-primary"
+			: "ml-auto pl-4 text-xs text-muted-foreground";
 
 	const statusText = (option: WalletConnectionOption) => {
 		if (option === activeOption) return "In use";
@@ -196,7 +198,7 @@ export function NavUser({
 						</SidebarMenuButton>
 					</DropdownMenuTrigger>
 					<DropdownMenuContent
-						className="w-(--radix-dropdown-menu-trigger-width) min-w-56 rounded-lg"
+						className="w-max min-w-(--radix-dropdown-menu-trigger-width) max-w-[calc(100vw-2rem)] rounded-lg"
 						side={isMobile ? "bottom" : "right"}
 						align="end"
 						sideOffset={4}

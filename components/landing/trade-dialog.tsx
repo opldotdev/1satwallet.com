@@ -9,7 +9,6 @@ import {
 	Fingerprint,
 	Lock,
 	Plus,
-	ShieldCheck,
 	Trash2,
 	XCircle,
 } from "lucide-react";
@@ -279,7 +278,7 @@ export function TradeDialog({
 						<div className="flex items-center justify-between gap-4">
 							<DialogTitle className="flex items-center gap-3 text-lg sm:text-xl">
 								<ArrowRightLeft className="size-5 text-primary" />
-								P2P Trade Session
+								Trade
 							</DialogTitle>
 							<Badge
 								variant={
@@ -300,13 +299,7 @@ export function TradeDialog({
 							<span className="font-bold text-primary">
 								<WalletName identityKey={peerIdentity} />
 							</span>
-							<Badge variant="outline">BRC-100 verified</Badge>
 						</DialogDescription>
-						<p className="flex items-center gap-1.5 text-muted-foreground text-xs">
-							<ShieldCheck className="size-3.5 shrink-0 text-primary" />
-							Both wallets sign every change. Nothing moves until both sign one
-							swap that matches both offers.
-						</p>
 					</DialogHeader>
 
 					<div className="grid min-h-0 flex-1 grid-cols-1 divide-y overflow-y-auto bg-background sm:grid-cols-2 sm:divide-x sm:divide-y-0 sm:overflow-hidden">
@@ -374,7 +367,7 @@ export function TradeDialog({
 										<Lock className="size-4" data-icon="inline-start" />
 									)}
 									{verifyingAssets
-										? "Checking BSV21 assets…"
+										? "Checking your tokens…"
 										: myLocked
 											? "Unlock offer"
 											: "Lock offer"}

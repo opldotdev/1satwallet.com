@@ -1,7 +1,6 @@
 "use client";
 
 import { LockKeyhole, RefreshCw } from "lucide-react";
-import Image from "next/image";
 import Link from "next/link";
 import { MainnetOnly } from "@/components/mainnet-only";
 import { Button } from "@/components/ui/button";
@@ -15,6 +14,7 @@ import {
 	WalletSyncAlert,
 } from "@/components/wallet/wallet-home-status";
 import { WalletLocks } from "@/components/wallet/wallet-locks";
+import { WalletRadar } from "@/components/wallet/wallet-radar";
 import { PRIVACY_MODE_KEY } from "@/lib/constants";
 import { useSettingsStorage } from "@/lib/wallet-storage";
 import { useWallet } from "@/providers/wallet-provider";
@@ -168,14 +168,8 @@ function ConnectedWalletHome() {
 						<WalletHomeActions />
 					</div>
 				</div>
-				<div className={styles.radar} aria-hidden="true">
-					<Image
-						src="/images/wallet/radar.png"
-						alt=""
-						width={1254}
-						height={1254}
-						sizes="380px"
-					/>
+				<div className={styles.radar}>
+					<WalletRadar />
 				</div>
 			</section>
 

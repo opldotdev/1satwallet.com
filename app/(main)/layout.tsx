@@ -1,4 +1,5 @@
 import { DualSidebarLayout } from "@/components/dual-sidebar-layout";
+import { FloorProvider } from "@/components/landing/floor-provider";
 import { CWIRelayProvider } from "./cwi-relay-provider";
 
 export default function MainLayout({
@@ -9,7 +10,9 @@ export default function MainLayout({
 	return (
 		<>
 			<CWIRelayProvider />
-			<DualSidebarLayout>{children}</DualSidebarLayout>
+			<FloorProvider>
+				<DualSidebarLayout>{children}</DualSidebarLayout>
+			</FloorProvider>
 		</>
 	);
 }

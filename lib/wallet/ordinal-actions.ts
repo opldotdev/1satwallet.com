@@ -7,13 +7,14 @@ import {
 	sendOrdinals,
 	type WalletOutput,
 } from "@1sat/actions";
-import { ORDLOCK_V2_TAG, readAssetIdTag } from "@1sat/types";
+import { ORDLOCK_V2_TAG } from "@1sat/types";
 import { PublicKey } from "@bsv/sdk";
 import { isP2pkhAddressForChain } from "@/components/wallet/wallet-home-utils";
 import {
 	assertListingCreateAllowed,
 	LISTING_CREATE_OFF_MESSAGE,
 } from "@/lib/ordlock";
+import { walletAssetId } from "@/lib/wallet/outpoint-asset-id";
 
 const POSITIVE_INTEGER = /^[1-9]\d*$/;
 
@@ -66,8 +67,13 @@ export function isOrdinalListed(output: WalletOutput): boolean {
 	return tags.includes("ordlock") || tags.includes(ORDLOCK_V2_TAG);
 }
 
-export function ordinalAssetId(output: WalletOutput): string | null {
-	return readAssetIdTag(output.tags) ?? null;
+/**
+ * The id the ordinal actions load this output by: its `id:` tag, or an
+ * outpoint stand-in for an output saved without one (see
+ * `lib/wallet/outpoint-asset-id.ts`).
+ */
+export function ordinalAssetId(output: WalletOutput): string {
+	return walletAssetId(output);
 }
 
 export function validateOrdinalDestination(

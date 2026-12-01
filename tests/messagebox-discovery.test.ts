@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { AdvertisementToken } from "@bsv/message-box-client";
+import type { Transaction } from "@bsv/sdk";
 import {
+	type Advertisement,
 	DISCOVERY_MESSAGE,
 	DISCOVERY_TOPIC,
 	type DiscoveryDeps,
 	DiscoveryError,
 	discoveryStatus,
 	type LookupAnswer,
+	type SubmitResult,
 	turnOffDiscovery,
 	turnOnDiscovery,
 } from "@/lib/wallet/messagebox-discovery";
@@ -32,10 +35,28 @@ const token = (host: string, txid = "b".repeat(64)): AdvertisementToken =>
 		beef: [],
 	}) as unknown as AdvertisementToken;
 
+const advertisement = (
+	txid: string,
+	fee: number | null = 12,
+): Advertisement => ({
+	txid,
+	transaction: { txid } as unknown as Transaction,
+	fee,
+});
+
+const refused: SubmitResult = {
+	admitted: false,
+	code: "ERR_ALL_HOSTS_REJECTED",
+	description: "All mainnet topical hosts have rejected the transaction.",
+	hosts: [{ host: "https://overlay.example", error: "HTTP 400" }],
+};
+
 function fakeDeps(over: {
 	lookup?: Record<string, LookupAnswer | Error>;
 	tokens?: AdvertisementToken[];
-	anoint?: () => Promise<{ txid: string }>;
+	unlisted?: Advertisement[] | Error;
+	create?: () => Promise<Advertisement>;
+	submit?: (txid: string) => Promise<SubmitResult>;
 	revoke?: (t: AdvertisementToken) => Promise<{ txid: string }>;
 }) {
 	const calls: string[] = [];
@@ -52,15 +73,25 @@ function fakeDeps(over: {
 				calls.push("query");
 				return over.tokens ?? [];
 			},
-			anointHost: async (host: string) => {
-				calls.push(`anoint:${host}`);
-				return (over.anoint ?? (async () => ({ txid: "c".repeat(64) })))();
-			},
 			revokeHostAdvertisement: async (t: AdvertisementToken) => {
 				calls.push(`revoke:${t.host}`);
 				return (over.revoke ?? (async () => ({ txid: "d".repeat(64) })))(t);
 			},
 		} as unknown as DiscoveryDeps["client"],
+		unlistedAdvertisements: async () => {
+			calls.push("unlisted");
+			if (over.unlisted instanceof Error) throw over.unlisted;
+			return over.unlisted ?? [];
+		},
+		createAdvertisement: async () => {
+			calls.push("create");
+			return (over.create ?? (async () => advertisement("c".repeat(64))))();
+		},
+		submit: async (transaction) => {
+			const txid = (transaction as unknown as { txid: string }).txid;
+			calls.push(`submit:${txid.slice(0, 1)}`);
+			return (over.submit ?? (async () => ({ admitted: true }) as const))(txid);
+		},
 	};
 	return { deps, calls };
 }
@@ -146,34 +177,103 @@ describe("turning discovery on", () => {
 		assert.deepEqual(calls, ["lookup:ls_ship"]);
 	});
 
-	it("anoints the own box once a host takes the topic", async () => {
+	it("pays for one advertisement once a host takes the topic", async () => {
 		const { deps, calls } = fakeDeps({
 			lookup: { ls_ship: { outputs: 1, answered: true } },
 		});
-		assert.deepEqual(await turnOnDiscovery(deps), { txid: "c".repeat(64) });
-		assert.deepEqual(calls, ["lookup:ls_ship", `anoint:${OWN}`]);
+		assert.deepEqual(await turnOnDiscovery(deps), {
+			txid: "c".repeat(64),
+			paid: true,
+		});
+		assert.deepEqual(calls, [
+			"lookup:ls_ship",
+			"unlisted",
+			"create",
+			"submit:c",
+		]);
 		assert.equal(DISCOVERY_TOPIC, "tm_messagebox");
 	});
 
-	it("names an overlay refusal apart from other failures", async () => {
-		const refused = fakeDeps({
+	it("says plainly that the fee was paid when no host admits it", async () => {
+		const { deps } = fakeDeps({
 			lookup: { ls_ship: { outputs: 1, answered: true } },
-			anoint: async () => {
-				throw new Error("Anoint failed: broadcast did not return a txid");
+			submit: async () => refused,
+		});
+		await assert.rejects(
+			turnOnDiscovery(deps),
+			rejectsWith(DISCOVERY_MESSAGE.notAdmitted(12)),
+		);
+		assert.match(
+			DISCOVERY_MESSAGE.notAdmitted(12),
+			/paid the 12 sats network fee/,
+		);
+		assert.match(DISCOVERY_MESSAGE.notAdmitted(null), /paid the network fee/);
+	});
+
+	it("treats a submit that throws as a refusal", async () => {
+		const { deps } = fakeDeps({
+			lookup: { ls_ship: { outputs: 1, answered: true } },
+			submit: async () => {
+				throw new Error("BEEF incomplete");
 			},
 		});
 		await assert.rejects(
-			turnOnDiscovery(refused.deps),
-			rejectsWith(DISCOVERY_MESSAGE.notAdmitted),
+			turnOnDiscovery(deps),
+			rejectsWith(DISCOVERY_MESSAGE.notAdmitted(12)),
 		);
-		const other = fakeDeps({
+	});
+
+	it("offers a refused advertisement again before paying for another", async () => {
+		const { deps, calls } = fakeDeps({
 			lookup: { ls_ship: { outputs: 1, answered: true } },
-			anoint: async () => {
+			unlisted: [advertisement("a".repeat(64))],
+		});
+		assert.deepEqual(await turnOnDiscovery(deps), {
+			txid: "a".repeat(64),
+			paid: false,
+		});
+		assert.deepEqual(calls, ["lookup:ls_ship", "unlisted", "submit:a"]);
+	});
+
+	it("spends nothing when the free retry is refused too", async () => {
+		const { deps, calls } = fakeDeps({
+			lookup: { ls_ship: { outputs: 1, answered: true } },
+			unlisted: [advertisement("a".repeat(64)), advertisement("b".repeat(64))],
+			submit: async () => refused,
+		});
+		await assert.rejects(
+			turnOnDiscovery(deps),
+			rejectsWith(DISCOVERY_MESSAGE.notAdmittedAgain),
+		);
+		assert.deepEqual(calls, [
+			"lookup:ls_ship",
+			"unlisted",
+			"submit:a",
+			"submit:b",
+		]);
+	});
+
+	it("spends nothing when unlisted advertisements couldn't be checked", async () => {
+		const { deps, calls } = fakeDeps({
+			lookup: { ls_ship: { outputs: 1, answered: true } },
+			unlisted: new Error("No overlay host answered"),
+		});
+		await assert.rejects(
+			turnOnDiscovery(deps),
+			rejectsWith(DISCOVERY_MESSAGE.unchecked),
+		);
+		assert.deepEqual(calls, ["lookup:ls_ship", "unlisted"]);
+	});
+
+	it("says nothing was spent when the wallet couldn't make it", async () => {
+		const { deps } = fakeDeps({
+			lookup: { ls_ship: { outputs: 1, answered: true } },
+			create: async () => {
 				throw new Error("Insufficient funds");
 			},
 		});
 		await assert.rejects(
-			turnOnDiscovery(other.deps),
+			turnOnDiscovery(deps),
 			rejectsWith(DISCOVERY_MESSAGE.failedOn),
 		);
 	});

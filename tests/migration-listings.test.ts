@@ -142,7 +142,7 @@ describe("migration listing plan", () => {
 			{ outpoint: tx("aa"), id: null, source: "wallet" },
 		]);
 		assert.equal(result.ok, false);
-		assert.match(result.errors[0] ?? "", /asset ID/);
+		assert.match(result.errors[0] ?? "", /no wallet record/);
 		assert.doesNotMatch(result.errors.join(" "), /seed|wif|private/i);
 	});
 });

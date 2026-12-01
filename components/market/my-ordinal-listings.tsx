@@ -10,7 +10,7 @@ import { OrdinalActionDialog } from "@/components/wallet/ordinal-action-dialog";
 import { formatSatoshisAsBsv } from "@/components/wallet/wallet-home-utils";
 import { matchWalletListings } from "@/lib/ordinal-marketplace";
 import { toStackOutpoint, toUrlOutpoint } from "@/lib/stack";
-import { isOrdinalListed, ordinalAssetId } from "@/lib/wallet/ordinal-actions";
+import { isOrdinalListed } from "@/lib/wallet/ordinal-actions";
 import { getName, getOriginOutpoint } from "@/lib/wallet/wallet-output-utils";
 import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
 
@@ -36,12 +36,10 @@ export function MyOrdinalListings() {
 
 	const owned = useMemo(
 		() =>
-			ordinals
-				.filter((output) => isOrdinalListed(output) && !!ordinalAssetId(output))
-				.map((output) => ({
-					output,
-					origin: toStackOutpoint(getOriginOutpoint(output)),
-				})),
+			ordinals.filter(isOrdinalListed).map((output) => ({
+				output,
+				origin: toStackOutpoint(getOriginOutpoint(output)),
+			})),
 		[ordinals],
 	);
 	const originsKey = owned
