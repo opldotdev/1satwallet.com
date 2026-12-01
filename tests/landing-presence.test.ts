@@ -210,11 +210,33 @@ describe("landing presence restoration", () => {
 		assert.match(dialog, /grid-cols-1/);
 		assert.match(dialog, /sm:grid-cols-2/);
 		assert.match(dialog, /overflow-y-auto/);
-		assert.match(dialog, /max-h-\[90dvh\]/);
-		assert.match(dialog, /w-\[calc\(100vw-2rem\)\]/);
+		assert.match(dialog, /max-h-\[92dvh\]/);
+		// The base dialog caps at sm:max-w-lg; the trade window must override it.
+		assert.match(dialog, /sm:max-w-4xl/);
 		// The swap footer stacks on phones and sits in one row from sm up.
 		const footer = read("components/landing/trade-settlement.tsx");
 		assert.match(footer, /flex-col[\s\S]*sm:flex-row/);
+	});
+
+	it("tells a connected wallet it can't trade before any trade starts", () => {
+		const presence = read("components/landing/shared-presence.tsx");
+		const listener = read("components/landing/trade-request-listener.tsx");
+		const dialog = read("components/landing/trade-dialog.tsx");
+		const footer = read("components/landing/trade-settlement.tsx");
+
+		// Asking, accepting and locking all need the built-in wallet.
+		assert.match(
+			presence,
+			/if \(!canSwap\) \{\s*toast\.error\(TRADE_NEEDS_BUILT_IN\)/,
+		);
+		assert.match(listener, /\{canSwap && \(\s*<SoundAlertDialogAction/);
+		assert.match(dialog, /\(!myLocked && !canSwap\)/);
+		// Problems are red alerts, not muted hints.
+		assert.match(footer, /Last swap failed: /);
+		assert.match(
+			footer,
+			/\{problem && \(\s*<p className="text-destructive text-xs" role="alert">/,
+		);
 	});
 
 	it("owns recurring timers and binds authentication to the wallet that signed it", () => {

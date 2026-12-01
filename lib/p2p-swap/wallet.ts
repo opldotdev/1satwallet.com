@@ -413,6 +413,11 @@ interface StoredBuild {
 	inputBEEF: number[];
 	/** The builder's own offered outpoints (txid_vout) it must sign. */
 	myInputs: string[];
+	/**
+	 * How to sign each of them, read before createAction: once the wallet
+	 * reserves them for this swap, listOutputs no longer returns them.
+	 */
+	mySpends: { outpoint: string; customInstructions: string }[];
 }
 
 function buildKey(sessionId: string) {
@@ -465,6 +470,14 @@ export function readStoredBuild(sessionId: string): StoredBuild | null {
 		reportSwapFailure("read-build", error);
 		return null;
 	}
+}
+
+/**
+ * Whether this tab holds a build it can send. A build stored before the
+ * signing details were kept with it can only be stopped, which releases it.
+ */
+export function canFinishStoredBuild(sessionId: string): boolean {
+	return Boolean(readStoredBuild(sessionId)?.mySpends);
 }
 
 function myInputsAsBuilder(
@@ -607,6 +620,20 @@ export async function buildSwapCandidate(
 		inputBeef.mergeBeef(await svc.getBeefForTxid(txid));
 	}
 	const inputBEEF = inputBeef.toBinary();
+	// Read how to sign my offered outputs now. createAction reserves them for
+	// this swap, and a reserved output is no longer listed by the wallet.
+	const myInputs = myInputsAsBuilder(session, builder, builderTips);
+	const owned = await myOutputs(ctx, myInputs);
+	const mySpends = myInputs.map((outpoint) => {
+		const customInstructions = owned.get(outpoint)?.customInstructions;
+		if (!customInstructions) {
+			throw new SwapError(
+				"my-output-missing",
+				"Something you offered is no longer in this wallet.",
+			);
+		}
+		return { outpoint, customInstructions };
+	});
 	const created = await ctx.wallet.createAction({
 		description: "P2P swap",
 		labels: ["p2p swap"],
@@ -640,7 +667,7 @@ export async function buildSwapCandidate(
 			source: sourceOf(tx),
 			terms: session,
 			me: builder,
-			myInputs: myInputsAsBuilder(session, builder, builderTips),
+			myInputs,
 			myReceive: keys.receive,
 			overlayFees: feeChecks(overlayFees),
 		});
@@ -655,14 +682,15 @@ export async function buildSwapCandidate(
 		await checkPeerAssets(
 			ctx,
 			tx,
-			new Set(myInputsAsBuilder(session, builder, builderTips)),
+			new Set(myInputs),
 			swapOrdinalOrder(session).length,
 		);
 		storeBuild(session.sessionId, {
 			reference,
 			signableTx: Array.from(signable.tx),
 			inputBEEF,
-			myInputs: myInputsAsBuilder(session, builder, builderTips),
+			myInputs,
+			mySpends,
 		});
 		const unsigned = new Transaction(
 			tx.version,
@@ -852,7 +880,7 @@ export async function finishSwap(
 	settlement: SwapSettlementView,
 ): Promise<FinishResult> {
 	const stored = readStoredBuild(session.sessionId);
-	if (!stored) {
+	if (!stored?.mySpends) {
 		throw new SwapError(
 			"no-build",
 			"This swap was prepared in another tab or before a reload, so it can't finish here.",
@@ -903,22 +931,14 @@ export async function finishSwap(
 					new Set(stored.myInputs),
 					swapOrdinalOrder(session).length,
 				);
-				const owned = await myOutputs(ctx, stored.myInputs);
+				// Read at build time: the wallet no longer lists these outputs
+				// because this swap has reserved them.
 				const resolved = await materializeSpends(
 					ctx.wallet,
-					stored.myInputs.map((outpoint) => {
-						const output = owned.get(outpoint);
-						if (!output?.customInstructions) {
-							throw new SwapError(
-								"my-output-missing",
-								"Something you offered is no longer in this wallet.",
-							);
-						}
-						return {
-							outpoint: toWalletOutpoint(outpoint),
-							customInstructions: output.customInstructions,
-						};
-					}),
+					stored.mySpends.map(({ outpoint, customInstructions }) => ({
+						outpoint: toWalletOutpoint(outpoint),
+						customInstructions,
+					})),
 				);
 				if ("error" in resolved) {
 					throw new SwapError(

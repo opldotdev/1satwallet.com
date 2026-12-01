@@ -7,6 +7,14 @@
 import { WALLET_CONNECTION_MODE_KEY } from "@/lib/wallet-chain";
 import type { WalletConnectionStatus } from "@/lib/wallet-connection-status";
 
+/**
+ * Swaps run on the built-in wallet only (see the release gates in
+ * docs/p2p-settlement-protocol.md). A connected wallet can join the floor
+ * but is told this before any trade starts.
+ */
+export const TRADE_NEEDS_BUILT_IN =
+	"Trading needs the built-in wallet for now. Switch to Built-in in the account menu.";
+
 export type FloorState =
 	/** This build has no live relay (no Convex URL). */
 	| { kind: "unavailable" }
