@@ -97,6 +97,8 @@ export function WalletHomeActions() {
 	const [amount, setAmount] = useState("");
 	const [memo, setMemo] = useState("");
 	const checkRef = useRef(0);
+	/** The amount a pasted PeerPay link filled, so a later link can replace it. */
+	const prefilledRef = useRef<string | null>(null);
 	const [sendState, setSendState] = useState<SendState>({ status: "idle" });
 
 	useEffect(() => {
@@ -469,12 +471,21 @@ export function WalletHomeActions() {
 									onChange={(event) => {
 										checkRef.current += 1;
 										setRecipient(event.target.value);
-										// A BRC-125 link's requested amount fills an empty amount.
+										// A BRC-125 link's requested amount fills the amount
+										// while it is empty or still the one a link filled.
 										const requested = parsePeerPayLink(
 											event.target.value,
 										)?.satoshis;
-										if (requested && !amount.trim()) {
-											setAmount(formatSatoshisAsBsv(requested));
+										const untouched =
+											!amount.trim() || amount === prefilledRef.current;
+										if (untouched) {
+											const filled = requested
+												? formatSatoshisAsBsv(requested)
+												: "";
+											if (requested || prefilledRef.current) {
+												setAmount(filled);
+											}
+											prefilledRef.current = filled || null;
 										}
 										if (sendState.status === "checking") {
 											setSendState({ status: "idle" });

@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import {
@@ -17,6 +17,38 @@ import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
 /** One line and the fee, as BSV Desktop words it. */
 export const DISCOVERY_PROMPT =
 	"Turn on wallet discovery so people who only have your identity key can pay you. It costs 1 satoshi plus a small network fee.";
+
+/**
+ * An advertisement sent from here, kept in this browser until the overlay lists it (or a day
+ * passes), so a reload never offers to pay for it again. Storage that throws counts as empty.
+ */
+const SENT_TTL_MS = 24 * 60 * 60_000;
+const sentStorageKey = (chain: string, identityKey: string) =>
+	`wallet-discovery-sent:${chain}:${identityKey}`;
+
+function readSent(chain: string, identityKey: string | null): string | null {
+	if (!identityKey) return null;
+	try {
+		const raw = localStorage.getItem(sentStorageKey(chain, identityKey));
+		if (!raw) return null;
+		const { txid, at } = JSON.parse(raw) as { txid?: unknown; at?: unknown };
+		if (typeof txid !== "string" || typeof at !== "number") return null;
+		return Date.now() - at < SENT_TTL_MS ? txid : null;
+	} catch {
+		return null;
+	}
+}
+
+function writeSent(chain: string, identityKey: string, txid: string | null) {
+	try {
+		const key = sentStorageKey(chain, identityKey);
+		if (txid)
+			localStorage.setItem(key, JSON.stringify({ txid, at: Date.now() }));
+		else localStorage.removeItem(key);
+	} catch {
+		// Private windows can refuse storage; the marker then lasts this page only.
+	}
+}
 
 const messageOf = (error: unknown) =>
 	error instanceof DiscoveryError ? error.userMessage : "Something went wrong.";
@@ -34,7 +66,9 @@ export function useWalletDiscovery() {
 		[wallet, chain],
 	);
 	const statusKey = ["messagebox-advertisement", chain, identityKey];
-	const sentKey = ["messagebox-advertisement-sent", chain, identityKey];
+	const [sent, setSent] = useState<string | null>(() =>
+		readSent(chain, identityKey),
+	);
 
 	const status = useQuery({
 		queryKey: statusKey,
@@ -46,49 +80,81 @@ export function useWalletDiscovery() {
 			return discoveryStatus(deps, identityKey);
 		},
 	});
-	const sent = useQuery({
-		queryKey: sentKey,
-		enabled: false,
-		staleTime: Number.POSITIVE_INFINITY,
-		queryFn: () => null as string | null,
-	});
 
 	const turnOn = useMutation({
-		mutationFn: () => {
-			if (!deps) throw new Error("No wallet open");
-			return turnOnDiscovery(deps);
+		// The account is fixed when the tap starts, so a switch mid-flight marks the one that paid.
+		mutationFn: async () => {
+			if (!deps || !identityKey) throw new Error("No wallet open");
+			const { txid } = await turnOnDiscovery(deps);
+			return { txid, chain, identityKey };
 		},
-		onSuccess: ({ txid }) => {
-			queryClient.setQueryData(sentKey, txid);
-			void queryClient.invalidateQueries({ queryKey: statusKey });
+		onSuccess: (result) => {
+			writeSent(result.chain, result.identityKey, result.txid);
+			if (result.chain === chain && result.identityKey === identityKey) {
+				setSent(result.txid);
+			}
+			void queryClient.invalidateQueries({
+				queryKey: [
+					"messagebox-advertisement",
+					result.chain,
+					result.identityKey,
+				],
+			});
 		},
 	});
 	const turnOff = useMutation({
+		// Only this wallet's own box: an advertisement of another host (another wallet's, say)
+		// stays, and Settings lists it.
 		mutationFn: async () => {
 			if (!deps || !identityKey) throw new Error("No wallet open");
 			const now = await discoveryStatus(deps, identityKey);
-			const tokens = [...now.own, ...now.other];
-			if (tokens.length === 0) {
+			if (now.own.length === 0) {
 				throw new DiscoveryError(
 					"The overlay doesn't list it yet. Try again in a minute.",
 				);
 			}
-			await turnOffDiscovery(deps, tokens);
+			await turnOffDiscovery(deps, now.own);
+			return { chain, identityKey };
 		},
-		onSuccess: () => {
-			queryClient.setQueryData(sentKey, null);
-			void queryClient.invalidateQueries({ queryKey: statusKey });
+		onSuccess: (result) => {
+			writeSent(result.chain, result.identityKey, null);
+			if (result.chain === chain && result.identityKey === identityKey) {
+				setSent(null);
+			}
+			void queryClient.invalidateQueries({
+				queryKey: [
+					"messagebox-advertisement",
+					result.chain,
+					result.identityKey,
+				],
+			});
 		},
 	});
 
+	// Another account: its own marker, and no result or error left from the last one.
+	const { reset: resetOn } = turnOn;
+	const { reset: resetOff } = turnOff;
+	useEffect(() => {
+		setSent(readSent(chain, identityKey));
+		resetOn();
+		resetOff();
+	}, [chain, identityKey, resetOn, resetOff]);
+
 	const listed = (status.data?.own.length ?? 0) > 0;
-	const isOn = listed || !!sent.data;
+	// Listed now, so the marker has done its job.
+	useEffect(() => {
+		if (listed && sent && identityKey) {
+			writeSent(chain, identityKey, null);
+			setSent(null);
+		}
+	}, [listed, sent, chain, identityKey]);
+	const isOn = listed || !!sent;
 	return {
 		/** True once an overlay host answered and the own box isn't advertised. */
 		isOff: status.isSuccess && !isOn,
 		isOn,
 		/** Sent from here, not listed yet. */
-		isPending: !listed && !!sent.data,
+		isPending: !listed && !!sent,
 		status,
 		turnOn,
 		turnOff,

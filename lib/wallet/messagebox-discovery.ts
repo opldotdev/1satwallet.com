@@ -37,7 +37,8 @@ export const DISCOVERY_MESSAGE = {
 		"No overlay host takes discovery on this network right now. Nothing was spent.",
 	notAdmitted:
 		"No overlay host accepted it. The network fee may have been spent; try again later.",
-	failedOn: "Discovery couldn't be turned on.",
+	failedOn:
+		"Discovery couldn't be turned on, and the network fee may have been spent. Try again later.",
 	failedOff: "Discovery couldn't be turned off.",
 } as const;
 
@@ -163,7 +164,7 @@ export async function turnOnDiscovery(
 }
 
 /**
- * Spends every listed advertisement, so no wallet finds this account through
+ * Spends the given advertisements, so no wallet finds this account through
  * the overlay. Each is tried; the first failure is thrown after the rest ran.
  */
 export async function turnOffDiscovery(
