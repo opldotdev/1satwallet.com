@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/sound-alert-dialog";
 import { useSound } from "@/hooks/use-sound";
 import { signP2PCommand } from "@/lib/p2p-auth";
+import { TRADE_NEEDS_BUILT_IN } from "@/lib/p2p-floor";
 import { abandonSwapBuild, reportSwapFailure } from "@/lib/p2p-swap/wallet";
 import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
 import { api } from "../../convex/_generated/api";
@@ -41,7 +42,8 @@ function ConnectedTradeRequestListener({
 	wallet: WalletInterface;
 }) {
 	const { play } = useSound();
-	const { oneSatContext } = useWalletToolbox();
+	const { oneSatContext, connectionMode } = useWalletToolbox();
+	const canSwap = connectionMode === "built-in";
 	useSwapRecovery(identityKey);
 	const openInbox = useMutation(api.p2p.openInbox);
 	const acceptRequest = useMutation(api.p2p.acceptRequest);
@@ -325,13 +327,20 @@ function ConnectedTradeRequestListener({
 							</div>
 						</AlertDialogDescription>
 					</AlertDialogHeader>
+					{!canSwap && (
+						<p className="text-destructive text-sm" role="alert">
+							{TRADE_NEEDS_BUILT_IN} Then ask them again.
+						</p>
+					)}
 					<AlertDialogFooter>
 						<SoundAlertDialogCancel onClick={() => void handleDecline()}>
 							Decline
 						</SoundAlertDialogCancel>
-						<SoundAlertDialogAction onClick={() => void handleAccept()}>
-							Accept trade
-						</SoundAlertDialogAction>
+						{canSwap && (
+							<SoundAlertDialogAction onClick={() => void handleAccept()}>
+								Accept trade
+							</SoundAlertDialogAction>
+						)}
 					</AlertDialogFooter>
 				</AlertDialogContent>
 			</SoundAlertDialog>

@@ -17,12 +17,12 @@ import {
 	formatSatoshisAsBsv,
 	parseBsvAmount,
 } from "@/components/wallet/wallet-home-utils";
+import { useOrdinalMetadata } from "@/hooks/use-ordinal-metadata";
 import { useSound } from "@/hooks/use-sound";
-import { getOrdinalThumbnail } from "@/lib/image-utils";
 import { createBsv21OfferItem, toBsv21OfferToken } from "@/lib/p2p-bsv21-offer";
 import type { P2PTradeItem } from "@/lib/types/p2p";
+import { getOrdinalPresentation } from "@/lib/wallet/ordinal-presentation";
 import {
-	getContentType,
 	getDisplayOutpoint,
 	getName,
 	parseWalletOutpoint,
@@ -43,7 +43,15 @@ export function InventorySelector({
 	onSelect,
 }: InventorySelectorProps) {
 	const { play } = useSound();
-	const { bsv21Tokens, ordinals, isInitialized, balance } = useWalletToolbox();
+	const { bsv21Tokens, ordinals, isInitialized, balance, chain, identityKey } =
+		useWalletToolbox();
+	// The same artwork the wallet's Ordinals tab shows: the origin's content
+	// on the wallet's own chain.
+	const { metadataQuery } = useOrdinalMetadata(
+		ordinals,
+		identityKey,
+		open && isInitialized,
+	);
 	const [kind, setKind] = useState<InventoryKind>("ordinal");
 	const [search, setSearch] = useState("");
 	const [selectedTokenId, setSelectedTokenId] = useState<string | null>(null);
@@ -121,7 +129,7 @@ export function InventorySelector({
 
 	return (
 		<SoundDialog open={open} onOpenChange={changeOpen}>
-			<DialogContent className="flex h-[min(640px,85dvh)] max-w-3xl flex-col overflow-hidden pb-0 [--dialog-spacing:0px]">
+			<DialogContent className="flex h-[min(680px,88dvh)] flex-col sm:max-w-3xl overflow-hidden pb-0 [--dialog-spacing:0px]">
 				<DialogHeader className="border-b p-6">
 					<DialogTitle>Add an asset to your offer</DialogTitle>
 					<Tabs
@@ -190,12 +198,18 @@ export function InventorySelector({
 							{filteredOrdinals.map((ordinal) => {
 								const outpoint = getDisplayOutpoint(ordinal);
 								const { txid, vout } = parseWalletOutpoint(ordinal);
+								const presentation = getOrdinalPresentation(
+									ordinal,
+									metadataQuery.data?.[`${outpoint}:-2`],
+									chain,
+								);
 								const name =
 									getName(ordinal) ??
-									`Ordinal ${txid.slice(0, 4)}…${txid.slice(-4)}`;
-								const contentType =
-									getContentType(ordinal) || "Unknown content";
-								const image = getOrdinalThumbnail(outpoint, 200);
+									(presentation.name !== "Ordinal"
+										? presentation.name
+										: `Ordinal ${txid.slice(0, 4)}…${txid.slice(-4)}`);
+								const contentType = presentation.contentLabel;
+								const image = presentation.artworkUrl;
 								return (
 									<button
 										className="overflow-hidden rounded-lg border bg-card text-left transition-colors hover:border-primary"
@@ -206,7 +220,6 @@ export function InventorySelector({
 												id: outpoint,
 												name,
 												type: "ordinal",
-												image,
 												txid,
 												vout,
 												satoshis: ordinal.satoshis,
@@ -216,13 +229,14 @@ export function InventorySelector({
 										type="button"
 									>
 										<div className="relative aspect-square bg-muted/20">
-											{contentType.startsWith("image/") ? (
+											{image ? (
 												<Image
 													alt={name}
 													className="object-cover"
 													fill
 													sizes="(max-width: 767px) 40vw, (max-width: 1023px) 25vw, 180px"
 													src={image}
+													unoptimized
 												/>
 											) : (
 												<div className="flex h-full items-center justify-center break-all p-2 text-center text-muted-foreground text-xs">

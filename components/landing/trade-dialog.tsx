@@ -1,9 +1,11 @@
 "use client";
 
+import { useQuery as useRelayQuery } from "@tanstack/react-query";
 import { useMutation, useQuery } from "convex/react";
 import {
 	ArrowRightLeft,
 	CheckCircle2,
+	Coins,
 	Fingerprint,
 	Lock,
 	Plus,
@@ -24,12 +26,15 @@ import {
 	DialogTitle,
 	SoundDialog,
 } from "@/components/ui/sound-dialog";
-import { getOrdinalThumbnail } from "@/lib/image-utils";
 import { signP2PCommand } from "@/lib/p2p-auth";
 import type { P2PTradeItem } from "@/lib/types/p2p";
 import { formatBsv21Amount } from "@/lib/wallet/bsv21-actions";
 import { validateBsv21OfferForLock } from "@/lib/wallet/bsv21-offer-validation";
-import { getDisplayOutpoint } from "@/lib/wallet/wallet-output-utils";
+import { getOutpointPresentation } from "@/lib/wallet/ordinal-presentation";
+import {
+	getDisplayOutpoint,
+	shortOutpoint,
+} from "@/lib/wallet/wallet-output-utils";
 import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
 import { api } from "../../convex/_generated/api";
 import { InventorySelector } from "./inventory-selector";
@@ -52,39 +57,74 @@ function shortIdentity(value: string): string {
 	return `${value.slice(0, 8)}…${value.slice(-6)}`;
 }
 
+/**
+ * OrdFS metadata for the ordinals in both offers, from the wallet's own chain.
+ * An ordinal's picture comes from its outpoint's origin, never from the image
+ * URL the other side sent.
+ */
+function useOfferArtwork(items: readonly P2PTradeItem[]) {
+	const { chain, services } = useWalletToolbox();
+	const requests = items
+		.filter((item) => item.type === "ordinal")
+		.map((item) => `${item.id}:-2`)
+		.sort();
+	const metadata = useRelayQuery({
+		queryKey: ["trade-offer-metadata", chain, requests],
+		queryFn: () => {
+			if (!services) throw new Error("Wallet services are not ready");
+			return services.ordfs.bulkMetadata(requests);
+		},
+		enabled: Boolean(services) && requests.length > 0,
+		staleTime: 5 * 60_000,
+	});
+	useEffect(() => {
+		if (metadata.error) {
+			console.warn("[p2p-trade] offer artwork lookup failed", metadata.error);
+		}
+	}, [metadata.error]);
+	return (item: P2PTradeItem): string | undefined => {
+		if (item.type === "bsv21") return item.image;
+		if (item.type !== "ordinal") return undefined;
+		return getOutpointPresentation(
+			item.id,
+			metadata.data?.[`${item.id}:-2`],
+			chain,
+		).artworkUrl;
+	};
+}
+
 function OfferItem({
 	item,
+	image,
 	canRemove,
 	onRemove,
 }: {
 	item: P2PTradeItem;
+	image?: string;
 	canRemove?: boolean;
 	onRemove?: () => void;
 }) {
-	// The preview comes from the ordinal's own outpoint, never from the image
-	// URL the other side sent.
-	const image =
-		item.type === "ordinal"
-			? getOrdinalThumbnail(item.id, 96)
-			: item.type === "bsv21"
-				? item.image
-				: undefined;
 	return (
 		<Card className="overflow-hidden py-0">
 			<CardContent className="flex items-center gap-3 p-3">
 				{image ? (
-					<div className="relative size-12 shrink-0 overflow-hidden rounded-md bg-muted">
+					<div className="relative size-16 shrink-0 overflow-hidden rounded-md bg-muted">
 						<Image
-							alt={item.name}
+							alt=""
 							className="object-cover"
 							fill
-							sizes="48px"
+							sizes="64px"
 							src={image}
+							unoptimized
 						/>
 					</div>
 				) : (
-					<div className="flex size-12 shrink-0 items-center justify-center rounded-md bg-primary/10">
-						<Fingerprint className="size-5 text-primary" />
+					<div className="flex size-16 shrink-0 items-center justify-center rounded-md bg-primary/10">
+						{item.type === "satoshis" ? (
+							<Coins className="size-6 text-primary" />
+						) : (
+							<Fingerprint className="size-6 text-primary" />
+						)}
 					</div>
 				)}
 				<div className="min-w-0 flex-1">
@@ -94,9 +134,12 @@ function OfferItem({
 							{formatBsv21Amount(item.amount, item.decimals ?? 0)} units
 						</p>
 					)}
-					{item.type !== "satoshis" && (
-						<p className="truncate font-mono text-muted-foreground text-xs">
-							{item.id}
+					{item.type === "ordinal" && (
+						<p
+							className="truncate font-mono text-muted-foreground text-xs"
+							title={item.id}
+						>
+							{shortOutpoint(item.id)}
 						</p>
 					)}
 				</div>
@@ -124,7 +167,11 @@ export function TradeDialog({
 }: TradeDialogProps) {
 	const session = useQuery(api.p2p.getSession, { sessionId });
 	const updateOffer = useMutation(api.p2p.updateOffer);
-	const { wallet, ordinals, oneSatContext } = useWalletToolbox();
+	const { wallet, ordinals, oneSatContext, connectionMode } =
+		useWalletToolbox();
+	// Swaps run on the built-in wallet only (docs/p2p-settlement-protocol.md,
+	// release gates), so an external wallet can't lock an offer it can't sign.
+	const canSwap = connectionMode === "built-in";
 	const [inventoryOpen, setInventoryOpen] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [verifyingAssets, setVerifyingAssets] = useState(false);
@@ -150,6 +197,7 @@ export function TradeDialog({
 		: (session?.participantRevision ?? 0);
 	const swapping =
 		session?.status === "settling" || session?.status === "settled";
+	const artworkFor = useOfferArtwork([...myItems, ...peerItems]);
 	const ownedOrdinals = new Set(
 		ordinals.map((ordinal) => getDisplayOutpoint(ordinal)),
 	);
@@ -233,7 +281,7 @@ export function TradeDialog({
 				open={inventoryOpen}
 			/>
 			<SoundDialog open={open} onOpenChange={onOpenChange}>
-				<DialogContent className="flex h-[min(650px,90dvh)] max-h-[90dvh] w-[calc(100vw-2rem)] max-w-[800px] flex-col overflow-hidden pb-0 shadow-2xl [--dialog-gap:0px] [--dialog-spacing:0px]">
+				<DialogContent className="flex h-[min(760px,92dvh)] max-h-[92dvh] flex-col overflow-hidden pb-0 shadow-2xl [--dialog-gap:0px] [--dialog-spacing:0px] sm:max-w-4xl">
 					<DialogHeader className="border-b bg-muted/40 p-4 pr-12 sm:p-6 sm:pr-12">
 						<div className="flex items-center justify-between gap-4">
 							<DialogTitle className="flex items-center gap-3 text-lg sm:text-xl">
@@ -261,11 +309,16 @@ export function TradeDialog({
 							</span>
 							<Badge variant="outline">BRC-100 verified</Badge>
 						</DialogDescription>
+						<p className="flex items-center gap-1.5 text-muted-foreground text-xs">
+							<ShieldCheck className="size-3.5 shrink-0 text-primary" />
+							Both wallets sign every change. Nothing moves until both sign one
+							swap that matches both offers.
+						</p>
 					</DialogHeader>
 
 					<div className="grid min-h-0 flex-1 grid-cols-1 divide-y overflow-y-auto bg-background sm:grid-cols-2 sm:divide-x sm:divide-y-0 sm:overflow-hidden">
 						<section
-							className="flex min-h-0 flex-col p-4 sm:p-5"
+							className="flex min-h-0 flex-col p-4 sm:p-6"
 							aria-label="Your offer"
 						>
 							<div className="mb-4 flex items-center justify-between">
@@ -276,6 +329,7 @@ export function TradeDialog({
 								{myItems.map((item) => (
 									<OfferItem
 										canRemove={!myLocked && !busy && !swapping}
+										image={artworkFor(item)}
 										item={item}
 										key={`${item.type}:${item.id}`}
 										onRemove={() =>
@@ -317,6 +371,7 @@ export function TradeDialog({
 									disabled={
 										busy ||
 										swapping ||
+										(!myLocked && !canSwap) ||
 										(myItems.length === 0 && peerItems.length === 0)
 									}
 									onClick={() => void publishOffer(myItems, !myLocked)}
@@ -341,7 +396,7 @@ export function TradeDialog({
 						</section>
 
 						<section
-							className="flex min-h-0 flex-col p-4 sm:p-5"
+							className="flex min-h-0 flex-col p-4 sm:p-6"
 							aria-label="Peer offer"
 						>
 							<div className="mb-4 flex items-center justify-between">
@@ -350,22 +405,17 @@ export function TradeDialog({
 							</div>
 							<div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
 								{peerItems.map((item) => (
-									<OfferItem item={item} key={`${item.type}:${item.id}`} />
+									<OfferItem
+										image={artworkFor(item)}
+										item={item}
+										key={`${item.type}:${item.id}`}
+									/>
 								))}
 								{peerItems.length === 0 && (
 									<p className="rounded-md border border-dashed p-6 text-center text-muted-foreground text-sm">
 										Waiting for their offer.
 									</p>
 								)}
-							</div>
-							<div className="mt-4 rounded-md border border-primary/20 bg-primary/5 p-3 text-muted-foreground text-xs">
-								<div className="mb-1 flex items-center gap-2 font-medium text-foreground">
-									<ShieldCheck className="size-4 text-primary" /> Signed
-									negotiation
-								</div>
-								Every offer change and lock is signed by its BRC-100 wallet.
-								Nothing moves until both wallets confirm one swap transaction,
-								and each wallet checks it matches both offers first.
 							</div>
 						</section>
 					</div>

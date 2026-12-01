@@ -53,6 +53,7 @@ import {
 	landingFloorState,
 	readFloorLeft,
 	readSavedExternalWallet,
+	TRADE_NEEDS_BUILT_IN,
 	writeFloorLeft,
 } from "@/lib/p2p-floor";
 import {
@@ -432,7 +433,8 @@ function LiveFloor({
 	const updateCursor = useMutation(api.presence.updateCursor);
 	const sendRequest = useMutation(api.p2p.sendRequest);
 	const { play } = useSound();
-	const { wallet, identityKey } = useWalletToolbox();
+	const { wallet, identityKey, connectionMode } = useWalletToolbox();
+	const canSwap = connectionMode === "built-in";
 	const [peersOpen, setPeersOpen] = useState(false);
 	const [confirming, setConfirming] = useState<PeerIdentity | null>(null);
 	const [requesting, setRequesting] = useState(false);
@@ -514,6 +516,10 @@ function LiveFloor({
 	};
 
 	const askToTrade = (peer: PeerIdentity) => {
+		if (!canSwap) {
+			toast.error(TRADE_NEEDS_BUILT_IN);
+			return;
+		}
 		play("click");
 		setConfirming(peer);
 	};
@@ -557,18 +563,22 @@ function LiveFloor({
 										fill="currentColor"
 										strokeWidth={1}
 									/>
+									{/* Every cursor color is a light or mid tone, so the
+									    label text is near-black for contrast. */}
 									<div
-										className="absolute top-6 left-6 whitespace-nowrap rounded-full px-2 py-1 font-mono text-xs font-medium text-white shadow-lg"
+										className="absolute top-6 left-6 inline-flex w-max max-w-48 items-center gap-1.5 rounded-full py-1 pr-2.5 pl-1 text-xs font-semibold leading-4 text-zinc-950 shadow-lg ring-1 ring-black/20"
 										style={{ backgroundColor: color }}
 									>
 										{avatarUrl ? (
 											<img
 												alt=""
-												className="mr-1 inline size-4 rounded-full object-cover"
+												className="size-4 shrink-0 rounded-full bg-black/10 object-cover"
 												src={avatarUrl}
 											/>
-										) : null}
-										{name}
+										) : (
+											<span className="size-1" />
+										)}
+										<span className="min-w-0 truncate">{name}</span>
 									</div>
 								</div>
 							</button>
@@ -586,9 +596,15 @@ function LiveFloor({
 					<p className="truncate text-sm font-medium">
 						Live floor · {floorCountLabel(peers.length)}
 					</p>
-					<p className="truncate text-xs text-muted-foreground">
-						You're visible as <span className="font-mono">{selfName}</span>
-					</p>
+					{canSwap ? (
+						<p className="truncate text-xs text-muted-foreground">
+							You're visible as <span className="font-mono">{selfName}</span>
+						</p>
+					) : (
+						<p className="text-xs text-destructive">
+							This wallet can't trade yet. Switch to Built-in to trade.
+						</p>
+					)}
 				</div>
 				<Button
 					className="shrink-0"

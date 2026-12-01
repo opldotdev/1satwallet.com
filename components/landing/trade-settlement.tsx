@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { signP2PCommand } from "@/lib/p2p-auth";
+import { TRADE_NEEDS_BUILT_IN } from "@/lib/p2p-floor";
 import {
 	clearPendingSwap,
 	listPendingSwaps,
@@ -23,6 +24,7 @@ import {
 import {
 	abandonSwapBuild,
 	buildSwapCandidate,
+	canFinishStoredBuild,
 	clearSentSwap,
 	finishSwap,
 	prepareContribution,
@@ -275,7 +277,7 @@ export function SwapPanel({
 	useEffect(() => {
 		if (!ctx || !settlement || !iBuild || !candidateHash || !signed) return;
 		if (hasOutcome || status !== "settling") return;
-		if (!readStoredBuild(sessionId)) return;
+		if (!canFinishStoredBuild(sessionId)) return;
 		void run(
 			`finish:${candidateHash}:${retry}`,
 			"Sending the swap…",
@@ -469,7 +471,11 @@ export function SwapPanel({
 	const cancelBuild = () =>
 		void run(`reset:${Date.now()}`, "Stopping the swap…", async () => {
 			const held = Boolean(readStoredBuild(sessionId));
-			if (ctx && held) await abandonSwapBuild(ctx, sessionId);
+			if (ctx && held) {
+				await abandonSwapBuild(ctx, sessionId);
+				// The released items are spendable again; show them as such.
+				refreshBalance();
+			}
 			// Signed but not held here: it may have been sent from another tab
 			// or before a reload, so the chain decides.
 			if (ctx && !held && settlement?.signatures && candidateHex) {
@@ -498,6 +504,8 @@ export function SwapPanel({
 
 	const working = phase.kind === "working";
 	let note: string;
+	/** A problem the user must see, shown in red rather than as a hint. */
+	let problem: string | null = null;
 	let action: {
 		label: string;
 		onClick: () => void;
@@ -509,12 +517,14 @@ export function SwapPanel({
 			? "Swap complete. What you received is in your wallet."
 			: "Swap sent. Adding what you received to your wallet.";
 	} else if (!supported) {
-		note =
-			"Swap isn't supported in this wallet yet. Use the 1Sat web wallet to swap.";
+		note = "Swaps need the built-in wallet for now.";
+		problem = TRADE_NEEDS_BUILT_IN;
 	} else if (session.status === "negotiating") {
-		note = session.lastSettlementError
-			? `${session.lastSettlementError}`
-			: "Lock both offers to swap. Closing cancels the session for both of you.";
+		note =
+			"Lock both offers to swap. Closing cancels the session for both of you.";
+		if (session.lastSettlementError) {
+			problem = `Last swap failed: ${session.lastSettlementError}`;
+		}
 	} else if (!terms.ok) {
 		note = SWAP_TERMS_MESSAGE[terms.error];
 	} else if (session.status === "ready") {
@@ -547,7 +557,7 @@ export function SwapPanel({
 		}
 	} else if (iBuild && readSentSwap(sessionId)) {
 		note = "Swap sent. Recording it.";
-	} else if (iBuild && !readStoredBuild(sessionId)) {
+	} else if (iBuild && !canFinishStoredBuild(sessionId)) {
 		note =
 			"This swap was prepared in another tab or before a reload, so it can't be sent from here.";
 		action = { label: "Stop swap", onClick: cancelBuild, variant: "secondary" };
@@ -577,6 +587,11 @@ export function SwapPanel({
 				>
 					{working ? phase.label : note}
 				</p>
+				{problem && (
+					<p className="text-destructive text-xs" role="alert">
+						{problem}
+					</p>
+				)}
 				{phase.kind === "error" && (
 					<p className="text-destructive text-xs" role="alert">
 						{phase.message}

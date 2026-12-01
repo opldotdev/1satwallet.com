@@ -57,11 +57,37 @@ export function getOrdinalPresentation(
 	metadata?: OrdfsMetadata | null,
 	chain: Chain = "main",
 ): OrdinalPresentation {
-	const originOutpoint = toUrlOutpoint(
-		metadata?.origin ?? getOriginOutpoint(output),
+	return presentOrdinal(
+		{
+			origin: getOriginOutpoint(output),
+			contentType: getContentType(output),
+			name: getName(output),
+		},
+		metadata,
+		chain,
 	);
-	const contentType = getContentType(output) || metadata?.contentType || "";
-	const taggedName = getName(output);
+}
+
+/**
+ * The same presentation for an ordinal known only by its outpoint, such as an
+ * item in a trade offer: OrdFS metadata supplies its origin and content type.
+ */
+export function getOutpointPresentation(
+	outpoint: string,
+	metadata?: OrdfsMetadata | null,
+	chain: Chain = "main",
+): OrdinalPresentation {
+	return presentOrdinal({ origin: outpoint, contentType: "" }, metadata, chain);
+}
+
+function presentOrdinal(
+	tagged: { origin: string; contentType: string; name?: string },
+	metadata: OrdfsMetadata | null | undefined,
+	chain: Chain,
+): OrdinalPresentation {
+	const originOutpoint = toUrlOutpoint(metadata?.origin ?? tagged.origin);
+	const contentType = tagged.contentType || metadata?.contentType || "";
+	const taggedName = tagged.name;
 	const indexedName = metadataText(metadata, "name");
 
 	if (isThemeToken(metadata)) {
