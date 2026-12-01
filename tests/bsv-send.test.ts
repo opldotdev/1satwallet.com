@@ -4,6 +4,7 @@ import type { SendBsvInput, SendBsvResponse } from "@1sat/actions";
 import type { HandleResolution } from "@1sat/client";
 import { PrivateKey, type WalletAction } from "@bsv/sdk";
 import {
+	amountForRecipient,
 	checkBsvRecipient,
 	formatResolvedHandle,
 	HANDLE_MISMATCH,
@@ -494,5 +495,35 @@ describe("handle payments waiting to be claimed", () => {
 		);
 		assert.equal(settled.kind, "refused");
 		assert.equal(ownLogs().length, 1);
+	});
+});
+
+describe("amountForRecipient", () => {
+	const key =
+		"02e53fd161c6bbe169600904c37009593d0671e5df89384fcbc93fff6de38768c4";
+	it("puts a link's amount in place of a typed one", () => {
+		assert.deepEqual(
+			amountForRecipient(`peerpay:${key}?sats=5000`, "1", null),
+			{
+				amount: "0.00005000",
+				prefilled: "0.00005000",
+			},
+		);
+	});
+	it("clears an amount a link filled when the link goes", () => {
+		assert.deepEqual(amountForRecipient(key, "0.00005000", "0.00005000"), {
+			amount: "",
+			prefilled: null,
+		});
+	});
+	it("leaves a typed amount alone for a recipient with none", () => {
+		assert.deepEqual(amountForRecipient(`peerpay:${key}`, "1", null), {
+			amount: "1",
+			prefilled: null,
+		});
+		assert.deepEqual(amountForRecipient(key, "2", "0.00005000"), {
+			amount: "2",
+			prefilled: null,
+		});
 	});
 });

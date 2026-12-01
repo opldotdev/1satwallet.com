@@ -32,9 +32,9 @@ import { useOwnHandle } from "@/hooks/use-display-name";
 import { useSound } from "@/hooks/use-sound";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
 import {
+	amountForRecipient,
 	type BsvRecipient,
 	checkBsvRecipient,
-	parsePeerPayLink,
 	peerPayLink,
 	runHandleSend,
 } from "@/lib/wallet/bsv-send";
@@ -483,22 +483,14 @@ export function WalletHomeActions() {
 									onChange={(event) => {
 										checkRef.current += 1;
 										setRecipient(event.target.value);
-										// A BRC-125 link's requested amount fills the amount
-										// while it is empty or still the one a link filled.
-										const requested = parsePeerPayLink(
+										// A BRC-125 link's amount replaces the typed one.
+										const next = amountForRecipient(
 											event.target.value,
-										)?.satoshis;
-										const untouched =
-											!amount.trim() || amount === prefilledRef.current;
-										if (untouched) {
-											const filled = requested
-												? formatSatoshisAsBsv(requested)
-												: "";
-											if (requested || prefilledRef.current) {
-												setAmount(filled);
-											}
-											prefilledRef.current = filled || null;
-										}
+											amount,
+											prefilledRef.current,
+										);
+										if (next.amount !== amount) setAmount(next.amount);
+										prefilledRef.current = next.prefilled;
 										if (sendState.status === "checking") {
 											setSendState({ status: "idle" });
 										}
@@ -512,7 +504,7 @@ export function WalletHomeActions() {
 									id="wallet-home-recipient-hint"
 								>
 									A BSV address, a handle like @name@domain, or an identity key
-									for PeerPay. Paymail isn't supported.
+									or PeerPay link. Paymail isn't supported.
 								</p>
 							</div>
 							<div className="flex flex-col gap-2">
