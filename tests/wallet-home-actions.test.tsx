@@ -116,12 +116,16 @@ describe("wallet home Send and Receive", () => {
 				lookup: async () => ({ outputs: 0, answered: true }),
 				client: {
 					queryAdvertisements: async () => [],
-					anointHost: async () => {
-						throw new Error("not in this test");
-					},
 					revokeHostAdvertisement: async () => {
 						throw new Error("not in this test");
 					},
+				},
+				unlistedAdvertisements: async () => [],
+				createAdvertisement: async () => {
+					throw new Error("not in this test");
+				},
+				submit: async () => {
+					throw new Error("not in this test");
 				},
 			}),
 		}));
