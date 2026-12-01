@@ -14,7 +14,9 @@ import type {
  *
  * Such an output gets a stand-in asset id built from its outpoint. The
  * wallet context resolves it back to the real output (see
- * `withOutpointIdReads`), so the actions spend it like any other.
+ * `withOutpointIdReads`), so the actions spend it like any other. The only
+ * trace it leaves in the wallet is the spending action's input label,
+ * `p 1sat input id outpoint:<txid>.<vout>`, which names the spent output.
  */
 export const OUTPOINT_ID_PREFIX = "outpoint:";
 
@@ -71,8 +73,15 @@ export async function listOutputsByOutpointId(
 				{ ...rest, offset: offset + index, limit: 1 },
 				originator,
 			);
-			if (found.outputs[0]?.outpoint === outpoint) {
-				return { ...found, totalOutputs: 1 };
+			const row = found.outputs[0];
+			if (row?.outpoint === outpoint) {
+				// The actions rebuild their spend list from the row's own `id:`
+				// tag, so the row carries the stand-in id back; without it the
+				// input would never be signed.
+				const tagged = args.includeTags
+					? { ...row, tags: [...(row.tags ?? []), idTag] }
+					: row;
+				return { ...found, outputs: [tagged], totalOutputs: 1 };
 			}
 			// The basket changed between the two reads; report it missing so
 			// the action fails with "changed in the wallet" rather than
