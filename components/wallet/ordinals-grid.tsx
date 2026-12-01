@@ -31,7 +31,7 @@ import { OrdinalsGridSkeleton } from "@/components/wallet/ordinals-grid-skeleton
 import { useOrdinalMetadata } from "@/hooks/use-ordinal-metadata";
 import { isRouteAvailableOn } from "@/lib/chain-surfaces";
 import { describeAssetSurface } from "@/lib/wallet/asset-query-state";
-import { isOrdinalListed, ordinalAssetId } from "@/lib/wallet/ordinal-actions";
+import { isOrdinalListed } from "@/lib/wallet/ordinal-actions";
 import { getOrdinalPresentation } from "@/lib/wallet/ordinal-presentation";
 import {
 	getDisplayOutpoint,
@@ -78,9 +78,7 @@ export function OrdinalsGrid() {
 		() => ordinals.filter((ordinal) => selectedOutpoints.has(ordinal.outpoint)),
 		[ordinals, selectedOutpoints],
 	);
-	const selectionIsCurrent =
-		selectedOrdinals.length === selectedOutpoints.size &&
-		selectedOrdinals.every((ordinal) => ordinalAssetId(ordinal));
+	const selectionIsCurrent = selectedOrdinals.length === selectedOutpoints.size;
 	const selectedListed = selectedOrdinals.filter(isOrdinalListed);
 	const selectedUnlisted = selectedOrdinals.filter(
 		(ordinal) => !isOrdinalListed(ordinal),
@@ -234,7 +232,6 @@ export function OrdinalsGrid() {
 							chain,
 						);
 						const selected = selectedOutpoints.has(ordinal.outpoint);
-						const actionable = !!ordinalAssetId(ordinal);
 						return (
 							<div
 								key={ordinal.outpoint}
@@ -292,28 +289,21 @@ export function OrdinalsGrid() {
 									</div>
 								</button>
 								{/* A 44px tap target in the corner around a 20px box. */}
-								<label className="absolute top-0 left-0 flex size-11 cursor-pointer items-center justify-center has-disabled:cursor-not-allowed">
+								<label className="absolute top-0 left-0 flex size-11 cursor-pointer items-center justify-center">
 									<span className="flex size-7 items-center justify-center rounded-md bg-background/90 shadow-sm">
 										<input
 											type="checkbox"
 											className="size-5 accent-primary"
 											checked={selected}
-											disabled={!actionable}
 											onChange={() => toggleSelection(ordinal.outpoint)}
 										/>
 									</span>
 									<span className="sr-only">Select {presentation.name}</span>
 								</label>
-								{!actionable ? (
-									<span className="absolute top-2 right-2 rounded-full bg-destructive px-2 py-0.5 text-xs font-medium text-destructive-foreground">
-										Refresh required
+								{isOrdinalListed(ordinal) && (
+									<span className="absolute top-2 right-2 rounded-full bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground">
+										Listed
 									</span>
-								) : (
-									isOrdinalListed(ordinal) && (
-										<span className="absolute top-2 right-2 rounded-full bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground">
-											Listed
-										</span>
-									)
 								)}
 							</div>
 						);
