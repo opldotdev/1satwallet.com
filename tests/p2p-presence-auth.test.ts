@@ -179,4 +179,37 @@ describe("authenticated public P2P presence", () => {
 			);
 		}
 	});
+	it("carries a handle claim only in name@domain form", async () => {
+		const wallet = new ProtoWallet(PrivateKey.fromRandom()) as WalletInterface;
+		const identityKey = await walletIdentity(wallet);
+		const sessionId = crypto.randomUUID();
+		const userId = getWalletPresenceUserId(identityKey, "main", sessionId);
+		const signed = await signP2PCommand(wallet, "presence.announce", {
+			chain: "main",
+			sessionId,
+			userId,
+			handle: "luke@1sat.app",
+		});
+		const announcement = await authenticatePresenceAnnouncement(
+			signed,
+			async () => true,
+		);
+		assert.equal(publicPresenceIdentity(announcement).handle, "luke@1sat.app");
+
+		for (const handle of [
+			"@luke@1sat.app",
+			"luke",
+			"Luke@1sat.app",
+			"a@b",
+			"luke@1sat-app.com",
+			"luke@testnet.1sat.app",
+		]) {
+			assert.throws(() =>
+				parsePresenceAnnouncementPayload(
+					{ chain: "main", sessionId, userId, handle },
+					identityKey,
+				),
+			);
+		}
+	});
 });

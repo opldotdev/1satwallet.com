@@ -232,6 +232,14 @@ export async function readDepositAddress(browser: Browser): Promise<string> {
 		within: { role: "region", name: "Spendable balance" },
 	});
 	const dialog: Locator = { role: "dialog", name: "Receive BSV" };
+	// Receive opens on the Handle tab when the wallet holds a handle.
+	const addressTab: Locator = { role: "tab", name: "Address", within: dialog };
+	await browser.click(addressTab, CHAIN_TIMEOUT);
+	await browser.waitUntil(
+		"the Address tab to be selected",
+		{ ...addressTab, attributes: ["aria-selected"] },
+		(result) => result.attributes["aria-selected"] === "true",
+	);
 	const address: Locator = {
 		role: "textbox",
 		name: "Deposit address",

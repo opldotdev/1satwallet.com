@@ -6,8 +6,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { SectionHeader } from "@/components/ui/section-header";
+import { WalletName } from "@/components/wallet-name";
 import { useCopyWithSound } from "@/hooks/use-copy-with-sound";
-import { truncatePresenceIdentity } from "@/lib/p2p-presence";
 import {
 	actionAmountLabel,
 	actionDateLabel,
@@ -89,10 +89,10 @@ export function IncomingPayments() {
 									<div className="flex min-w-0 items-center gap-1 text-sm">
 										<span className="text-muted-foreground">From</span>
 										<span
-											className="truncate font-mono font-medium"
+											className="truncate font-medium"
 											title={record.sender}
 										>
-											{truncatePresenceIdentity(record.sender)}
+											<WalletName identityKey={record.sender} />
 										</span>
 										{/* 44px to tap on phones; the negative margin keeps the
 										    row as tall as its text. */}

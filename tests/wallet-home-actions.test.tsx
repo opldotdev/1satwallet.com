@@ -233,15 +233,17 @@ describe("wallet home Send and Receive", () => {
 		await flush();
 	};
 
-	it("offers the address, the wallet's handles and its PeerPay link in the built-in wallet", async () => {
+	it("leads with the wallet's handle, then the address and its PeerPay link in the built-in wallet", async () => {
 		await mount();
 		const tabs = Array.from(document.querySelectorAll('[role="tab"]')).map(
 			(t) => t.textContent,
 		);
-		assert.deepEqual(tabs, ["Address", "Handle", "PeerPay"]);
+		assert.deepEqual(tabs, ["Handle", "Address", "PeerPay"]);
+		// It opens on the handle when the wallet has one.
+		assert.match(document.body.textContent ?? "", /@me@1sat\.app/);
 
 		await press(document.querySelectorAll('[role="tab"]')[1]);
-		assert.match(document.body.textContent ?? "", /@me@1sat\.app/);
+		assert.ok(document.querySelector('input[aria-label="Deposit address"]'));
 
 		await press(document.querySelectorAll('[role="tab"]')[2]);
 		const key = document.querySelector(
@@ -263,7 +265,7 @@ describe("wallet home Send and Receive", () => {
 	it("offers registration when the wallet holds no handle", async () => {
 		stubs.handles = { ...stubs.handles, data: [] };
 		await mount();
-		await press(document.querySelectorAll('[role="tab"]')[1]);
+		await press(document.querySelectorAll('[role="tab"]')[0]);
 		assert.ok(document.getElementById("register-handle-name"));
 		const link = Array.from(document.querySelectorAll("a")).find((a) =>
 			a.textContent?.includes("Register on the handle site"),

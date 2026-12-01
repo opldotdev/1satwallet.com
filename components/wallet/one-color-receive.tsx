@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDownToLine, Copy, Loader2 } from "lucide-react";
+import { ArrowDownToLine, Loader2 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -12,12 +12,12 @@ import {
 	DialogTrigger,
 	SoundDialog,
 } from "@/components/ui/sound-dialog";
-import { useCopyWithSound } from "@/hooks/use-copy-with-sound";
 import { useWalletHandles } from "@/hooks/use-wallet-handles";
 import { endpointsOf } from "@/lib/chain-endpoints";
 import { accountHandleState } from "@/lib/wallet/handle-registration";
 import { formatHandle } from "@/lib/wallet/handles";
 import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
+import { CopyValueButton } from "./receive-value";
 import { RegisterHandle } from "./register-handle";
 
 export const ONE_COLOR_RECEIVE_NOTE =
@@ -40,7 +40,6 @@ function HandleQr({ handle }: { handle: string }) {
  * keeps a wallet with several handles short on a phone.
  */
 function HandleList({ handles }: { handles: string[] }) {
-	const [, copy] = useCopyWithSound();
 	const [picked, setPicked] = useState(handles[0]);
 	const selected = handles.includes(picked) ? picked : handles[0];
 	return (
@@ -63,14 +62,7 @@ function HandleList({ handles }: { handles: string[] }) {
 								{handle}
 							</span>
 						)}
-						<Button
-							aria-label={`Copy ${handle}`}
-							onClick={() => void copy(handle)}
-							size="icon"
-							variant="outline"
-						>
-							<Copy />
-						</Button>
+						<CopyValueButton label={handle} value={handle} />
 					</li>
 				))}
 			</ul>

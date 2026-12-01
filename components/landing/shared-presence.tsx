@@ -46,7 +46,18 @@ import {
 	SoundAlertDialogAction,
 	SoundAlertDialogCancel,
 } from "@/components/ui/sound-alert-dialog";
+import {
+	type PresenceClaim,
+	useDisplayNames,
+	useOwnHandle,
+	useRememberPresenceClaims,
+} from "@/hooks/use-display-name";
 import { useSound } from "@/hooks/use-sound";
+import {
+	handleName,
+	resolveDisplayName,
+	shortIdentityKey,
+} from "@/lib/display-name";
 import { signP2PCommand } from "@/lib/p2p-auth";
 import {
 	type FloorState,
@@ -80,6 +91,8 @@ interface PeerIdentity {
 	label: string;
 	expiresAt: number;
 	profile?: { displayName?: string; avatarUrl?: string };
+	/** Claimed by the wallet; shown only once it resolves to identityKey. */
+	handle?: string;
 }
 
 const ROOM_ID = PRESENCE_ROOM_ID;
@@ -98,12 +111,6 @@ const CURSOR_COLORS = [
 	"var(--chart-5)",
 ];
 
-function truncateIdentifier(identifier: string): string {
-	return identifier.length <= 12
-		? identifier
-		: `${identifier.slice(0, 6)}…${identifier.slice(-4)}`;
-}
-
 /** The floor id of one tab's wallet, or null without a valid identity key. */
 export function getPresenceUserId(
 	identityKey: string | null,
@@ -117,8 +124,14 @@ export function getPresenceUserId(
 		: null;
 }
 
-function peerName(identity: PeerIdentity): string {
-	return identity.profile?.displayName ?? identity.label;
+function presenceClaim(identity: PeerIdentity): PresenceClaim {
+	return {
+		identityKey: identity.identityKey,
+		...(identity.profile?.displayName
+			? { bapName: identity.profile.displayName }
+			: {}),
+		...(identity.handle ? { handle: identity.handle } : {}),
+	};
 }
 
 function isCursorData(value: unknown): value is CursorData {
@@ -188,6 +201,7 @@ export function useLandingFloor(): LandingFloor {
 		wallet,
 	} = useWalletToolbox();
 	const { hasWallet, isWalletInitialized, isWalletLocked } = useWallet();
+	const ownHandle = handleName(useOwnHandle()) ?? null;
 	const announce = useMutation(api.presence.announce);
 	const [sessionId, setSessionId] = useState<string | null>(null);
 	const [left, setLeft] = useState(false);
@@ -224,6 +238,10 @@ export function useLandingFloor(): LandingFloor {
 	const contextRef = useRef(oneSatContext);
 	contextRef.current = oneSatContext;
 	const hasContext = Boolean(oneSatContext);
+	// Likewise the handle: it loads after the page, and each announcement
+	// (refreshed every minute) carries the latest without a second signature.
+	const handleRef = useRef(ownHandle);
+	handleRef.current = ownHandle;
 	const canJoin =
 		convexConfigured &&
 		connectionStatus === "ready" &&
@@ -259,6 +277,7 @@ export function useLandingFloor(): LandingFloor {
 					sessionId,
 					userId,
 					...(publicProfile ? { publicProfile } : {}),
+					...(handleRef.current ? { handle: handleRef.current } : {}),
 				});
 				await withTimeout(announce(signed), ANNOUNCE_TIMEOUT_MS);
 				if (!cancelled) {
@@ -348,7 +367,11 @@ export function useLandingFloor(): LandingFloor {
 		userId: isAnnounced ? userId : null,
 		selfName:
 			isAnnounced && identityKey
-				? (announced?.displayName ?? truncateIdentifier(identityKey))
+				? resolveDisplayName({
+						identityKey,
+						bapName: announced?.displayName,
+						handle: ownHandle,
+					})
 				: null,
 		chain,
 		leave: () => {
@@ -506,6 +529,15 @@ function LiveFloor({
 	const peers = identityKey
 		? floorPeers(floorEntries, { userId, identityKey, chain })
 		: [];
+	const claims = peers.map((peer) => presenceClaim(peer.identity));
+	useRememberPresenceClaims(claims);
+	const names = useDisplayNames(
+		claims.map((claim) => claim.identityKey),
+		claims,
+	);
+	const peerName = (identity: PeerIdentity) =>
+		names.get(identity.identityKey.toLowerCase()) ??
+		shortIdentityKey(identity.identityKey);
 
 	const sendTradeRequest = async (peer: PeerIdentity) => {
 		if (!wallet || requesting) return;
@@ -680,7 +712,7 @@ function LiveFloor({
 										<div className="min-w-0 flex-1">
 											<p className="truncate text-sm font-medium">{name}</p>
 											<p className="truncate font-mono text-xs text-muted-foreground">
-												{truncateIdentifier(peer.identity.identityKey)}
+												{shortIdentityKey(peer.identity.identityKey)}
 											</p>
 										</div>
 										<Button

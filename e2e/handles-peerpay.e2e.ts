@@ -470,23 +470,20 @@ function readHistoryRow(browser: Browser, txid: string) {
 }
 
 walletTest(
-	"receive: the Address, Handle and PeerPay tabs show this wallet's address, handles and identity key",
+	"receive: the Handle, Address and PeerPay tabs show this wallet's address, handles and identity key",
 	async (browser) => {
 		const wallet = await testWalletA();
 		const address = await readDepositAddress(browser);
 
 		await openReceive(browser);
 		const tabs = await readReceiveTabs(browser);
-		const expectedTabs = [
-			{ name: "Address", selected: true },
-			{ name: "Handle", selected: false },
-			{ name: "PeerPay", selected: false },
-		];
-		if (JSON.stringify(tabs) !== JSON.stringify(expectedTabs)) {
-			throw new Error(
-				`Receive tabs ${JSON.stringify(tabs)}, expected ${JSON.stringify(expectedTabs)}.`,
-			);
+		const names = tabs.map((tab) => tab.name);
+		if (
+			JSON.stringify(names) !== JSON.stringify(["Handle", "Address", "PeerPay"])
+		) {
+			throw new Error(`Receive tabs ${JSON.stringify(names)}.`);
 		}
+		await selectReceiveTab(browser, "Address");
 		const deposit = inReceive({ role: "textbox", name: "Deposit address" });
 		await browser.waitUntil(
 			"the deposit address",
@@ -550,6 +547,17 @@ walletTest(
 				);
 			}
 		}
+
+		// Opened again, Receive leads with the Handle tab when the wallet has
+		// a handle, else with Address.
+		await closeDialog(browser, receiveDialog, "Receive");
+		await openReceive(browser);
+		const expectedOpen = state.kind === "handles" ? "Handle" : "Address";
+		await browser.waitUntil(
+			`Receive to open on the ${expectedOpen} tab`,
+			{ ...receiveTab(expectedOpen), attributes: ["aria-selected"] },
+			(result) => result.attributes["aria-selected"] === "true",
+		);
 
 		await selectReceiveTab(browser, "PeerPay");
 		const key = await browser.query(
