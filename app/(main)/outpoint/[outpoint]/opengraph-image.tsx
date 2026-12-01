@@ -1,22 +1,24 @@
-import { ImageResponse } from "next/og";
-import { ordfsClient, stackContentUrl, toStackOutpoint } from "@/lib/stack";
+import { isActiveListing, listingPriceText } from "@/lib/listing-share";
+import {
+	itemCard,
+	itemCardContentType,
+	itemCardSize,
+} from "@/lib/og/item-card";
+import {
+	listingFromOutput,
+	marketClient,
+	ordfsClient,
+	stackContentUrl,
+	toStackOutpoint,
+} from "@/lib/stack";
 
-export const alt = "1Sat Ordinals Inscription";
-export const size = {
-	width: 1200,
-	height: 630,
-};
-export const contentType = "image/png";
+export const alt = "1Sat item";
+export const size = itemCardSize;
+export const contentType = itemCardContentType;
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || "https://1satwallet.com";
 
 const outpointFormat = /^[0-9a-fA-F]{64}(?:[_.]\d{1,6})?$/;
-
-// Cache generated images at the CDN — inscription content is immutable
-const cacheHeaders = {
-	"Cache-Control":
-		"public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800",
-};
 
 export default async function Image({
 	params,
@@ -24,82 +26,56 @@ export default async function Image({
 	params: Promise<{ outpoint: string }>;
 }) {
 	const { outpoint: rawOutpoint } = await params;
-	const imageOptions = { ...size, headers: cacheHeaders };
-
-	const fallback = (label: string) =>
-		new ImageResponse(
-			<div
-				style={{
-					width: "100%",
-					height: "100%",
-					display: "flex",
-					alignItems: "center",
-					justifyContent: "center",
-					background: "#0a0a0a",
-					color: "#fafafa",
-					fontSize: 64,
-					fontWeight: 700,
-				}}
-			>
-				{label}
-			</div>,
-			imageOptions,
-		);
-
 	if (!outpointFormat.test(rawOutpoint)) {
-		return fallback("1Sat");
+		return itemCard({ name: "1Sat" });
 	}
 	const outpoint = toStackOutpoint(rawOutpoint);
 
-	let metadata = null;
-	try {
-		metadata = await ordfsClient.getMetadata(outpoint);
-	} catch (_e) {
-		// fall through to text fallback
-	}
+	// Both reads are best effort: the card still draws with what came back.
+	const [metadata, listing] = await Promise.all([
+		ordfsClient.getMetadata(outpoint).catch(() => null),
+		marketClient
+			.getListing(outpoint)
+			.then((output) => (output ? listingFromOutput(output) : null))
+			.catch(() => null),
+	]);
 
 	const name =
 		(metadata?.map?.name as string | undefined) ||
+		listing?.name ||
 		metadata?.contentType ||
 		"Inscription";
+	const type = metadata?.contentType ?? listing?.content_type;
+	const origin = metadata?.origin || listing?.origin || outpoint;
 
-	if (metadata?.contentType?.startsWith("image")) {
-		// route through the sharp proxy so satori always gets a PNG
-		const src = `${APP_URL}/api/image?url=${encodeURIComponent(
-			stackContentUrl(metadata.origin || outpoint),
-		)}&w=${size.width}&h=${size.height}&fit=contain&bg=%230a0a0a&f=png`;
-		return new ImageResponse(
-			<div
-				style={{
-					width: "100%",
-					height: "100%",
-					display: "flex",
-					background: "#0a0a0a",
-					position: "relative",
-				}}
-			>
-				<img src={src} alt={alt} width={size.width} height={size.height} />
-				<div
-					style={{
-						position: "absolute",
-						top: 0,
-						left: 0,
-						width: "100%",
-						padding: "16px 24px",
-						background: "rgba(0,0,0,0.55)",
-						color: "#fafafa",
-						fontSize: 44,
-						fontWeight: 700,
-						overflow: "hidden",
-						whiteSpace: "nowrap",
-					}}
-				>
-					{name}
-				</div>
-			</div>,
-			imageOptions,
-		);
+	return itemCard({
+		name,
+		price: isActiveListing(listing)
+			? listingPriceText(listing.price)
+			: undefined,
+		imageSrc: type?.startsWith("image") ? await artPng(origin) : undefined,
+	});
+}
+
+/**
+ * The art as a PNG data URL, through the sharp proxy so satori always gets a
+ * PNG. Read here rather than by satori so art that fails to load draws the
+ * 1Sat mark instead of failing the whole preview.
+ */
+async function artPng(origin: string): Promise<string | undefined> {
+	const url = `${APP_URL}/api/image?url=${encodeURIComponent(
+		stackContentUrl(origin),
+	)}&w=630&h=630&fit=contain&bg=%230a0a0a&f=png`;
+	try {
+		const res = await fetch(url);
+		if (!res.ok) {
+			console.error("item card art read failed", { url, status: res.status });
+			return undefined;
+		}
+		const bytes = Buffer.from(await res.arrayBuffer());
+		return `data:image/png;base64,${bytes.toString("base64")}`;
+	} catch (cause) {
+		console.error("item card art read failed", { url, cause });
+		return undefined;
 	}
-
-	return fallback(name);
 }
