@@ -40,5 +40,27 @@ export function resolveDisplayName({
 	bapName,
 	handle,
 }: NameSources): string {
-	return bapName?.trim() || handleName(handle) || shortIdentityKey(identityKey);
+	const verified = handleName(handle);
+	return (
+		trustedBapName(bapName, verified) ||
+		verified ||
+		shortIdentityKey(identityKey)
+	);
+}
+
+/**
+ * A BAP name is the owner's own claim, so one written as a handle is used
+ * only when it is that wallet's verified handle: otherwise anyone could take
+ * another person's handle as a display name.
+ */
+function trustedBapName(
+	bapName: string | null | undefined,
+	verifiedHandle: string | undefined,
+): string | undefined {
+	const name = bapName?.trim();
+	if (!name) return undefined;
+	if (name.includes("@") && handleName(name) !== verifiedHandle) {
+		return undefined;
+	}
+	return name;
 }

@@ -25,6 +25,9 @@ import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
 /** How long a handle's owner is trusted for a name before it is read again. */
 const HANDLE_OWNER_STALE_MS = 10 * 60_000;
 const OWN_NAME_STALE_MS = 5 * 60_000;
+const HANDLE_DOMAINS = new Set(
+	(["main", "test"] as const).map((chain) => endpointsOf(chain).handleDomain),
+);
 
 /**
  * This wallet's handle, as senders type it (`@name@domain`): the one at this
@@ -44,10 +47,17 @@ export function useOwnHandle(): string | null {
  * `bap-wallet-profile` key so saving the profile refreshes it.
  */
 export function useOwnBapName(): string | null {
-	const { oneSatContext, identityKey, isInitialized } = useWalletToolbox();
+	const { oneSatContext, identityKey, isInitialized, connectionMode } =
+		useWalletToolbox();
 	const query = useQuery({
 		queryKey: ["bap-wallet-profile", identityKey, "display-name"],
-		enabled: isInitialized && Boolean(oneSatContext) && Boolean(identityKey),
+		// The built-in wallet only: a connected wallet would be asked to list
+		// its outputs on every page.
+		enabled:
+			connectionMode === "built-in" &&
+			isInitialized &&
+			Boolean(oneSatContext) &&
+			Boolean(identityKey),
 		staleTime: OWN_NAME_STALE_MS,
 		refetchOnWindowFocus: false,
 		queryFn: async () => {
@@ -160,22 +170,32 @@ export function useDisplayNames(
 		);
 		return given ?? remembered[index]?.data ?? { identityKey: key };
 	});
-	const handles = claims.map((claim) => handleName(claim.handle));
+	// Only handles at a handle domain this site knows are resolved, so a
+	// claim can't send every viewer's browser to a host of its choosing.
+	const handles = claims.map((claim) => {
+		const handle = handleName(claim.handle);
+		return handle && HANDLE_DOMAINS.has(handle.slice(handle.indexOf("@") + 1))
+			? handle
+			: undefined;
+	});
+	const distinct = [...new Set(handles.filter((h): h is string => Boolean(h)))];
 	const owners = useQueries({
-		queries: handles.map((handle) => ({
-			queryKey: handleOwnerKey(handle ?? ""),
-			queryFn: () => handleOwner(handle ?? ""),
-			enabled: Boolean(handle),
+		queries: distinct.map((handle) => ({
+			queryKey: handleOwnerKey(handle),
+			queryFn: () => handleOwner(handle),
 			staleTime: HANDLE_OWNER_STALE_MS,
 			gcTime: 3 * HANDLE_OWNER_STALE_MS,
 			refetchOnWindowFocus: false,
 			retry: false,
 		})),
 	});
+	const ownerOf = new Map(
+		distinct.map((handle, index) => [handle, owners[index]?.data]),
+	);
 	const names = new Map<string, string>();
 	keys.forEach((key, index) => {
 		const handle = handles[index];
-		const verified = handle && owners[index]?.data === key ? handle : null;
+		const verified = handle && ownerOf.get(handle) === key ? handle : null;
 		names.set(
 			key,
 			resolveDisplayName({

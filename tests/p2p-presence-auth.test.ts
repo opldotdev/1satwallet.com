@@ -196,7 +196,14 @@ describe("authenticated public P2P presence", () => {
 		);
 		assert.equal(publicPresenceIdentity(announcement).handle, "luke@1sat.app");
 
-		for (const handle of ["@luke@1sat.app", "luke", "Luke@1sat.app", "a@b"]) {
+		for (const handle of [
+			"@luke@1sat.app",
+			"luke",
+			"Luke@1sat.app",
+			"a@b",
+			"luke@1sat-app.com",
+			"luke@testnet.1sat.app",
+		]) {
 			assert.throws(() =>
 				parsePresenceAnnouncementPayload(
 					{ chain: "main", sessionId, userId, handle },

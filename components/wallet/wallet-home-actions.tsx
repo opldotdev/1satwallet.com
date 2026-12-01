@@ -255,6 +255,8 @@ export function WalletHomeActions() {
 	};
 	const receiveAvailable = !!depositAddress;
 	const ownHandle = useOwnHandle();
+	/** The tab the user picked; until then Receive leads with the handle. */
+	const [receiveTab, setReceiveTab] = useState<string | null>(null);
 
 	return (
 		<div className="grid grid-cols-2 gap-2 sm:flex">
@@ -280,8 +282,8 @@ export function WalletHomeActions() {
 					</DialogHeader>
 					{connectionMode === "built-in" && identityKey ? (
 						<Tabs
-							defaultValue={ownHandle ? "handle" : "address"}
-							key={ownHandle ? "with-handle" : "no-handle"}
+							onValueChange={setReceiveTab}
+							value={receiveTab ?? (ownHandle ? "handle" : "address")}
 						>
 							<TabsList className="grid h-auto w-full grid-cols-3 [&>*]:max-md:min-h-11">
 								<TabsTrigger value="handle">Handle</TabsTrigger>

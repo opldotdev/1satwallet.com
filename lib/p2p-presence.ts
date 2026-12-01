@@ -1,3 +1,4 @@
+import { endpointsOf } from "./chain-endpoints";
 import { HANDLE_NAME, shortIdentityKey } from "./display-name";
 import type { SignedP2PCommand } from "./p2p-auth";
 import { isIdentityKey, verifyP2PCommand } from "./p2p-auth";
@@ -149,9 +150,15 @@ export function truncatePresenceIdentity(identityKey: string): string {
 	return shortIdentityKey(identityKey);
 }
 
-function parseHandleClaim(value: unknown): string {
+/** A handle claim: `name@domain` at the chain's own handle domain only. */
+function parseHandleClaim(value: unknown, chain: PresenceChain): string {
 	const handle = boundedText(value, 128, "handle");
-	if (!HANDLE_NAME.test(handle)) throw new Error("Invalid handle");
+	if (
+		!HANDLE_NAME.test(handle) ||
+		handle.slice(handle.indexOf("@") + 1) !== endpointsOf(chain).handleDomain
+	) {
+		throw new Error("Invalid handle");
+	}
 	return handle;
 }
 
@@ -240,7 +247,7 @@ export function parsePresenceAnnouncementPayload(
 			: { publicProfile: parsePublicProfile(payload.publicProfile) }),
 		...(payload.handle === undefined
 			? {}
-			: { handle: parseHandleClaim(payload.handle) }),
+			: { handle: parseHandleClaim(payload.handle, payload.chain) }),
 	};
 }
 

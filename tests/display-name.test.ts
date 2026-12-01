@@ -35,4 +35,27 @@ describe("resolveDisplayName", () => {
 		assert.equal(handleName(null), undefined);
 		assert.equal(handleName("@luke@1sat.app"), "luke@1sat.app");
 	});
+
+	it("never takes a handle-shaped BAP name that isn't the wallet's own", () => {
+		assert.equal(
+			resolveDisplayName({ identityKey: KEY, bapName: "alice@1sat.app" }),
+			shortIdentityKey(KEY),
+		);
+		assert.equal(
+			resolveDisplayName({
+				identityKey: KEY,
+				bapName: "alice@1sat.app",
+				handle: "luke@1sat.app",
+			}),
+			"luke@1sat.app",
+		);
+		assert.equal(
+			resolveDisplayName({
+				identityKey: KEY,
+				bapName: "Luke@1sat.app",
+				handle: "luke@1sat.app",
+			}),
+			"Luke@1sat.app",
+		);
+	});
 });
