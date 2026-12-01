@@ -260,7 +260,12 @@ export function WalletHomeActions() {
 
 	return (
 		<div className="grid grid-cols-2 gap-2 sm:flex">
-			<SoundDialog>
+			<SoundDialog
+				onOpenChange={(open) => {
+					// Each time Receive opens it leads with the handle again.
+					if (!open) setReceiveTab(null);
+				}}
+			>
 				<DialogTrigger asChild>
 					<Button
 						className="sm:min-w-32"
