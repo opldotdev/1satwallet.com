@@ -77,7 +77,9 @@ import {
 import {
 	connectSelectedWallet,
 	prepareWalletSwitch,
+	switchFailureReason,
 	type WalletConnectionOption,
+	type WalletSwitchOutcome,
 } from "@/lib/wallet/connection-options";
 import {
 	hasWindowWallet,
@@ -314,7 +316,10 @@ interface WalletToolboxContextValue {
 	 */
 	initializeWallet: (rootKeyHex: string) => Promise<MigrationTarget | null>;
 	connectExternalWallet: (option?: WalletConnectionOption) => Promise<boolean>;
-	switchWallet: (option: WalletConnectionOption) => Promise<boolean>;
+	/** Moves to another wallet; a failure names its cause and leaves the current wallet in place. */
+	switchWallet: (
+		option: WalletConnectionOption,
+	) => Promise<WalletSwitchOutcome>;
 	disconnectExternalWallet: () => Promise<void>;
 	destroyWallet: () => Promise<void>;
 	refreshBalance: () => void;
@@ -1248,7 +1253,7 @@ export function WalletToolboxProvider({
 	}, [connectionMode, teardownWallet]);
 
 	const switchWallet = useCallback(
-		async (option: WalletConnectionOption): Promise<boolean> => {
+		async (option: WalletConnectionOption): Promise<WalletSwitchOutcome> => {
 			setExternalHop(null);
 			if (option === "embedded") {
 				const local = walletResultRef.current;
@@ -1261,12 +1266,12 @@ export function WalletToolboxProvider({
 						// session; the chain returns to the account's network and the
 						// bridge opens the built-in wallet there once it is unlocked.
 						await teardownWallet("disconnected", { destroyLocal: false });
-						return true;
+						return { ok: true };
 					}
-					setInitError(
-						"Create or import a built-in wallet before switching back. The current wallet is unchanged.",
-					);
-					return false;
+					return {
+						ok: false,
+						reason: "There's no built-in wallet in this browser yet.",
+					};
 				}
 				const session = walletSessionRef.current;
 				walletSessionRef.current = null;
@@ -1296,7 +1301,7 @@ export function WalletToolboxProvider({
 				setIsInitialized(true);
 				setInitError(null);
 				persistBuiltInConnection();
-				return true;
+				return { ok: true };
 			}
 
 			setIsInitializing(true);
@@ -1306,8 +1311,7 @@ export function WalletToolboxProvider({
 				const reported = await externalWalletChain(result.wallet);
 				if ("error" in reported) {
 					result.disconnect();
-					setInitError(`${reported.error} The current wallet is unchanged.`);
-					return false;
+					return { ok: false, reason: reported.error };
 				}
 				if (reported.chain !== chain) {
 					// Reconnect on the wallet's chain: the store change remounts this
@@ -1315,7 +1319,7 @@ export function WalletToolboxProvider({
 					result.disconnect();
 					setExternalHop("switch");
 					persistExternalConnection(reported.chain, option);
-					return false;
+					return { ok: true };
 				}
 				const externalServices = createStackServices(chain);
 				let addresses: string[];
@@ -1378,17 +1382,24 @@ export function WalletToolboxProvider({
 					unsubscribeDisconnected();
 				};
 				nextSession.start();
-				return true;
-			} catch {
-				reportDiagnostic({
-					category: "provider",
-					code: "provider.failed",
-					operation: "wallet.switch",
-					recoverable: true,
-					context: { mode: "external", retryable: true },
-				});
-				setInitError("Wallet switch failed. The current wallet is unchanged.");
-				return false;
+				return { ok: true };
+			} catch (error) {
+				reportFailure(
+					{
+						category: "provider",
+						code: "provider.failed",
+						operation: "wallet.switch",
+						recoverable: true,
+						context: {
+							mode: "external",
+							provider: option,
+							errorName: errorNameOf(error),
+							retryable: true,
+						},
+					},
+					error,
+				);
+				return { ok: false, reason: switchFailureReason(option, error) };
 			} finally {
 				setIsInitializing(false);
 			}
