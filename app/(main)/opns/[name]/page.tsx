@@ -5,6 +5,7 @@ import { OpnsBuyButton } from "@/components/opns/opns-buy-button";
 import { Button } from "@/components/ui/button";
 import { formatSatoshisAsBsv } from "@/components/wallet/wallet-home-utils";
 import { normalizeOpnsName, resolveOpnsDetail } from "@/lib/opns";
+import { reportFailureAs } from "@/lib/runtime-diagnostics";
 import {
 	fetchStackCapabilities,
 	stackServices,
@@ -26,7 +27,9 @@ export default async function OpnsDetailPage({
 	const name = normalizeOpnsName(rawName);
 	if (!name) notFound();
 
-	const capabilities = await fetchStackCapabilities().catch(() => null);
+	const capabilities = await fetchStackCapabilities().catch(
+		reportFailureAs("opns.name.capabilities", null),
+	);
 	const detail = capabilities
 		? await resolveOpnsDetail(name, capabilities, {
 				opns: stackServices.opns,

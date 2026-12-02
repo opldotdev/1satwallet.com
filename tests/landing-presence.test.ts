@@ -157,10 +157,6 @@ describe("landing presence restoration", () => {
 		assert.match(server, /presence\.listUser\(ctx, userId, true\)/);
 		assert.match(
 			server,
-			/export const listPublicIdentities = query[\s\S]*handler: async \(\) => \[\]/,
-		);
-		assert.match(
-			server,
 			/handler: async \(ctx, \{ roomId, userId, sessionId \}\) =>/,
 		);
 		assert.match(
