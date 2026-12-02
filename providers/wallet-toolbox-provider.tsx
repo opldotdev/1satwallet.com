@@ -98,7 +98,7 @@ import {
 	providerCapability,
 	surfaceForConnection,
 } from "@/lib/wallet/provider-capabilities";
-import { isRateLimited, withRateLimitRetry } from "@/lib/wallet/rate-limit";
+import { isRateLimited } from "@/lib/wallet/rate-limit";
 import { walletStorageUrl } from "@/lib/wallet/storage-endpoint";
 import {
 	hasStoredWallet,
@@ -1071,22 +1071,12 @@ export function WalletToolboxProvider({
 					await loadOrCreateWalletStorageIdentity(chain);
 
 				const activeRemote = walletStorageUrl(chain);
-				// The wallet server rate-limits; a busy moment shouldn't fail the open.
-				// Stops once the wallet is locked or reopened meanwhile.
-				const result = await withRateLimitRetry(
-					"wallet.initialize",
-					() =>
-						createWebWallet({
-							privateKey: rootKey,
-							chain,
-							activeRemote,
-							storageIdentityKey,
-						}),
-					{
-						shouldContinue: () =>
-							generation === connectionGenerationRef.current,
-					},
-				);
+				const result = await createWebWallet({
+					privateKey: rootKey,
+					chain,
+					activeRemote,
+					storageIdentityKey,
+				});
 				pendingResult = result;
 				if (generation !== connectionGenerationRef.current) {
 					await result.destroy();
