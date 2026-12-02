@@ -64,7 +64,7 @@ async function alertText(browser: Browser, dialog: Locator) {
 }
 
 /**
- * Nightly (E2E_REQUIRE_UNLOCK=1) the last run's one-block lock must be
+ * With E2E_REQUIRE_UNLOCK=1 (set it for a run a day after the last one), the last run's one-block lock must be
  * unlocked. The one excuse is testnet mining no block since that run: its
  * lock is then still pending, at most MAX_PENDING_BLOCKS from unlocking.
  */
