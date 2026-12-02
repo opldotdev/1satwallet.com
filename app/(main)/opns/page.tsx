@@ -9,6 +9,7 @@ import {
 	parseOpnsCursor,
 	searchOpnsListings,
 } from "@/lib/opns";
+import { reportFailureAs } from "@/lib/runtime-diagnostics";
 import { fetchStackCapabilities, marketClient } from "@/lib/stack";
 
 export const metadata = {
@@ -28,7 +29,9 @@ export default async function OpnsPage({
 	const rawQuery = typeof params.q === "string" ? params.q : "";
 	const query = rawQuery ? normalizeOpnsName(rawQuery) : null;
 	const cursor = parseOpnsCursor(params.from);
-	const capabilities = await fetchStackCapabilities().catch(() => null);
+	const capabilities = await fetchStackCapabilities().catch(
+		reportFailureAs("opns.capabilities", null),
+	);
 	const listings = capabilities
 		? await searchOpnsListings(
 				capabilities,

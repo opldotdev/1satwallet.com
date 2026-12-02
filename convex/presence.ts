@@ -129,16 +129,6 @@ function publicIdentityOf(announcement: Doc<"p2pPresenceAnnouncements">) {
 	};
 }
 
-/**
- * Retired: it showed the floor's wallets to anyone. Identities now come with
- * the floor list, which only a wallet on the floor can read. Kept for one
- * release so a page loaded before the change gets an empty list, not an error.
- */
-export const listPublicIdentities = query({
-	args: { roomId: v.string() },
-	handler: async () => [],
-});
-
 export const deleteExpiredAnnouncements = internalMutation({
 	args: {},
 	handler: async (ctx) => {

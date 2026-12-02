@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { toBitcoin } from "satoshi-token";
+import { reportFailureAs } from "@/lib/runtime-diagnostics";
 import { ownerClient, toUrlOutpoint, txoClient } from "@/lib/stack";
 import { isValidBase58Address } from "@/lib/validation";
 
@@ -13,7 +14,9 @@ export async function generateStaticParams() {
 
 const getOwnerData = async (address: string) => {
 	const [balance, txos] = await Promise.all([
-		ownerClient.getBalance(address).catch(() => null),
+		ownerClient
+			.getBalance(address)
+			.catch(reportFailureAs("signer.balance", null)),
 		txoClient
 			.search(`own:${address}`, {
 				limit: 60,
@@ -21,7 +24,7 @@ const getOwnerData = async (address: string) => {
 				sats: true,
 				spend: true,
 			})
-			.catch(() => []),
+			.catch(reportFailureAs("signer.txos", [])),
 	]);
 	return { balance, txos: txos ?? [] };
 };

@@ -82,11 +82,8 @@ function ConnectedTradeRequestListener({
 				if (capabilityExpiresAt <= Date.now()) setInboxReady(false);
 				if (!reportedUnavailable) {
 					reportedUnavailable = true;
-					toast.error(
-						error instanceof Error
-							? `P2P inbox unavailable: ${error.message}`
-							: "P2P inbox unavailable.",
-					);
+					console.error("[p2p.inbox]", error);
+					toast.error("P2P inbox unavailable.");
 				}
 				schedule(
 					capabilityExpiresAt > Date.now()
