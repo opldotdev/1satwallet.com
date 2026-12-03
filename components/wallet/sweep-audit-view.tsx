@@ -216,6 +216,37 @@ export function SweepAuditView({
 				{record.failure && <Notice tone="danger">{record.failure}</Notice>}
 			</Section>
 
+			{record.indexingPayment && (
+				<Section title="Token indexing payment">
+					<DetailList>
+						<DetailRow label="Token">
+							{record.indexingPayment.tokenId}
+						</DetailRow>
+						<DetailRow label="Amount">
+							{record.indexingPayment.satoshis.toLocaleString()} sats
+						</DetailRow>
+						<DetailRow label="Paying account">
+							{record.indexingPayment.account}
+						</DetailRow>
+						<DetailRow label="Transaction">
+							<Txid txid={record.indexingPayment.txid} chain={record.chain} />
+						</DetailRow>
+						<DetailRow label="Broadcast" mono={false}>
+							{record.failure
+								? "Not sent"
+								: record.indexingPayment.status === "uncertain"
+									? "May have been sent"
+									: "Sent"}
+						</DetailRow>
+						{record.indexingPayment.status === "unfiled" && (
+							<DetailRow label="Index filing" mono={false}>
+								Pending
+							</DetailRow>
+						)}
+					</DetailList>
+				</Section>
+			)}
+
 			<Section title="Sources">
 				<DetailList>
 					{record.sources.map((source) => (

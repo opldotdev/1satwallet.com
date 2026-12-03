@@ -1,6 +1,5 @@
 "use client";
 
-import type { OneSatContext } from "@1sat/actions";
 import { ArrowLeft, Loader2, RefreshCw } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -21,7 +20,10 @@ import { SweepStepLine } from "@/components/wallet/sweep/sweep-step-line";
 import { SweepStepReview } from "@/components/wallet/sweep/sweep-step-review";
 import { SweepStepStays } from "@/components/wallet/sweep/sweep-step-stays";
 import { SweepStepTokens } from "@/components/wallet/sweep/sweep-step-tokens";
-import { SweepTokenIndexing } from "@/components/wallet/sweep/sweep-token-indexing";
+import {
+	SweepTokenIndexing,
+	type SweepTokenIndexingProps,
+} from "@/components/wallet/sweep/sweep-token-indexing";
 import { SweepWizard } from "@/components/wallet/sweep/sweep-wizard";
 import { SweepSupportReport } from "@/components/wallet/sweep-audit-view";
 import type { SweepAuditRecord } from "@/lib/sweep-audit/record";
@@ -41,7 +43,6 @@ import {
 	summarizeOutcome,
 	type WizardStepId,
 } from "@/lib/wallet/sweep-summary";
-import { tokensNeedingIndex } from "@/lib/wallet/token-indexing";
 
 const SCAN_ROWS = ["scan-1", "scan-2", "scan-3"] as const;
 
@@ -111,13 +112,7 @@ export interface MigrationSweepFlowProps {
 	 * Lets the person pay the token index for BSV-21 tokens it hasn't checked,
 	 * so the sweep can move them instead of waiting on them for good.
 	 */
-	tokenIndexing?: {
-		context: OneSatContext | null;
-		/** Returned listing tokens a run is waiting on. */
-		pendingTokenIds: string[];
-		/** Rescans, so tokens the index has since checked can move. */
-		onCheckAgain: () => void;
-	};
+	tokenIndexing?: Omit<SweepTokenIndexingProps, "kind">;
 }
 
 const plural = (n: number, one: string, many = `${one}s`) =>
@@ -176,31 +171,10 @@ export function MigrationSweepFlow(props: MigrationSweepFlowProps) {
 	const selectedOrdinalCount = props.ordinals.filter((o) =>
 		props.selectedOrdinals.has(o.outpoint),
 	).length;
-	const indexingTokens = props.tokenIndexing?.context
-		? tokensNeedingIndex(
-				summary,
-				props.sweepResult,
-				props.tokenIndexing.pendingTokenIds,
-			)
-		: [];
-	const indexing = (only?: "inactive") =>
-		props.tokenIndexing ? (
-			<SweepTokenIndexing
-				tokens={
-					only === "inactive"
-						? indexingTokens.filter((t) =>
-								summary.inactiveTokens.some((i) => i.tokenId === t.tokenId),
-							)
-						: indexingTokens
-				}
-				context={props.tokenIndexing.context}
-				onCheckAgain={props.tokenIndexing.onCheckAgain}
-			/>
-		) : null;
-	// Inactive tokens get their own rows, with a way to fund them, below.
-	const rows = staysRows(summary).filter(
-		(r) => !(r.kind === "inactive" && indexingTokens.length > 0),
-	);
+	const indexing = props.tokenIndexing ? (
+		<SweepTokenIndexing {...props.tokenIndexing} kind="migration" />
+	) : null;
+	const rows = staysRows(summary);
 	const bsv20Line = bsv20StaysLine(summary.bsv20Unconfirmed.length);
 	const otherStays = staysCount(summary) - summary.bsv20Unconfirmed.length;
 	const stayNotes = [
@@ -417,7 +391,7 @@ export function MigrationSweepFlow(props: MigrationSweepFlowProps) {
 					{props.sweepResult && outcome.rows.length > 0 && (
 						<SweepOutcome outcome={{ ...outcome, notes: [], remaining: 0 }} />
 					)}
-					{indexing()}
+					{indexing}
 					{supportReport}
 				</>,
 			);
@@ -451,7 +425,7 @@ export function MigrationSweepFlow(props: MigrationSweepFlowProps) {
 			},
 			<>
 				<SweepOutcome outcome={outcome} stayLines={stayLines} />
-				{indexing()}
+				{indexing}
 				{supportReport}
 			</>,
 		);
@@ -599,7 +573,7 @@ export function MigrationSweepFlow(props: MigrationSweepFlowProps) {
 						}
 						cancelListingsOnlyLabel={cancelListingsOnlyLabel}
 					/>
-					{indexing("inactive")}
+					{indexing}
 				</>,
 			);
 		}
@@ -615,15 +589,18 @@ export function MigrationSweepFlow(props: MigrationSweepFlowProps) {
 								? "Nothing to move. Upgrading still sets up your wallet's identity key."
 								: "Nothing is selected. Go back to include something.",
 				},
-				<SweepStepReview
-					lines={reviewLines(summary, selectedTypes, selectedOrdinalCount)}
-					itemCount={props.plannedTotal}
-					notes={stayNotes}
-					onJump={(target) => {
-						const to = steps.indexOf(target);
-						if (to >= 0) go(to);
-					}}
-				/>,
+				<>
+					<SweepStepReview
+						lines={reviewLines(summary, selectedTypes, selectedOrdinalCount)}
+						itemCount={props.plannedTotal}
+						notes={stayNotes}
+						onJump={(target) => {
+							const to = steps.indexOf(target);
+							if (to >= 0) go(to);
+						}}
+					/>
+					{!steps.includes("stays") && indexing}
+				</>,
 			);
 	}
 }

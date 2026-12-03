@@ -1,52 +1,119 @@
 "use client";
 
 import type { OneSatContext } from "@1sat/actions";
-import { Info, Loader2, RefreshCw, TriangleAlert } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { PublicKey } from "@bsv/sdk";
+import { Info, Loader2, RefreshCw } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
 	Popover,
 	PopoverContent,
 	PopoverTrigger,
 } from "@/components/ui/popover";
+import type {
+	SweepAuditKind,
+	SweepIndexingPayment,
+} from "@/lib/sweep-audit/record";
 import { formatBsv } from "@/lib/wallet/sweep-summary";
 import {
+	type IndexingDecision,
+	type IndexingQuote,
 	type IndexingToken,
+	indexingRecipient,
 	payTokenIndexing,
 	quoteTokenIndexing,
+	retryTokenIndexingPayment,
 } from "@/lib/wallet/token-indexing";
 
-type RowState =
-	| { kind: "quoting" }
-	| { kind: "quote-failed"; message: string }
-	| { kind: "quoted"; sats: number }
-	| { kind: "confirming"; sats: number }
-	| { kind: "paying"; sats: number }
-	| { kind: "paid"; filed: boolean }
-	| { kind: "pay-failed"; sats: number; message: string };
-
-/**
- * BSV-21 tokens the sweep can't move until the token index checks them. Each
- * row shows what the index asks to catch up on the token, and pays it from
- * this wallet on a second tap. Check again reruns the host's scan, which then
- * moves whatever the index has checked.
- */
-export function SweepTokenIndexing({
-	tokens,
-	context,
-	onCheckAgain,
-	checkAgainLabel = "Check again",
-}: {
+export interface SweepTokenIndexingProps {
 	tokens: IndexingToken[];
 	context: OneSatContext | null;
+	identityKey: string | null;
+	kind: SweepAuditKind;
 	onCheckAgain: () => void;
-	checkAgainLabel?: string;
-}) {
-	if (tokens.length === 0 || !context) return null;
+}
+
+type RowState =
+	| IndexingDecision
+	| { kind: "quoting" | "paying" }
+	| { kind: "confirming"; quote: IndexingQuote }
+	| { kind: "pay-failed" | "quote-failed"; message: string };
+
+function paymentCaption(payment: SweepIndexingPayment): string {
+	if (payment.status === "sent") return "Payment sent. Waiting for the index.";
+	if (payment.status === "unfiled")
+		return `The payment was sent, but could not be filed with the token index. Transaction ID ${payment.txid}.`;
+	return `Payment may have been sent. Transaction ID ${payment.txid}.`;
+}
+
+function payerCaption(
+	{ account, chain }: Pick<IndexingQuote, "account" | "chain">,
+	payer: SweepIndexingPayment["payer"],
+) {
+	const address = PublicKey.fromString(account).toAddress(chain);
+	if (!payer) return address;
+	const label =
+		payer === "identity"
+			? "the identity-key wallet"
+			: "the legacy pay-key wallet";
+	return `${label} (${address})`;
+}
+
+export function SweepTokenIndexing(props: SweepTokenIndexingProps) {
+	const { tokens, context, onCheckAgain, identityKey } = props;
+	const [busy, setBusy] = useState(false);
+	const [checkError, setCheckError] = useState("");
+	const [hidden, setHidden] = useState<Record<string, boolean>>({});
+	const paying = useRef(false);
+	const liveContext = useRef(context);
+	useEffect(() => {
+		liveContext.current = context;
+		return () => {
+			liveContext.current = null;
+		};
+	}, [context]);
+
+	if (tokens.length === 0 || !context || !identityKey) return null;
+	const checkAgain = async () => {
+		if (paying.current) return;
+		paying.current = true;
+		setBusy(true);
+		setCheckError("");
+		try {
+			const results = await Promise.allSettled(
+				tokens.map(({ tokenId }) =>
+					retryTokenIndexingPayment(context, tokenId),
+				),
+			);
+			const failures = results.flatMap((result) =>
+				result.status === "rejected"
+					? [
+							result.reason instanceof Error
+								? result.reason.message
+								: String(result.reason),
+						]
+					: [],
+			);
+			if (failures.length) setCheckError(failures.join(" "));
+			else await onCheckAgain();
+		} catch (error) {
+			setCheckError(error instanceof Error ? error.message : String(error));
+		} finally {
+			paying.current = false;
+			setBusy(false);
+		}
+	};
+
 	return (
-		<div className="flex flex-col gap-2">
+		<div
+			className={
+				tokens.every((token) => hidden[token.tokenId])
+					? "hidden"
+					: "flex flex-col gap-2"
+			}
+		>
 			<div className="flex items-center gap-1.5 text-muted-foreground text-xs">
-				<span>Needs indexing before it can move</span>
+				<span>Token indexing</span>
 				<Popover>
 					<PopoverTrigger
 						aria-label="About token indexing"
@@ -55,21 +122,64 @@ export function SweepTokenIndexing({
 						<Info aria-hidden="true" className="size-3.5" />
 					</PopoverTrigger>
 					<PopoverContent className="w-72 text-sm">
-						A token can only move once its index has checked it. The index
-						checks a token after it's paid to track it. The payment goes to that
-						token's index, helps everyone who holds the token, and isn't
-						refunded. Indexing can take a few minutes after you pay.
+						The index checks queued outputs when it has enough funding. Your
+						payment helps everyone who holds the token and isn't refunded.
+						Indexing can take a few minutes after you pay.
 					</PopoverContent>
 				</Popover>
 			</div>
 			<div className="divide-y overflow-hidden rounded-xl border bg-card">
 				{tokens.map((token) => (
-					<IndexingRow key={token.tokenId} token={token} context={context} />
+					<IndexingRow
+						key={`${identityKey}:${context.chain}:${token.tokenId}`}
+						token={token}
+						context={context}
+						identityKey={identityKey}
+						busy={busy}
+						onVisibility={(visible) =>
+							setHidden((rows) =>
+								!!rows[token.tokenId] === !visible
+									? rows
+									: { ...rows, [token.tokenId]: !visible },
+							)
+						}
+						onPay={async (quote) => {
+							if (paying.current)
+								throw new Error("An indexing payment is already in progress.");
+							paying.current = true;
+							setBusy(true);
+							setCheckError("");
+							try {
+								return await payTokenIndexing(
+									context,
+									quote,
+									{ kind: props.kind, identityKey },
+									{ currentContext: () => liveContext.current },
+								);
+							} finally {
+								paying.current = false;
+								setBusy(false);
+							}
+						}}
+					/>
 				))}
 			</div>
-			<Button variant="outline" size="sm" onClick={onCheckAgain}>
+			{checkError && (
+				<p
+					role="alert"
+					className="text-destructive text-xs [overflow-wrap:anywhere]"
+				>
+					{checkError}
+				</p>
+			)}
+			<Button
+				variant="outline"
+				size="sm"
+				disabled={busy}
+				onClick={() => void checkAgain()}
+			>
 				<RefreshCw data-icon="inline-start" />
-				{checkAgainLabel}
+				Check again
 			</Button>
 		</div>
 	);
@@ -78,144 +188,159 @@ export function SweepTokenIndexing({
 function IndexingRow({
 	token,
 	context,
+	identityKey,
+	busy,
+	onVisibility,
+	onPay,
 }: {
 	token: IndexingToken;
 	context: OneSatContext;
+	identityKey: string;
+	busy: boolean;
+	onVisibility: (visible: boolean) => void;
+	onPay: (quote: IndexingQuote) => Promise<SweepIndexingPayment>;
 }) {
 	const [state, setState] = useState<RowState>({ kind: "quoting" });
-
-	const quote = useCallback(async () => {
-		setState({ kind: "quoting" });
-		try {
-			const sats = await quoteTokenIndexing(context, token.tokenId);
-			setState({ kind: "quoted", sats });
-		} catch (error) {
-			console.error(
-				`[token-indexing] quote for ${token.tokenId} failed:`,
-				error,
-			);
-			setState({
-				kind: "quote-failed",
-				message: "Couldn't get the indexing cost.",
-			});
-		}
-	}, [context, token.tokenId]);
-
+	const [attempt, setAttempt] = useState(0);
+	const { tokenId, ticker } = token;
+	const outpoints = token.outpoints.join(",");
+	// biome-ignore lint/correctness/useExhaustiveDependencies: Retry explicitly requests a fresh quote.
 	useEffect(() => {
-		void quote();
-	}, [quote]);
+		let current = true;
+		setState({ kind: "quoting" });
+		void quoteTokenIndexing(context, {
+			tokenId,
+			ticker,
+			outpoints: outpoints.split(","),
+		})
+			.then((decision) => {
+				if (current) setState(decision);
+			})
+			.catch((error) => {
+				if (current)
+					setState({
+						kind: "quote-failed",
+						message: error instanceof Error ? error.message : String(error),
+					});
+			});
+		return () => {
+			current = false;
+		};
+	}, [context, tokenId, ticker, outpoints, attempt]);
 
-	const pay = async (sats: number) => {
-		setState({ kind: "paying", sats });
+	const visible = state.kind !== "ineligible";
+	useEffect(() => {
+		onVisibility(visible);
+	}, [visible, onVisibility]);
+	if (state.kind === "ineligible") return null;
+
+	const pay = async (quote: IndexingQuote) => {
+		setState({ kind: "paying" });
 		try {
-			const paid = await payTokenIndexing(context, token.tokenId);
-			setState({ kind: "paid", filed: paid.filed });
+			setState({ kind: "pending", payment: await onPay(quote) });
 		} catch (error) {
 			setState({
 				kind: "pay-failed",
-				sats,
-				message:
-					error instanceof Error
-						? error.message
-						: "The indexing payment failed. Nothing was paid.",
+				message: `${error instanceof Error ? error.message : String(error)} Payment account was ${payerCaption(quote, quote.account === identityKey ? "identity" : "legacy")}.`,
 			});
 		}
 	};
+	const confirmation = state.kind === "confirming" ? state.quote : null;
+	const recipients = new Map<string, number>();
+	for (const output of confirmation?.outputs ?? []) {
+		const recipient = indexingRecipient(
+			output,
+			confirmation?.chain ?? context.chain,
+		);
+		recipients.set(
+			recipient,
+			(recipients.get(recipient) ?? 0) + output.satoshis,
+		);
+	}
 
 	return (
-		<div className="flex min-h-14 flex-wrap items-center gap-3 px-4 py-3">
-			<span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-				<TriangleAlert aria-hidden="true" className="size-5" />
-			</span>
+		<div className="flex flex-wrap items-center gap-3 px-4 py-3">
 			<div className="min-w-0 flex-1 text-sm">
 				<p className="truncate font-medium">{token.ticker}</p>
-				<p className="text-muted-foreground text-xs">{caption(state)}</p>
+				<p className="text-muted-foreground text-xs [overflow-wrap:anywhere]">
+					{caption(state, identityKey)}
+				</p>
+				{confirmation && (
+					<ul className="mt-1 space-y-1 text-muted-foreground text-xs">
+						{[...recipients].map(([recipient, satoshis]) => (
+							<li key={recipient} className="[overflow-wrap:anywhere]">
+								{formatBsv(satoshis)} BSV to {recipient}
+							</li>
+						))}
+					</ul>
+				)}
 			</div>
-			<RowAction
-				state={state}
-				onRetryQuote={() => void quote()}
-				onConfirm={(sats) => setState({ kind: "confirming", sats })}
-				onCancel={(sats) => setState({ kind: "quoted", sats })}
-				onPay={(sats) => void pay(sats)}
-			/>
-		</div>
-	);
-}
-
-function caption(state: RowState): string {
-	switch (state.kind) {
-		case "quoting":
-			return "Checking the cost…";
-		case "quote-failed":
-			return state.message;
-		case "quoted":
-			return state.sats > 0
-				? `Indexing costs ${formatBsv(state.sats)} BSV`
-				: "Indexing is underway. Check again in a few minutes.";
-		case "confirming":
-			return `Pay ${formatBsv(state.sats)} BSV from this wallet?`;
-		case "paying":
-			return "Paying…";
-		case "paid":
-			return state.filed
-				? "Paid. Check again in a few minutes."
-				: "Paid. The index picks it up within about 20 minutes.";
-		case "pay-failed":
-			return state.message;
-	}
-}
-
-function RowAction({
-	state,
-	onRetryQuote,
-	onConfirm,
-	onCancel,
-	onPay,
-}: {
-	state: RowState;
-	onRetryQuote: () => void;
-	onConfirm: (sats: number) => void;
-	onCancel: (sats: number) => void;
-	onPay: (sats: number) => void;
-}) {
-	switch (state.kind) {
-		case "quoting":
-		case "paying":
-			return (
+			{(state.kind === "quoting" || state.kind === "paying") && (
 				<Loader2
 					aria-hidden="true"
 					className="size-4 text-muted-foreground motion-safe:animate-spin"
 				/>
-			);
-		case "quote-failed":
-			return (
-				<Button variant="outline" size="sm" onClick={onRetryQuote}>
-					Retry
+			)}
+			{(state.kind === "quote-failed" || state.kind === "pay-failed") && (
+				<Button
+					variant="outline"
+					size="sm"
+					disabled={busy}
+					onClick={() => setAttempt((n) => n + 1)}
+				>
+					Retry quote
 				</Button>
-			);
-		case "quoted":
-		case "pay-failed":
-			return state.sats > 0 ? (
-				<Button size="sm" onClick={() => onConfirm(state.sats)}>
+			)}
+			{state.kind === "quote" && state.quote.satoshis > 0 && (
+				<Button
+					size="sm"
+					disabled={busy}
+					onClick={() => setState({ kind: "confirming", quote: state.quote })}
+				>
 					Fund
 				</Button>
-			) : null;
-		case "confirming":
-			return (
+			)}
+			{confirmation && (
 				<div className="flex gap-2">
 					<Button
 						variant="outline"
 						size="sm"
-						onClick={() => onCancel(state.sats)}
+						onClick={() => setState({ kind: "quote", quote: confirmation })}
 					>
 						Cancel
 					</Button>
-					<Button size="sm" onClick={() => onPay(state.sats)}>
+					<Button
+						size="sm"
+						disabled={busy}
+						onClick={() => void pay(confirmation)}
+					>
 						Pay
 					</Button>
 				</div>
-			);
-		case "paid":
-			return null;
+			)}
+		</div>
+	);
+}
+
+function caption(state: RowState, identityKey: string): string {
+	switch (state.kind) {
+		case "quoting":
+			return "Checking the cost…";
+		case "quote":
+			return state.quote.satoshis > 0
+				? `Indexing costs ${formatBsv(state.quote.satoshis)} BSV`
+				: "Indexing is underway. Check again in a few minutes.";
+		case "confirming": {
+			return `Pay ${formatBsv(state.quote.satoshis)} BSV from ${payerCaption(state.quote, state.quote.account === identityKey ? "identity" : "legacy")}?`;
+		}
+		case "paying":
+			return "Paying…";
+		case "pending":
+			return `${paymentCaption(state.payment)} Payment account was ${payerCaption(state.payment, state.payment.payer)}.`;
+		case "quote-failed":
+		case "pay-failed":
+			return state.message;
+		case "ineligible":
+			return "";
 	}
 }

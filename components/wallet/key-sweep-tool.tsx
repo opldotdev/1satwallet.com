@@ -49,6 +49,7 @@ import {
 	type SweepInput,
 	unlockSweepBackup,
 } from "@/lib/wallet/sweep-keys";
+import { tokensNeedingIndex } from "@/lib/wallet/token-indexing";
 import {
 	backupRestoreErrorMessage,
 	classifyBackupRestoreError,
@@ -671,9 +672,7 @@ export function KeySweepTool() {
 										name={token.symbol ?? token.tokenId.slice(0, 8)}
 										amount={formatAmount(token.totalAmount, token.decimals)}
 										note={
-											token.isActive
-												? undefined
-												: "Needs indexing before it can move"
+											token.isActive ? undefined : "Inactive on the token index"
 										}
 									/>
 								))}
@@ -698,18 +697,6 @@ export function KeySweepTool() {
 										note="Left in place: this tool does not move them"
 									/>
 								)}
-							</div>
-						)}
-						{scanReady && inactiveTokens.length > 0 && (
-							<div className="pt-3">
-								<SweepTokenIndexing
-									tokens={inactiveTokens.map((t) => ({
-										tokenId: t.tokenId,
-										ticker: t.symbol ?? t.tokenId.slice(0, 8),
-									}))}
-									context={toolbox.oneSatContext}
-									onCheckAgain={assets.rescan}
-								/>
 							</div>
 						)}
 						{sweepError && (
@@ -810,6 +797,19 @@ export function KeySweepTool() {
 						/>
 					</CardContent>
 				</Card>
+			)}
+
+			{scanReady && (phase === "review" || phase === "done") && (
+				<SweepTokenIndexing
+					tokens={tokensNeedingIndex(
+						plan.sweepBsv21,
+						lastRun?.result.leftBehind,
+					)}
+					context={toolbox.oneSatContext}
+					identityKey={auditIdentity}
+					kind="key-sweep"
+					onCheckAgain={assets.rescan}
+				/>
 			)}
 
 			{phase !== "input" && (

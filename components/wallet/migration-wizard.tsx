@@ -64,6 +64,7 @@ import {
 	sweepScreenFor,
 	type WizardStepId,
 } from "@/lib/wallet/sweep-summary";
+import { tokensNeedingIndex } from "@/lib/wallet/token-indexing";
 import {
 	detectMigrationStatus,
 	type MigrationStatus,
@@ -828,9 +829,12 @@ export function MigrationWizard() {
 						onStepChange={setWizardStep}
 						tokenIndexing={{
 							context: toolbox.oneSatContext,
-							pendingTokenIds: pendingTokens
-								.read()
-								.flatMap((t) => (t.listing.tokenId ? [t.listing.tokenId] : [])),
+							identityKey: auditIdentity,
+							tokens: tokensNeedingIndex(
+								assets.bsv21Tokens,
+								sweepResult?.leftBehind,
+								pendingTokens.read(),
+							),
 							onCheckAgain: retryFailed,
 						}}
 						auditRecord={audit.record}
