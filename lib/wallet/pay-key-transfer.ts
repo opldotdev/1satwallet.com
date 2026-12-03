@@ -2,6 +2,7 @@ import {
 	bsv21FieldsFromOutput,
 	createContext,
 	deriveDepositAddresses,
+	ensurePlaintextCi,
 	executeTrackedAction,
 	FUNDING_BASKET,
 	type OneSatContext,
@@ -265,10 +266,24 @@ export async function readPayKeyListings(
 	wallet: WalletInterface,
 ): Promise<PayKeyListing[]> {
 	const holdings = await readHoldings(wallet, false);
-	return uniqueListings(
-		holdings.filter((h) => isListed(h.output)).map(payKeyListing),
-		ONESAT_BASKET,
-	);
+	const listed: PayKeyListing[] = [];
+	for (const h of holdings) {
+		if (!isListed(h.output)) continue;
+		// A BSV-21 token id can sit only in encrypted customInstructions;
+		// read it as the SDK cancel will.
+		let customInstructions = h.output.customInstructions;
+		try {
+			customInstructions =
+				(await ensurePlaintextCi(wallet, customInstructions)) ??
+				customInstructions;
+		} catch (error) {
+			console.error("[migration] could not read a listing's metadata", error);
+		}
+		listed.push(
+			payKeyListing({ ...h, output: { ...h.output, customInstructions } }),
+		);
+	}
+	return uniqueListings(listed, ONESAT_BASKET);
 }
 
 function tagValue(output: WalletOutput, prefix: string): string | undefined {

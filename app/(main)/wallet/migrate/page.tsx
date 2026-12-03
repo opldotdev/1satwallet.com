@@ -9,6 +9,8 @@ import { useBsv20ContentLabels } from "@/lib/hooks/use-bsv20-content";
 import { useDefaultOrdinalSelection } from "@/lib/hooks/use-default-ordinal-selection";
 import { useLegacyAssets } from "@/lib/hooks/use-legacy-assets";
 import {
+	beginMigrationRun,
+	endMigrationRun,
 	pendingTokenReturnsKey,
 	usePendingTokenReturns,
 } from "@/lib/hooks/use-pending-token-returns";
@@ -169,9 +171,8 @@ export default function MigratePage() {
 	}, [migrationStatus]);
 	// Returned tokens the overlay had not confirmed yet; the next run waits
 	// for them before it moves anything.
-	const pendingTokens = usePendingTokenReturns(
-		pendingTokenReturnsKey(toolbox.chain, legacy?.payAddress),
-	);
+	const runKey = pendingTokenReturnsKey(toolbox.chain, legacy?.payAddress);
+	const pendingTokens = usePendingTokenReturns(runKey);
 
 	const assets = useLegacyAssets(
 		toolbox.connectionMode === "external" ? null : (legacy?.payAddress ?? null),
@@ -517,6 +518,15 @@ export default function MigratePage() {
 	const runMigration = useCallback(
 		async (accepted?: PayKeyCancelPlan) => {
 			if (!walletKeys || !legacy) return;
+			// One run at a time for this wallet, also after leaving and coming
+			// back to the screen while a run is still going.
+			if (!beginMigrationRun(runKey)) {
+				setError(
+					"A migration for this wallet is already running. Wait for it to finish, then try again.",
+				);
+				setPhase("error");
+				return;
+			}
 			// Only a first run moves the pay-key wallet's holdings.
 			const offered = legacy.sweepOnly ? undefined : accepted;
 
@@ -688,6 +698,8 @@ export default function MigratePage() {
 				}
 				setError(err instanceof Error ? err.message : String(err));
 				setPhase("error");
+			} finally {
+				endMigrationRun(runKey);
 			}
 		},
 		[
@@ -703,6 +715,7 @@ export default function MigratePage() {
 			plan,
 			beginAudit,
 			pendingTokens,
+			runKey,
 		],
 	);
 

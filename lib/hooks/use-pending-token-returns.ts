@@ -111,3 +111,22 @@ export function usePendingTokenReturns(key: string | null): {
 	);
 	return useMemo(() => ({ read, save }), [read, save]);
 }
+
+/**
+ * Migration runs in progress in this tab, by old pay address. A run started
+ * from a screen that was left and opened again must not start a second one
+ * while the first is still cancelling or moving.
+ */
+const running = new Set<string>();
+
+/** False when a run for `key` is already in progress in this tab. */
+export function beginMigrationRun(key: string | null): boolean {
+	if (!key) return true;
+	if (running.has(key)) return false;
+	running.add(key);
+	return true;
+}
+
+export function endMigrationRun(key: string | null): void {
+	if (key) running.delete(key);
+}

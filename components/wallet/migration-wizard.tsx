@@ -11,6 +11,8 @@ import { useBsv20ContentLabels } from "@/lib/hooks/use-bsv20-content";
 import { useDefaultOrdinalSelection } from "@/lib/hooks/use-default-ordinal-selection";
 import { useLegacyAssets } from "@/lib/hooks/use-legacy-assets";
 import {
+	beginMigrationRun,
+	endMigrationRun,
 	pendingTokenReturnsKey,
 	usePendingTokenReturns,
 } from "@/lib/hooks/use-pending-token-returns";
@@ -161,9 +163,8 @@ export function MigrationWizard() {
 			: null;
 	// Returned tokens the overlay had not confirmed yet; the next run waits
 	// for them before it moves anything.
-	const pendingTokens = usePendingTokenReturns(
-		pendingTokenReturnsKey(toolbox.chain, legacyPayAddress),
-	);
+	const runKey = pendingTokenReturnsKey(toolbox.chain, legacyPayAddress);
+	const pendingTokens = usePendingTokenReturns(runKey);
 	const legacyOrdAddress =
 		migrationStatus?.status === "legacy"
 			? migrationStatus.legacyOrdAddress
@@ -353,6 +354,15 @@ export function MigrationWizard() {
 				migrationStatus.status !== "legacy"
 			)
 				return;
+			// One run at a time for this wallet, also after leaving and coming
+			// back to the screen while a run is still going.
+			if (!beginMigrationRun(runKey)) {
+				setError(
+					"A migration for this wallet is already running. Wait for it to finish, then try again.",
+				);
+				setStep("error");
+				return;
+			}
 
 			setStep("migrate");
 			setError(null);
@@ -510,6 +520,8 @@ export function MigrationWizard() {
 				}
 				setError(err instanceof Error ? err.message : String(err));
 				setStep("error");
+			} finally {
+				endMigrationRun(runKey);
 			}
 		},
 		[
@@ -525,6 +537,7 @@ export function MigrationWizard() {
 			plan,
 			beginAudit,
 			pendingTokens,
+			runKey,
 		],
 	);
 

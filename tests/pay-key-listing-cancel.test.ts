@@ -3,7 +3,16 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { cancelTokenListing, type OneSatContext } from "@1sat/actions";
 import type { OneSatServices } from "@1sat/client";
 import { ORDLOCK_V2_TAG } from "@1sat/types";
-import { PrivateKey, type WalletInterface, type WalletOutput } from "@bsv/sdk";
+import {
+	PrivateKey,
+	Utils,
+	type WalletInterface,
+	type WalletOutput,
+} from "@bsv/sdk";
+import {
+	beginMigrationRun,
+	endMigrationRun,
+} from "@/lib/hooks/use-pending-token-returns";
 import { startSweepAudit } from "@/lib/sweep-audit/recorder";
 import { memorySweepAuditStore } from "@/lib/sweep-audit/store";
 import { emptySweepResult } from "@/lib/sweep-migration";
@@ -27,6 +36,7 @@ import {
 import {
 	type PayKeyTransferActions,
 	PayKeyTransferIncompleteError,
+	readPayKeyListings,
 	transferPayKeyWallet,
 } from "@/lib/wallet/pay-key-transfer";
 
@@ -862,5 +872,36 @@ describe("cancel listings and continue (first run)", () => {
 			).length,
 			1,
 		);
+	});
+
+	it("reads a BSV-21 token id kept only in encrypted metadata", async () => {
+		const plain = JSON.stringify({ id: tokenId, amt: "5" });
+		const sealed = Utils.toBase64(Utils.toArray("sealed", "utf8"));
+		const wallet = {
+			listOutputs: async ({ basket }: { basket: string }) =>
+				basket === "1sat"
+					? {
+							totalOutputs: 1,
+							outputs: [
+								output(3, {
+									tags: ["ordlock", "type:application/bsv-20", "id:tok-3"],
+									customInstructions: sealed,
+								}),
+							],
+						}
+					: { totalOutputs: 0, outputs: [] },
+			decrypt: async () => ({ plaintext: Utils.toArray(plain, "utf8") }),
+		} as unknown as WalletInterface;
+		const [listing] = await readPayKeyListings(wallet);
+		assert.equal(listing?.token, "bsv21");
+		assert.equal(listing?.tokenId, tokenId);
+	});
+
+	it("lets one run at a time go for a wallet in this tab", () => {
+		assert.equal(beginMigrationRun("k1"), true);
+		assert.equal(beginMigrationRun("k1"), false);
+		endMigrationRun("k1");
+		assert.equal(beginMigrationRun("k1"), true);
+		endMigrationRun("k1");
 	});
 });
