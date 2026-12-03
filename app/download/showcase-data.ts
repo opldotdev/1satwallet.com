@@ -12,7 +12,7 @@ export type Shot = {
 	place: "main" | "float";
 };
 
-export type Vignette = "pay" | "market" | "keys";
+export type Vignette = "pay" | "market" | "agent" | "keys";
 
 export type Chapter = {
 	id: string;
@@ -207,6 +207,22 @@ export const chapters: Chapter[] = [
 		accent: "#fdb022",
 		shots: [],
 		vignette: "market",
+	},
+	{
+		id: "agent",
+		eyebrow: "Agentic control",
+		title: "Meet Ordi.",
+		body: "Ordi is your wallet’s own AI, quick with a payment and good with your inscriptions. Ordi does the legwork. You have the final say. Off until you turn it on, on iPhone and iPad.",
+		points: [
+			"“Send 5,000 sats to @dave@1sat.app” becomes a payment for you to approve",
+			"Sends ordinals and tokens the same way, one approval each",
+			"Finds what you’ve inscribed",
+			"Writes a web page and inscribes it when you say so",
+			"Runs on the AI model you pick, paid per use in BSV. No account, no sign-up. Or bring your own AI key.",
+		],
+		accent: "#bf5af2",
+		shots: [],
+		vignette: "agent",
 	},
 	{
 		id: "apps",

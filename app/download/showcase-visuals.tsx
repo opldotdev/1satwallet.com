@@ -6,6 +6,7 @@ import {
 	QrCode,
 	ScanFace,
 	ScanLine,
+	Send,
 	Smartphone,
 } from "lucide-react";
 import Image from "next/image";
@@ -137,9 +138,38 @@ function KeysVignette() {
 	);
 }
 
+function AgentVignette() {
+	return (
+		<div
+			className={styles.vignette}
+			role="img"
+			aria-label="A message to Ordi asking to send 5,000 sats to a handle, above the Send BSV approval with Approve and Cancel buttons"
+		>
+			<p className={styles.bubble} aria-hidden="true">
+				Send 5,000 sats to @dave@1sat.app
+			</p>
+			<div className={styles.card} aria-hidden="true">
+				<div className={styles.askHeader}>
+					<i>
+						<Send size={18} strokeWidth={2.2} />
+					</i>
+					<span className={styles.askText}>
+						<b>Send BSV</b>
+						The agent asks
+					</span>
+				</div>
+				<p className={styles.askAmount}>5,000 sats</p>
+				<span className={styles.askApprove}>Approve</span>
+				<span className={styles.askCancel}>Cancel</span>
+			</div>
+		</div>
+	);
+}
+
 export function VignetteView({ kind }: { kind: Vignette }) {
 	if (kind === "pay") return <PayVignette />;
 	if (kind === "market") return <MarketVignette />;
+	if (kind === "agent") return <AgentVignette />;
 	return <KeysVignette />;
 }
 
