@@ -25,6 +25,7 @@ export function FeatureShowcase() {
 	const closing = useRef(false);
 	const currentChapter = useRef(0);
 	const scrollSettle = useRef<number | undefined>(undefined);
+	const waitForScroll = useRef<(() => void) | null>(null);
 
 	useLayoutEffect(() => {
 		if (!open) return;
@@ -63,15 +64,10 @@ export function FeatureShowcase() {
 		}
 	}, []);
 
-	const endScroll = useCallback(() => {
+	const clearScrollSettleTimer = useCallback(() => {
 		window.clearTimeout(scrollSettle.current);
 		scrollSettle.current = undefined;
 	}, []);
-	const waitForScroll = useCallback(() => {
-		window.clearTimeout(scrollSettle.current);
-		// Also handle jumps that do not move and browsers without scrollend.
-		scrollSettle.current = window.setTimeout(endScroll, 150);
-	}, [endScroll]);
 
 	// Reveal chapters once as they enter, and track the midpoint during user scrolls.
 	// Runs from a ref callback because Radix mounts the content after open flips.
@@ -82,12 +78,8 @@ export function FeatureShowcase() {
 			const sections = root.querySelectorAll<HTMLElement>("[data-chapter]");
 			currentChapter.current = 0;
 			setActive(stops[0]);
-			const onScroll = () => {
-				// Keep the selected chapter even if the jump lands with another at the midpoint.
-				if (scrollSettle.current !== undefined) {
-					waitForScroll();
-					return;
-				}
+			let interrupted = false;
+			const trackChapter = () => {
 				const { top, bottom } = root.getBoundingClientRect();
 				const midpoint = (top + bottom) / 2;
 				for (const [index, section] of sections.entries()) {
@@ -99,6 +91,32 @@ export function FeatureShowcase() {
 					return;
 				}
 			};
+			const endScroll = () => {
+				clearScrollSettleTimer();
+				if (interrupted) {
+					interrupted = false;
+					trackChapter();
+				}
+			};
+			const extendScroll = () => {
+				window.clearTimeout(scrollSettle.current);
+				// Also handle jumps that do not move and browsers without scrollend.
+				scrollSettle.current = window.setTimeout(endScroll, 150);
+			};
+			waitForScroll.current = () => {
+				interrupted = false;
+				extendScroll();
+			};
+			const onUserScroll = () => {
+				if (scrollSettle.current !== undefined) interrupted = true;
+			};
+			const onScroll = () => {
+				// Keep the selection during a jump, then reconcile if the user intervened.
+				if (scrollSettle.current !== undefined) extendScroll();
+				else trackChapter();
+			};
+			root.addEventListener("wheel", onUserScroll, { passive: true });
+			root.addEventListener("touchmove", onUserScroll, { passive: true });
 			root.addEventListener("scroll", onScroll);
 			root.addEventListener("scrollend", endScroll);
 
@@ -126,14 +144,17 @@ export function FeatureShowcase() {
 			resize.observe(root);
 			return () => {
 				scroller.current = null;
+				waitForScroll.current = null;
+				root.removeEventListener("wheel", onUserScroll);
+				root.removeEventListener("touchmove", onUserScroll);
 				root.removeEventListener("scroll", onScroll);
 				root.removeEventListener("scrollend", endScroll);
-				endScroll();
+				clearScrollSettleTimer();
 				reveal?.disconnect();
 				resize.disconnect();
 			};
 		},
-		[endScroll, waitForScroll],
+		[clearScrollSettleTimer],
 	);
 
 	const jump = (index: number, back = false) => {
@@ -143,7 +164,7 @@ export function FeatureShowcase() {
 		if (!root || !target) return;
 		currentChapter.current = index;
 		setActive(id);
-		waitForScroll();
+		waitForScroll.current?.();
 		const reduce = window.matchMedia(
 			"(prefers-reduced-motion: reduce)",
 		).matches;
@@ -202,7 +223,7 @@ export function FeatureShowcase() {
 				const letter = event.key === "j" || event.key === "k";
 				if (letter || fixed) {
 					event.preventDefault();
-					if (letter) waitForScroll();
+					if (letter) waitForScroll.current?.();
 					const distance = letter ? Math.min(root.clientHeight, remaining) : 40;
 					root.scrollBy({ top: forward ? distance : -distance });
 				}

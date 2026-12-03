@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -83,5 +84,16 @@ describe("download feature showcase", () => {
 				"<FeatureShowcase />",
 			),
 		);
+	});
+
+	it("tracks the resting chapter after wheel or touch interrupts a jump", () => {
+		// Radix needs a DOM when its portal modules first load.
+		const result = spawnSync(
+			process.execPath,
+			["run", "tests/fixtures/download-showcase-scroll.tsx"],
+			{ encoding: "utf8", timeout: 5_000 },
+		);
+		if (result.error) throw result.error;
+		assert.equal(result.status, 0, result.stderr);
 	});
 });
