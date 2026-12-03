@@ -24,7 +24,7 @@ import {
  * PeerPay receiving. A PeerPay sender (`PeerPayClient.sendPayment`, the iOS
  * app's Send) leaves a BRC-29 payment token in the recipient's
  * `payment_inbox`. The same box also carries paymail messages, which
- * `@1sat/actions` `syncMessages` takes on the own box; this takes only the
+ * `@1sat/actions` the paymail sync takes on the own box; this takes only the
  * PeerPay tokens, on the own box and the chain's further read boxes, as iOS
  * `IncomingPaymentsService` lists them.
  */
@@ -112,7 +112,7 @@ export interface PeerPayInboxDeps {
 	hosts: string[];
 	clientFor: (host: string) => InboxClient;
 	wallet: InboxWallet;
-	record: (outcome: InboxSyncOutcome) => void;
+	record: (outcome: InboxSyncOutcome) => ReadonlySet<string>;
 	/** The account synced; it scopes what is logged only once. */
 	account: { chain: Chain; identityKey: string };
 	now?: () => number;
@@ -123,14 +123,15 @@ export interface PeerPayInboxResult {
 	/** Payments the wallet could not take, boxes not read, acknowledgements refused. */
 	failed: number;
 	/**
-	 * PeerPay messages still in the own box, which `syncMessages` also counts
-	 * as failed. Exact up to `MAX_WINDOWS` windows; past that `syncMessages`
-	 * reads the whole box and this does not, so PeerPay messages beyond it read
-	 * as paymail failures until the box drains.
+	 * PeerPay messages still in the own box, which the paymail sync also counts
+	 * as failed. Exact up to `MAX_WINDOWS` windows; past that the paymail sync
+	 * can list messages beyond this reader’s limit.
 	 */
 	leftOnOwnHost: number;
 	/** Boxes that could not be read this time. */
 	unreachableHosts: string[];
+	/** The payments this run took into the wallet. */
+	received: { key: string; sender: string; satoshis: number }[];
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -574,6 +575,7 @@ export async function syncPeerPayInbox(
 
 	const acks = new Map<string, string[]>();
 	const updates: IncomingPaymentUpdate[] = [];
+	const accepted: PeerPayInboxResult["received"] = [];
 	for (const [key, copies] of groups) {
 		const settled = await settle(`${account}:${key}`, copies, deps.wallet);
 		const { payment } = settled;
@@ -591,6 +593,11 @@ export async function syncPeerPayInbox(
 		if (settled.status === "failed") failed += 1;
 		if (settled.status !== "received") continue;
 		processed += 1;
+		accepted.push({
+			key,
+			sender: payment.sender,
+			satoshis: payment.token.amount,
+		});
 		for (const copy of copies) {
 			if (copy.deliveryFeeFailed) {
 				// The fee attached to the message is still owed: listing it again
@@ -612,6 +619,23 @@ export async function syncPeerPayInbox(
 		}
 	}
 
+	// Persist received transitions before network acknowledgment can stall.
+	let received: PeerPayInboxResult["received"] = [];
+	try {
+		const newKeys = deps.record({
+			updates,
+			listedHosts,
+			listedKeys: new Set(groups.keys()),
+			unreachableHosts,
+		});
+		received = accepted.filter(({ key }) => newKeys.has(key));
+	} catch (error) {
+		logFailure("record", { count: updates.length }, error);
+		// Keep the server copies until the receipt and its pending alert are saved.
+		acks.clear();
+		failed += 1;
+	}
+
 	let ownAcknowledged = 0;
 	for (const [host, ids] of acks) {
 		// message-box-client takes at most `WINDOW` IDs per acknowledgement.
@@ -630,22 +654,12 @@ export async function syncPeerPayInbox(
 		}
 	}
 
-	try {
-		deps.record({
-			updates,
-			listedHosts,
-			listedKeys: new Set(groups.keys()),
-			unreachableHosts,
-		});
-	} catch (error) {
-		logFailure("record", { count: updates.length }, error);
-	}
-
 	return {
 		processed,
 		failed,
 		leftOnOwnHost: Math.max(0, ownPeerPay - ownAcknowledged),
 		unreachableHosts,
+		received,
 	};
 }
 
@@ -687,8 +701,7 @@ export function paymailSyncFailed(error: unknown): null {
 
 /**
  * The payments task's result: PeerPay plus paymail, each logged on its own.
- * A PeerPay message left in the own box is counted once, though
- * `syncMessages` also fails to read it. A paymail sync that threw is one
+ * A PeerPay message left in the own box is counted once, even if both reads see it. A paymail sync that threw is one
  * failure.
  */
 export function combineInboxResults(
