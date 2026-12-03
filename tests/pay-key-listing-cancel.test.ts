@@ -442,7 +442,10 @@ describe("cancel listings and continue (first run)", () => {
 					retry.left.map((l) => l.outpoint),
 					[op(3)],
 				);
-				assert.match(retry.message, /Still listed, not cancelled here/);
+				assert.match(
+					retry.message,
+					/still listed: a token listing, and this version can't cancel token listings/,
+				);
 				assert.ok(retry.message.includes(op(3)));
 				assert.deepEqual(retry.cancelTxids, ["cancel-ord"]);
 				return true;
@@ -566,6 +569,50 @@ describe("cancel listings and continue (first run)", () => {
 		assert.ok(events.includes("send bsv21"));
 		assert.ok(run.transferTxids.length > 0);
 		assert.deepEqual(log, ["persist", "destroy", "init", "sweep"]);
+	});
+
+	it("saves a returned token before waiting, and stops if it can't be saved", async () => {
+		const { deps, cancelActions } = setup();
+		const offer = listingCancelOffer(await firstAttempt(deps));
+		assert.ok(offer);
+		const saved: string[][] = [];
+		await runFirstRunMigration({
+			...deps,
+			listings: [],
+			payKeyCancels: offer.plan,
+			payKeyCancelActions: {
+				...cancelActions,
+				tokenStatus: async (ctx, id, outpoints) => {
+					assert.deepEqual(saved, [["cancel-tok"]], "saved before the wait");
+					return cancelActions.tokenStatus?.(ctx, id, outpoints) ?? [];
+				},
+			},
+			savePendingTokens: (pending) => {
+				saved.push(pending.map((t) => t.txid));
+				return true;
+			},
+		});
+
+		const w = setup();
+		const offer2 = listingCancelOffer(await firstAttempt(w.deps));
+		assert.ok(offer2);
+		const before = w.events.length;
+		await assert.rejects(
+			runFirstRunMigration({
+				...w.deps,
+				listings: [],
+				payKeyCancels: offer2.plan,
+				payKeyCancelActions: w.cancelActions,
+				savePendingTokens: () => false,
+			}),
+			/couldn't save a note to check them on the next run\. Nothing else was moved/,
+		);
+		assert.ok(
+			!w.events
+				.slice(before)
+				.some((e) => e.startsWith("move") || e.startsWith("send")),
+		);
+		assert.deepEqual(w.log, []);
 	});
 
 	it("does not wait on a returned token that was already spent", async () => {

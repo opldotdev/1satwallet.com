@@ -366,6 +366,7 @@ export function MigrationWizard() {
 					listings: offered ? [] : plan.cancel,
 					payKeyCancels: offered,
 					awaitTokens: pendingTokens.read(),
+					savePendingTokens: pendingTokens.save,
 					identityWif,
 					isInitialized: toolbox.isInitialized,
 					destroyWallet: toolbox.destroyWallet,

@@ -47,16 +47,19 @@ export function loadPendingTokenReturns(
 	}
 }
 
+/** False when the browser refused the write. */
 export function savePendingTokenReturns(
 	storage: Pick<Storage, "setItem" | "removeItem">,
 	key: string,
 	returns: readonly ReturnedToken[],
-): void {
+): boolean {
 	try {
 		if (returns.length === 0) storage.removeItem(key);
 		else storage.setItem(key, JSON.stringify(returns));
+		return true;
 	} catch (error) {
 		console.error("[migration] could not save pending token returns", error);
+		return false;
 	}
 }
 
@@ -74,7 +77,7 @@ function browserStorage(): Storage | null {
  */
 export function usePendingTokenReturns(key: string | null): {
 	read: () => ReturnedToken[];
-	save: (next: ReturnedToken[]) => void;
+	save: (next: ReturnedToken[]) => boolean;
 } {
 	const read = useCallback(() => {
 		const storage = browserStorage();
@@ -83,7 +86,9 @@ export function usePendingTokenReturns(key: string | null): {
 	const save = useCallback(
 		(next: ReturnedToken[]) => {
 			const storage = browserStorage();
-			if (key && storage) savePendingTokenReturns(storage, key, next);
+			return key && storage
+				? savePendingTokenReturns(storage, key, next)
+				: false;
 		},
 		[key],
 	);

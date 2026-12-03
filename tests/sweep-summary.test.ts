@@ -560,6 +560,12 @@ describe("shortError", () => {
 			),
 			/^Listings cancelled\. The returned tokens aren't indexed yet/,
 		);
+		assert.match(
+			shortError(
+				"The token listings were cancelled (t1), but the token overlay could not be checked: Failed to fetch. Nothing else was moved. Try again in a few minutes.",
+			),
+			/couldn't be reached/,
+		);
 	});
 
 	it("keeps the first sentence of an unknown error, capped", () => {

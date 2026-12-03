@@ -521,6 +521,12 @@ export interface FirstRunMigrationDeps extends ReRootDeps {
 	 * confirmed (unconfirmedTokenReturns); waited for again before any move.
 	 */
 	awaitTokens?: readonly ReturnedToken[];
+	/**
+	 * Save the returned BSV-21 still to be confirmed, as soon as a cancel
+	 * returns one; false when it could not be saved, which stops the run
+	 * before anything moves.
+	 */
+	savePendingTokens?: (pending: ReturnedToken[]) => boolean;
 	/** Move everything the pay-key wallet holds to the identity root. */
 	transferPayKeyWallet?: TransferPayKeyWallet;
 	/** Save the keys with the identity key added; throws on failure. */
@@ -611,9 +617,6 @@ async function firstRunSteps(
 		const stillListed = (error: PayKeyTransferIncompleteError) => {
 			// Cancels that went through still count in the result.
 			error.cancelTxids = [...done.cancelTxids];
-			if (payKeyCancels && payKeyCancels.stay.length > 0) {
-				error.message = `${error.message} Still listed, not cancelled here: ${describeStays(payKeyCancels.stay)}.`;
-			}
 			return error;
 		};
 		if (payKeyCancels && payKeyCancels.cancel.length > 0) {
@@ -638,6 +641,11 @@ async function firstRunSteps(
 			}
 		}
 		if (done.unconfirmedTokens.length > 0) {
+			if (deps.savePendingTokens?.([...done.unconfirmedTokens]) === false) {
+				throw new Error(
+					`The token listings were cancelled (${done.unconfirmedTokens.map((t) => t.txid).join(", ")}), but this browser couldn't save a note to check them on the next run. Nothing else was moved.`,
+				);
+			}
 			deps.onStage?.("tokens");
 			await waitForReturnedTokens(
 				current.oneSatContext,
