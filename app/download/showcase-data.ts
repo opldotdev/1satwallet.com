@@ -211,8 +211,8 @@ export const chapters: Chapter[] = [
 	{
 		id: "agent",
 		eyebrow: "AI agent",
-		title: "Ask for it. Approve it.",
-		body: "Ask the wallet in plain words. Anything it sends waits for your OK first. Off until you turn it on, on iPhone and iPad.",
+		title: "Just ask your wallet.",
+		body: "Say what you want in plain words and it gets it ready. Nothing moves until you approve. Off until you turn it on, on iPhone and iPad.",
 		points: [
 			"“Send 5,000 sats to @dave@1sat.app” opens a payment for you to approve",
 			"“Find the last image I inscribed” pulls it from your inscriptions",
