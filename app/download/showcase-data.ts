@@ -12,7 +12,7 @@ export type Shot = {
 	place: "main" | "float";
 };
 
-export type Vignette = "pay" | "market" | "keys";
+export type Vignette = "pay" | "market" | "agent" | "keys";
 
 export type Chapter = {
 	id: string;
@@ -207,6 +207,22 @@ export const chapters: Chapter[] = [
 		accent: "#fdb022",
 		shots: [],
 		vignette: "market",
+	},
+	{
+		id: "agent",
+		eyebrow: "AI agent",
+		title: "Ask for it. Approve it.",
+		body: "Ask the wallet in plain words. Anything it sends waits for your OK first. Off until you turn it on, on iPhone and iPad.",
+		points: [
+			"“Send 5,000 sats to @dave@1sat.app” opens a payment for you to approve",
+			"“Find the last image I inscribed” pulls it from your inscriptions",
+			"Sends BSV, ordinals and tokens, one approval each",
+			"Writes a web page and inscribes it when you say so",
+			"Pay for AI in BSV with no sign-up, or bring your own AI key",
+		],
+		accent: "#bf5af2",
+		shots: [],
+		vignette: "agent",
 	},
 	{
 		id: "apps",
