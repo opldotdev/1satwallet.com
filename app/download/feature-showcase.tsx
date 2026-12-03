@@ -78,7 +78,6 @@ export function FeatureShowcase() {
 			const sections = root.querySelectorAll<HTMLElement>("[data-chapter]");
 			currentChapter.current = 0;
 			setActive(stops[0]);
-			let interrupted = false;
 			const trackChapter = () => {
 				const { top, bottom } = root.getBoundingClientRect();
 				const midpoint = (top + bottom) / 2;
@@ -93,30 +92,19 @@ export function FeatureShowcase() {
 			};
 			const endScroll = () => {
 				clearScrollSettleTimer();
-				if (interrupted) {
-					interrupted = false;
-					trackChapter();
-				}
+				trackChapter();
 			};
 			const extendScroll = () => {
 				window.clearTimeout(scrollSettle.current);
 				// Also handle jumps that do not move and browsers without scrollend.
 				scrollSettle.current = window.setTimeout(endScroll, 150);
 			};
-			waitForScroll.current = () => {
-				interrupted = false;
-				extendScroll();
-			};
-			const onUserScroll = () => {
-				if (scrollSettle.current !== undefined) interrupted = true;
-			};
+			waitForScroll.current = extendScroll;
 			const onScroll = () => {
-				// Keep the selection during a jump, then reconcile if the user intervened.
+				// Keep the selection during a jump, then reconcile at rest.
 				if (scrollSettle.current !== undefined) extendScroll();
 				else trackChapter();
 			};
-			root.addEventListener("wheel", onUserScroll, { passive: true });
-			root.addEventListener("touchmove", onUserScroll, { passive: true });
 			root.addEventListener("scroll", onScroll);
 			root.addEventListener("scrollend", endScroll);
 
@@ -145,8 +133,6 @@ export function FeatureShowcase() {
 			return () => {
 				scroller.current = null;
 				waitForScroll.current = null;
-				root.removeEventListener("wheel", onUserScroll);
-				root.removeEventListener("touchmove", onUserScroll);
 				root.removeEventListener("scroll", onScroll);
 				root.removeEventListener("scrollend", endScroll);
 				clearScrollSettleTimer();

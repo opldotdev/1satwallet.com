@@ -86,7 +86,7 @@ describe("download feature showcase", () => {
 		);
 	});
 
-	it("tracks the resting chapter after wheel or touch interrupts a jump", () => {
+	it("tracks the resting chapter after wheel, touch, or keyboard interrupts a jump", () => {
 		// Radix needs a DOM when its portal modules first load.
 		const result = spawnSync(
 			process.execPath,
