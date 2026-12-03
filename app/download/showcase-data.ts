@@ -238,7 +238,7 @@ export const chapters: Chapter[] = [
 		title: "Your keys stay yours.",
 		body: "Keys live in iCloud Keychain or on this iPhone only. You choose when you set up.",
 		points: [
-			"Face ID to unlock, pay and reveal the recovery phrase",
+			"Unlock, pay and reveal your recovery phrase with Face ID or Touch ID on iPhone and iPad, or your Mac’s own unlock (Touch ID or password)",
 			"Import from Yours, RelayX, Twetch, BSV Desktop and 1satwallet.com",
 			"Sweep a private key without storing it",
 			"Export a password-sealed backup",

@@ -122,7 +122,7 @@ export function FeatureShowcase() {
 		[endScroll, waitForScroll],
 	);
 
-	const jump = (index: number) => {
+	const jump = (index: number, back = false) => {
 		const root = scroller.current;
 		const id = stops[index];
 		const target = root?.querySelector<HTMLElement>(`[data-chapter="${id}"]`);
@@ -135,7 +135,10 @@ export function FeatureShowcase() {
 		).matches;
 		target.scrollIntoView({
 			behavior: reduce ? "auto" : "smooth",
-			block: "start",
+			block:
+				back && target.getBoundingClientRect().height > root.clientHeight
+					? "end"
+					: "start",
 			inline: "nearest",
 		});
 	};
@@ -175,6 +178,7 @@ export function FeatureShowcase() {
 				stops.length - 1,
 				Math.max(0, currentChapter.current + (forward ? 1 : -1)),
 			),
+			back,
 		);
 	};
 

@@ -114,6 +114,12 @@
 	background: var(--accent);
 }
 
+@media (max-height: 360px) {
+	.rail {
+		display: none;
+	}
+}
+
 .progress {
 	display: none;
 }
