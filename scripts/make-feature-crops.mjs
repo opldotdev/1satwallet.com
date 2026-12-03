@@ -7,15 +7,15 @@ import { join } from "node:path";
 import sharp from "sharp";
 
 const crops = [
-	["home-full", "luke-home.png", [0, 190, 1179, 2366]],
-	["passes-collections", "luke-home.png", [60, 1405, 1059, 700]],
-	["handle-field", "luke-handle.png", [60, 766, 1059, 158]],
-	["handle-register", "luke-handle.png", [60, 1339, 1059, 145]],
-	["inscribe-sheet", "luke-inscribe.png", [0, 179, 1179, 2185]],
-	["inscribe-sign", "luke-inscribe.png", [60, 1695, 1059, 221]],
-	["passes-themes", "iphone-wallet-1220.png", [60, 1265, 1059, 665]],
-	["mac-sidebar", "mac-wallet-1237.png", [56, 38, 304, 812]],
-	["mac-activity", "mac-wallet-1237.png", [640, 340, 464, 510]],
+	["home-full", "showcase-home.png", [0, 190, 1179, 2366]],
+	["passes-collections", "showcase-home.png", [60, 1440, 1059, 476]],
+	["handle-field", "showcase-handle.png", [60, 496, 1059, 176]],
+	["handle-register", "showcase-handle.png", [60, 1286, 1059, 166]],
+	["inscribe-sheet", "showcase-inscribe.png", [0, 181, 1179, 2330]],
+	["inscribe-sign", "showcase-inscribe.png", [60, 2250, 1059, 248]],
+	["passes-themes", "showcase-home.png", [60, 1916, 1059, 504]],
+	["mac-sidebar", "showcase-mac.png", [0, 0, 393, 1055]],
+	["mac-activity", "showcase-mac.png", [600, 100, 920, 700]],
 ];
 
 const source = process.argv[2];
