@@ -8,7 +8,7 @@ import sharp from "sharp";
 
 const crops = [
 	["home-full", "showcase-home.png", [0, 190, 1179, 2366]],
-	["passes-collections", "showcase-home.png", [60, 1440, 1059, 476]],
+	["passes-collections", "showcase-home.png", [60, 1440, 1059, 812]],
 	["handle-field", "showcase-handle.png", [60, 496, 1059, 176]],
 	["handle-register", "showcase-handle.png", [60, 1286, 1059, 166]],
 	["inscribe-sheet", "showcase-inscribe.png", [0, 181, 1179, 2330]],

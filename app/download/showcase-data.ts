@@ -70,8 +70,8 @@ export const chapters: Chapter[] = [
 			shot(
 				"passes-collections",
 				1059,
-				476,
-				"Passes from the Collector account: the Night Owls collection with six items and Tide Pools with four",
+				812,
+				"Passes from the Collector account: the Night Owls and Tide Pools collections, with six and four items, above Theme Token passes",
 				"panel",
 				"main",
 			),
