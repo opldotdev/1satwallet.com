@@ -17,6 +17,7 @@ import {
 	partialRunResult,
 	planPayKeyCancels,
 	runFirstRunMigration,
+	unconfirmedTokenReturns,
 } from "@/lib/wallet/first-run-migration";
 import {
 	type PayKeyTransferActions,
@@ -511,6 +512,82 @@ describe("cancel listings and continue (first run)", () => {
 			"cancel-ord",
 			"cancel-tok",
 		]);
+	});
+
+	it("waits again on the next run for a returned token the overlay had not confirmed", async () => {
+		const { deps, events, log, cancelActions } = setup();
+		const offer = listingCancelOffer(await firstAttempt(deps));
+		assert.ok(offer);
+		let state = "queued";
+		const actions: PayKeyCancelActions = {
+			...cancelActions,
+			tokenStatus: async (_ctx, _id, outpoints) =>
+				outpoints.map((outpoint) => ({ outpoint, state })),
+		};
+		const timedOut = await firstAttempt({
+			...deps,
+			listings: [],
+			payKeyCancels: offer.plan,
+			payKeyCancelActions: actions,
+			tokenIndexWait: { tries: 1, delayMs: 0 },
+		});
+		const pending = unconfirmedTokenReturns(timedOut);
+		assert.deepEqual(
+			pending.map((t) => t.txid),
+			["cancel-tok"],
+		);
+
+		// "Try again" too early: the listings are gone, the token still queued.
+		const before = events.length;
+		const early = await firstAttempt({
+			...deps,
+			payKeyCancelActions: actions,
+			awaitTokens: pending,
+			tokenIndexWait: { tries: 1, delayMs: 0 },
+		});
+		assert.match(String(early), /hasn't confirmed the returned tokens/);
+		assert.ok(
+			!events
+				.slice(before)
+				.some((e) => e.startsWith("move") || e.startsWith("send")),
+			"no BSV left the wallet while the token was queued",
+		);
+		assert.deepEqual(unconfirmedTokenReturns(early), pending);
+
+		// Once indexed, the run continues and moves the token.
+		state = "valid";
+		const run = await runFirstRunMigration({
+			...deps,
+			payKeyCancelActions: actions,
+			awaitTokens: pending,
+		});
+		assert.ok(events.includes("send bsv21"));
+		assert.ok(run.transferTxids.length > 0);
+		assert.deepEqual(log, ["persist", "destroy", "init", "sweep"]);
+	});
+
+	it("keeps a token cancel that went through for the next run when a later cancel fails", async () => {
+		const { deps, cancelActions } = setup();
+		const offer = listingCancelOffer(await firstAttempt(deps));
+		assert.ok(offer);
+		const tokenFirst = {
+			...offer.plan,
+			cancel: [...offer.plan.cancel].reverse(),
+		};
+		const error = await firstAttempt({
+			...deps,
+			listings: [],
+			payKeyCancels: tokenFirst,
+			payKeyCancelActions: {
+				...cancelActions,
+				ordinal: async () => ({ error: "missing-custom-instructions" }),
+			},
+		});
+		assert.ok(error instanceof ListingCancelError);
+		assert.deepEqual(
+			unconfirmedTokenReturns(error).map((t) => t.txid),
+			["cancel-tok"],
+		);
 	});
 
 	it("leaves BSV-20 listings in place: the SDK cancel would return them untracked", async () => {

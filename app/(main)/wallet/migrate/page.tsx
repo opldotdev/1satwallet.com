@@ -29,9 +29,11 @@ import {
 	offeredCancels,
 	type PayKeyCancelPlan,
 	partialRunResult,
+	type ReturnedToken,
 	requireMigrationTarget,
 	runFirstRunMigration,
 	runMigrationOnTarget,
+	unconfirmedTokenReturns,
 } from "@/lib/wallet/first-run-migration";
 import {
 	countSweepableLegacyAssets,
@@ -100,6 +102,11 @@ export default function MigratePage() {
 	const [error, setError] = useState<string | null>(null);
 	const [listingOffer, setListingOffer] = useState<ListingCancelOffer | null>(
 		null,
+	);
+	// Returned tokens the overlay had not confirmed yet; the next run waits
+	// for them before it moves anything.
+	const [unconfirmedTokens, setUnconfirmedTokens] = useState<ReturnedToken[]>(
+		[],
 	);
 	// An offer belongs to the wallet it was made for: a lock drops it.
 	useEffect(() => {
@@ -579,6 +586,7 @@ export default function MigratePage() {
 						current: toolbox,
 						listings: offered ? [] : plan.cancel,
 						payKeyCancels: offered,
+						awaitTokens: unconfirmedTokens,
 						identityWif,
 						isInitialized: toolbox.isInitialized,
 						destroyWallet: toolbox.destroyWallet,
@@ -607,6 +615,7 @@ export default function MigratePage() {
 					transferTxids: run.transferTxids,
 				};
 				trail.finish(finalResult);
+				setUnconfirmedTokens([]);
 				setSweepResult(finalResult);
 				if (run.sweep || run.transferTxids.length > 0) {
 					// Refresh so the banner and any re-entry reflect what's left
@@ -622,6 +631,9 @@ export default function MigratePage() {
 				trail.fail(err, partial);
 				if (partial) setSweepResult(emptySweepResult(partial));
 				setListingOffer(listingCancelOffer(err));
+				setUnconfirmedTokens(unconfirmedTokenReturns(err));
+				// Cancels went through: the cached listings are stale now.
+				if (partial && partial.cancelTxids.length > 0) assets.rescan();
 				setError(err instanceof Error ? err.message : String(err));
 				setPhase("error");
 			}
@@ -638,6 +650,7 @@ export default function MigratePage() {
 			plan.sweepBsv20,
 			plan,
 			beginAudit,
+			unconfirmedTokens,
 		],
 	);
 

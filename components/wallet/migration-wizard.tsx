@@ -30,7 +30,9 @@ import {
 	offeredCancels,
 	type PayKeyCancelPlan,
 	partialRunResult,
+	type ReturnedToken,
 	runFirstRunMigration,
+	unconfirmedTokenReturns,
 } from "@/lib/wallet/first-run-migration";
 import { countSweepableLegacyAssets } from "@/lib/wallet/legacy-scan-state";
 import {
@@ -100,6 +102,11 @@ export function MigrationWizard() {
 	const [error, setError] = useState<string | null>(null);
 	const [listingOffer, setListingOffer] = useState<ListingCancelOffer | null>(
 		null,
+	);
+	// Returned tokens the overlay had not confirmed yet; the next run waits
+	// for them before it moves anything.
+	const [unconfirmedTokens, setUnconfirmedTokens] = useState<ReturnedToken[]>(
+		[],
 	);
 	// An offer belongs to the wallet it was made for: a lock drops it.
 	useEffect(() => {
@@ -355,6 +362,7 @@ export function MigrationWizard() {
 					current: toolbox,
 					listings: offered ? [] : plan.cancel,
 					payKeyCancels: offered,
+					awaitTokens: unconfirmedTokens,
 					identityWif,
 					isInitialized: toolbox.isInitialized,
 					destroyWallet: toolbox.destroyWallet,
@@ -431,6 +439,7 @@ export function MigrationWizard() {
 					transferTxids: run.transferTxids,
 				};
 				trail.finish(finalResult);
+				setUnconfirmedTokens([]);
 				setSweepResult(finalResult);
 				if (run.sweep || run.transferTxids.length > 0) {
 					assets.rescan();
@@ -446,6 +455,9 @@ export function MigrationWizard() {
 				trail.fail(err, partial);
 				if (partial) setSweepResult(emptySweepResult(partial));
 				setListingOffer(listingCancelOffer(err));
+				setUnconfirmedTokens(unconfirmedTokenReturns(err));
+				// Cancels went through: the cached listings are stale now.
+				if (partial && partial.cancelTxids.length > 0) assets.rescan();
 				setError(err instanceof Error ? err.message : String(err));
 				setStep("error");
 			}
@@ -463,6 +475,7 @@ export function MigrationWizard() {
 			plan.sweepBsv20,
 			plan,
 			beginAudit,
+			unconfirmedTokens,
 		],
 	);
 

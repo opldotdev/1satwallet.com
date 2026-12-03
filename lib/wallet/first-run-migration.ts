@@ -321,6 +321,29 @@ export async function cancelPayKeyListings(
 	return { txids, errors: [], cancelled };
 }
 
+/** A cancelled BSV-21 listing's return: the listing and its cancel txid. */
+export interface ReturnedToken {
+	listing: PayKeyListing;
+	txid: string;
+}
+
+const UNCONFIRMED_TOKENS = Symbol("migration-unconfirmed-tokens");
+
+/**
+ * Returned BSV-21 outputs the token overlay had not confirmed when the run
+ * threw. The next run waits for them again before it moves anything.
+ */
+export function unconfirmedTokenReturns(error: unknown): ReturnedToken[] {
+	if (error && typeof error === "object" && UNCONFIRMED_TOKENS in error) {
+		return [
+			...(error as { [UNCONFIRMED_TOKENS]: ReturnedToken[] })[
+				UNCONFIRMED_TOKENS
+			],
+		];
+	}
+	return [];
+}
+
 export interface TokenIndexWait {
 	/** Checks before giving up; default 10 */
 	tries?: number;
@@ -339,7 +362,7 @@ export interface TokenIndexWait {
  */
 export async function waitForReturnedTokens(
 	ctx: OneSatContext,
-	returned: readonly { listing: PayKeyListing; txid: string }[],
+	returned: readonly ReturnedToken[],
 	status: TokenOutputStatus = overlayTokenStatus,
 	wait: TokenIndexWait = {},
 ): Promise<void> {
@@ -486,6 +509,11 @@ export interface FirstRunMigrationDeps extends ReRootDeps {
 	readPayKeyListings?: (wallet: WalletInterface) => Promise<PayKeyListing[]>;
 	/** How long to wait for the token overlay to index returned BSV-21. */
 	tokenIndexWait?: TokenIndexWait;
+	/**
+	 * Returned BSV-21 an earlier run cancelled but the overlay had not
+	 * confirmed (unconfirmedTokenReturns); waited for again before any move.
+	 */
+	awaitTokens?: readonly ReturnedToken[];
 	/** Move everything the pay-key wallet holds to the identity root. */
 	transferPayKeyWallet?: TransferPayKeyWallet;
 	/** Save the keys with the identity key added; throws on failure. */
@@ -523,20 +551,34 @@ export async function runFirstRunMigration(
 	deps: FirstRunMigrationDeps,
 ): Promise<MigrationRun> {
 	const current = requireMigrationTarget(deps.current);
-	const done: RunDone = { cancelTxids: [], transferTxids: [] };
+	const done: FirstRunDone = {
+		cancelTxids: [],
+		transferTxids: [],
+		unconfirmedTokens: [...(deps.awaitTokens ?? [])],
+	};
 	try {
 		return await firstRunSteps(deps, current, done);
 	} catch (error) {
+		if (error && typeof error === "object") {
+			Object.defineProperty(error, UNCONFIRMED_TOKENS, {
+				value: [...done.unconfirmedTokens],
+				configurable: true,
+			});
+		}
 		// Cancels and moves that went through stay in the result and the
 		// audit record, whatever stage threw.
 		throw keepRunDone(error, done);
 	}
 }
 
+interface FirstRunDone extends RunDone {
+	unconfirmedTokens: ReturnedToken[];
+}
+
 async function firstRunSteps(
 	deps: FirstRunMigrationDeps,
 	current: MigrationTarget,
-	done: RunDone,
+	done: FirstRunDone,
 ): Promise<MigrationRun> {
 	if (deps.listings.length > 0) {
 		deps.onStage?.("cancel");
@@ -572,6 +614,10 @@ async function firstRunSteps(
 				deps.payKeyCancelActions,
 			);
 			done.cancelTxids = [...done.cancelTxids, ...cancelled.txids];
+			// Kept before any throw: a later run waits for these too.
+			done.unconfirmedTokens.push(
+				...cancelled.cancelled.filter((c) => c.listing.token === "bsv21"),
+			);
 			if (cancelled.errors.length > 0) {
 				console.error("[migration] listing cancel failed", cancelled.errors);
 				throw new ListingCancelError(
@@ -580,19 +626,16 @@ async function firstRunSteps(
 					cancelled.errors,
 				);
 			}
-			const returnedTokens = cancelled.cancelled.filter(
-				(c) => c.listing.token === "bsv21",
+		}
+		if (done.unconfirmedTokens.length > 0) {
+			deps.onStage?.("tokens");
+			await waitForReturnedTokens(
+				current.oneSatContext,
+				done.unconfirmedTokens,
+				(deps.payKeyCancelActions ?? canonicalPayKeyCancelActions).tokenStatus,
+				deps.tokenIndexWait,
 			);
-			if (returnedTokens.length > 0) {
-				deps.onStage?.("tokens");
-				await waitForReturnedTokens(
-					current.oneSatContext,
-					returnedTokens,
-					(deps.payKeyCancelActions ?? canonicalPayKeyCancelActions)
-						.tokenStatus,
-					deps.tokenIndexWait,
-				);
-			}
+			done.unconfirmedTokens = [];
 		}
 		// A listing still open stops the run here, before anything moves, so
 		// the wallet keeps the BSV a cancel needs for its fee.
