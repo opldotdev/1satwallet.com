@@ -32,15 +32,18 @@ import {
 	type ListingCancelOffer,
 	listingCancelOffer,
 	offeredCancels,
+	offeredListings,
 	type PayKeyCancelPlan,
 	partialRunResult,
 	runFirstRunMigration,
 	unconfirmedTokenReturns,
+	withoutOffered,
 } from "@/lib/wallet/first-run-migration";
 import { countSweepableLegacyAssets } from "@/lib/wallet/legacy-scan-state";
 import {
 	type AssetType,
 	defaultAssetTypes,
+	type ListedAsset,
 	listedFromLegacy,
 	listedFromWallet,
 	mergeListed,
@@ -297,10 +300,17 @@ export function MigrationWizard() {
 	// Starts this run's support record: what the scan found, what this run
 	// sends, and every output it leaves out. Addresses only, never keys.
 	const beginAudit = useCallback(
-		(runPlan: AuditPlan, skippedReason?: string) => {
-			// Listings the offer cancels that the cached inventory missed
-			// still count as found.
-			const found = mergeListed(listings, [...runPlan.cancel]);
+		(
+			runPlan: AuditPlan,
+			skippedReason?: string,
+			offered?: readonly ListedAsset[],
+		) => {
+			// Listings the offer names that the cached inventory missed still
+			// count as found.
+			const found = mergeListed(listings, [
+				...runPlan.cancel,
+				...(offered ?? []),
+			]);
 			return audit.begin(
 				{
 					kind: "migration",
@@ -347,8 +357,20 @@ export function MigrationWizard() {
 			setListingOffer(null);
 			setProgressPercent(0);
 			const trail = beginAudit(
-				offered ? { ...plan, cancel: offeredCancels(offered) } : plan,
+				offered
+					? {
+							...plan,
+							cancel: offeredCancels(offered),
+							sweepListed: withoutOffered(plan.sweepListed, offered),
+						}
+					: plan,
+				undefined,
+				offered ? offeredListings(offered) : undefined,
 			);
+			// Listings the offer cancels move with the transfer, not the sweep.
+			const ordinalsToSweep = offered
+				? withoutOffered(sweepOrdinals, offered)
+				: sweepOrdinals;
 
 			try {
 				setProgress("Deriving identity key...");
@@ -409,7 +431,7 @@ export function MigrationWizard() {
 					},
 					sweep: async (target) => {
 						const totalSweepable =
-							plan.sweepFunding.length + sweepOrdinals.length + tokenOutputs;
+							plan.sweepFunding.length + ordinalsToSweep.length + tokenOutputs;
 						if (totalSweepable === 0) return null;
 						setProgress(
 							`Sweeping ${totalSweepable} asset${totalSweepable !== 1 ? "s" : ""}...`,
@@ -431,7 +453,7 @@ export function MigrationWizard() {
 								setSweepProgress(p);
 							},
 							funding: plan.sweepFunding,
-							ordinals: sweepOrdinals,
+							ordinals: ordinalsToSweep,
 							bsv21Tokens: plan.sweepBsv21,
 							bsv20Tokens: plan.sweepBsv20,
 						});

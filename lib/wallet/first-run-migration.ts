@@ -4,7 +4,7 @@ import {
 	type OneSatContext,
 } from "@1sat/actions";
 import type { OneSatServices } from "@1sat/client";
-import { ORDINALS_BASKET } from "@1sat/types";
+import { normalizeOutpoint, ORDINALS_BASKET } from "@1sat/types";
 import { wifToHex } from "@1sat/utils";
 import { PrivateKey, type WalletInterface } from "@bsv/sdk";
 import type { SweepResult } from "@/lib/sweep-migration";
@@ -230,6 +230,35 @@ export function offeredCancels(plan: PayKeyCancelPlan): ListedAsset[] {
 		id: l.id,
 		source: "wallet",
 	}));
+}
+
+/** Every listing the offer names, cancelled or staying, for the audit's count. */
+export function offeredListings(plan: PayKeyCancelPlan): ListedAsset[] {
+	return [...plan.cancel, ...plan.stay.map((s) => s.listing)].map((l) => ({
+		outpoint: l.outpoint,
+		id: l.id,
+		source: "wallet",
+	}));
+}
+
+const outpointKey = (outpoint: string): string => {
+	try {
+		return normalizeOutpoint(outpoint);
+	} catch {
+		return outpoint;
+	}
+};
+
+/**
+ * `outputs` without the ones the offer cancels: those move with the
+ * transfer, so the legacy sweep must not try them again.
+ */
+export function withoutOffered<T extends { outpoint: string }>(
+	outputs: readonly T[],
+	plan: PayKeyCancelPlan,
+): T[] {
+	const offered = new Set(plan.cancel.map((l) => outpointKey(l.outpoint)));
+	return outputs.filter((o) => !offered.has(outpointKey(o.outpoint)));
 }
 
 function cancelFailureReason(error: unknown): string {
@@ -627,25 +656,32 @@ async function firstRunSteps(
 				deps.payKeyCancelActions,
 			);
 			done.cancelTxids = [...done.cancelTxids, ...cancelled.txids];
-			// Kept before any throw: a later run waits for these too.
-			done.unconfirmedTokens.push(
-				...cancelled.cancelled.filter((c) => c.listing.token === "bsv21"),
+			// Kept and saved before any throw: a later run waits for these too.
+			const returned = cancelled.cancelled.filter(
+				(c) => c.listing.token === "bsv21",
 			);
+			done.unconfirmedTokens.push(...returned);
+			const unsaved =
+				returned.length > 0 &&
+				deps.savePendingTokens?.([...done.unconfirmedTokens]) === false;
+			const unsavedNote = `this browser couldn't save a note to check the returned tokens (${returned.map((t) => t.txid).join(", ")}) on the next run`;
 			if (cancelled.errors.length > 0) {
 				console.error("[migration] listing cancel failed", cancelled.errors);
-				throw new ListingCancelError(
+				const error = new ListingCancelError(
 					payKeyCancels.cancel.length,
 					[...done.cancelTxids],
 					cancelled.errors,
 				);
+				if (unsaved) error.message = `${error.message} Also, ${unsavedNote}.`;
+				throw error;
+			}
+			if (unsaved) {
+				throw new Error(
+					`The token listings were cancelled, but ${unsavedNote}. Nothing else was moved.`,
+				);
 			}
 		}
 		if (done.unconfirmedTokens.length > 0) {
-			if (deps.savePendingTokens?.([...done.unconfirmedTokens]) === false) {
-				throw new Error(
-					`The token listings were cancelled (${done.unconfirmedTokens.map((t) => t.txid).join(", ")}), but this browser couldn't save a note to check them on the next run. Nothing else was moved.`,
-				);
-			}
 			deps.onStage?.("tokens");
 			await waitForReturnedTokens(
 				current.oneSatContext,

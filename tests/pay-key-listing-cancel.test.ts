@@ -13,11 +13,13 @@ import {
 	listingCancelOffer,
 	type MigrationTarget,
 	offeredCancels,
+	offeredListings,
 	type PayKeyCancelActions,
 	partialRunResult,
 	planPayKeyCancels,
 	runFirstRunMigration,
 	unconfirmedTokenReturns,
+	withoutOffered,
 } from "@/lib/wallet/first-run-migration";
 import {
 	type PayKeyTransferActions,
@@ -605,7 +607,7 @@ describe("cancel listings and continue (first run)", () => {
 				payKeyCancelActions: w.cancelActions,
 				savePendingTokens: () => false,
 			}),
-			/couldn't save a note to check them on the next run\. Nothing else was moved/,
+			/couldn't save a note to check the returned tokens \(cancel-tok\) on the next run\. Nothing else was moved/,
 		);
 		assert.ok(
 			!w.events
@@ -637,6 +639,7 @@ describe("cancel listings and continue (first run)", () => {
 		const { deps, cancelActions } = setup();
 		const offer = listingCancelOffer(await firstAttempt(deps));
 		assert.ok(offer);
+		const saved: string[][] = [];
 		const tokenFirst = {
 			...offer.plan,
 			cancel: [...offer.plan.cancel].reverse(),
@@ -645,12 +648,21 @@ describe("cancel listings and continue (first run)", () => {
 			...deps,
 			listings: [],
 			payKeyCancels: tokenFirst,
+			savePendingTokens: (pending) => {
+				saved.push(pending.map((t) => t.txid));
+				return false;
+			},
 			payKeyCancelActions: {
 				...cancelActions,
 				ordinal: async () => ({ error: "missing-custom-instructions" }),
 			},
 		});
 		assert.ok(error instanceof ListingCancelError);
+		// Saved before the failed cancel stopped the run, and the failed
+		// save is said, without changing the cancel count.
+		assert.deepEqual(saved, [["cancel-tok"]]);
+		assert.match(error.message, /1 of 2 not cancelled/);
+		assert.match(error.message, /Also, this browser couldn't save a note/);
 		assert.deepEqual(
 			(unconfirmedTokenReturns(error) ?? []).map((t) => t.txid),
 			["cancel-tok"],
@@ -797,5 +809,18 @@ describe("cancel listings and continue (first run)", () => {
 		assert.deepEqual(offeredCancels(plan), [
 			{ outpoint: op(8), id: "y", source: "wallet" },
 		]);
+		assert.deepEqual(
+			offeredListings(plan).map((l) => l.outpoint),
+			[op(8), op(7)],
+		);
+		// The legacy sweep skips what the offer cancels, in either outpoint form.
+		const [txid] = op(8).split(".");
+		assert.deepEqual(
+			withoutOffered(
+				[{ outpoint: `${txid}_0` }, { outpoint: op(9) }],
+				plan,
+			).map((o) => o.outpoint),
+			[op(9)],
+		);
 	});
 });

@@ -31,12 +31,14 @@ import {
 	listingCancelOffer,
 	type MigrationTarget,
 	offeredCancels,
+	offeredListings,
 	type PayKeyCancelPlan,
 	partialRunResult,
 	requireMigrationTarget,
 	runFirstRunMigration,
 	runMigrationOnTarget,
 	unconfirmedTokenReturns,
+	withoutOffered,
 } from "@/lib/wallet/first-run-migration";
 import {
 	countSweepableLegacyAssets,
@@ -46,6 +48,7 @@ import {
 	type AssetType,
 	cancelListedAssets,
 	defaultAssetTypes,
+	type ListedAsset,
 	listedFromLegacy,
 	listedFromWallet,
 	mergeListed,
@@ -350,10 +353,17 @@ export default function MigratePage() {
 	// Starts this run's support record: what the scan found, what this run
 	// sends, and every output it leaves out. Addresses only, never keys.
 	const beginAudit = useCallback(
-		(runPlan: AuditPlan, skippedReason?: string) => {
-			// Listings the offer cancels that the cached inventory missed
-			// still count as found.
-			const found = mergeListed(listings, [...runPlan.cancel]);
+		(
+			runPlan: AuditPlan,
+			skippedReason?: string,
+			offered?: readonly ListedAsset[],
+		) => {
+			// Listings the offer names that the cached inventory missed still
+			// count as found.
+			const found = mergeListed(listings, [
+				...runPlan.cancel,
+				...(offered ?? []),
+			]);
 			return audit.begin(
 				{
 					kind: "migration",
@@ -509,8 +519,20 @@ export default function MigratePage() {
 			setProgressPercent(0);
 			setSweepProgress(null);
 			const trail = beginAudit(
-				offered ? { ...plan, cancel: offeredCancels(offered) } : plan,
+				offered
+					? {
+							...plan,
+							cancel: offeredCancels(offered),
+							sweepListed: withoutOffered(plan.sweepListed, offered),
+						}
+					: plan,
+				undefined,
+				offered ? offeredListings(offered) : undefined,
 			);
+			// Listings the offer cancels move with the transfer, not the sweep.
+			const ordinalsToSweep = offered
+				? withoutOffered(sweepOrdinals, offered)
+				: sweepOrdinals;
 
 			try {
 				const sweepInto = (
@@ -519,7 +541,7 @@ export default function MigratePage() {
 				) => {
 					const totalSweepable =
 						plan.sweepFunding.length +
-						sweepOrdinals.length +
+						ordinalsToSweep.length +
 						tokenOutputCount(plan.sweepBsv21) +
 						tokenOutputCount(plan.sweepBsv20);
 					if (totalSweepable === 0) return Promise.resolve(null);
@@ -546,7 +568,7 @@ export default function MigratePage() {
 							setSweepProgress(p);
 						},
 						funding: plan.sweepFunding,
-						ordinals: sweepOrdinals,
+						ordinals: ordinalsToSweep,
 						bsv21Tokens: plan.sweepBsv21,
 						bsv20Tokens: plan.sweepBsv20,
 					});

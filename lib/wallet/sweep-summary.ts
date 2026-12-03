@@ -654,7 +654,7 @@ const KNOWN_ERRORS: [RegExp, string][] = [
 		"Listings cancelled, but the token overlay couldn't be reached to check the returned tokens. Nothing else moved.",
 	],
 	[
-		/couldn't save a note to check them/i,
+		/^The token listings were cancelled, but this browser couldn't save a note/i,
 		"Listings cancelled, but this browser couldn't save a note about the returned tokens. Nothing else moved.",
 	],
 	[
