@@ -5,6 +5,7 @@ import {
 	connectSelectedWallet,
 	isConnectionAvailable,
 	prepareWalletSwitch,
+	switchFailureReason,
 	WalletSwitchError,
 } from "@/lib/wallet/connection-options";
 
@@ -140,4 +141,41 @@ it("never switches to a desktop wallet before the browser allows it", async () =
 		);
 		assert.equal(probed, false);
 	}
+});
+
+it("names why a wallet switch failed in a short line", () => {
+	assert.equal(
+		switchFailureReason(
+			"desktop",
+			new WalletSwitchError("unavailable", "desktop wallet is not available"),
+		),
+		"The desktop app didn't answer. Open it, then try again.",
+	);
+	assert.equal(
+		switchFailureReason(
+			"desktop",
+			new WalletSwitchError(
+				"unavailable",
+				"The browser has not allowed this site to reach apps on this computer",
+			),
+		),
+		"This browser hasn't let the site reach the desktop app.",
+	);
+	assert.match(
+		switchFailureReason(
+			"injected",
+			new WalletSwitchError("unavailable", "injected wallet is not available"),
+		),
+		/No browser extension wallet answered/,
+	);
+	assert.equal(
+		switchFailureReason(
+			"injected",
+			new WalletSwitchError("connect-failed", "User rejected"),
+		),
+		"The browser extension didn't connect: User rejected",
+	);
+	const long = switchFailureReason("desktop", new Error("x".repeat(500)));
+	assert.ok(long.startsWith("Couldn't switch to the desktop app: "));
+	assert.ok(long.length < 200);
 });

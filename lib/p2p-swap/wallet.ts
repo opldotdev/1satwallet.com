@@ -25,6 +25,7 @@ import {
 	Transaction,
 	UnlockingScript,
 	Utils,
+	type WalletAction,
 	type WalletOutput,
 	type WalletProtocol,
 } from "@bsv/sdk";
@@ -271,6 +272,33 @@ async function requireOrdinals(
 			`${missing.name} is no longer in this wallet.`,
 		);
 	}
+	const unsignable = items.find(
+		(i) => i.type === "ordinal" && !owned.get(i.id)?.customInstructions,
+	);
+	if (unsignable) {
+		throw new SwapError(
+			"ordinal-no-signing-details",
+			`This wallet didn't share how to sign ${unsignable.name}, so it can't swap it.`,
+		);
+	}
+}
+
+/**
+ * Every token output I will sign must come with its signing details, which
+ * an external wallet may not share. Checked before anything is signed.
+ */
+async function requireSigningDetails(
+	ctx: OneSatContext,
+	outpoints: readonly string[],
+) {
+	if (outpoints.length === 0) return;
+	const owned = await myOutputs(ctx, outpoints);
+	if (outpoints.some((outpoint) => !owned.get(outpoint)?.customInstructions)) {
+		throw new SwapError(
+			"token-no-signing-details",
+			"This wallet didn't share how to sign the tokens you offered, so it can't swap them.",
+		);
+	}
 }
 
 /** The non-builder's half: what it will sign and where it receives. */
@@ -282,6 +310,10 @@ export async function prepareContribution(
 	const mine = itemsOf(session, me);
 	await requireOrdinals(ctx, mine);
 	const tips = await selectTokenTips(ctx, mine);
+	await requireSigningDetails(
+		ctx,
+		tips.map((tip) => tip.outpoint),
+	);
 	const { receive } = await deriveSwapKeys(ctx, session, me);
 	const list = (map: ReadonlyMap<string, string>) =>
 		[...map].map(([id, script]) => ({ id, script }));
@@ -413,6 +445,11 @@ interface StoredBuild {
 	inputBEEF: number[];
 	/** The builder's own offered outpoints (txid_vout) it must sign. */
 	myInputs: string[];
+	/**
+	 * How to sign each of them, read before createAction: once the wallet
+	 * reserves them for this swap, listOutputs no longer returns them.
+	 */
+	mySpends: { outpoint: string; customInstructions: string }[];
 }
 
 function buildKey(sessionId: string) {
@@ -465,6 +502,14 @@ export function readStoredBuild(sessionId: string): StoredBuild | null {
 		reportSwapFailure("read-build", error);
 		return null;
 	}
+}
+
+/**
+ * Whether this tab holds a build it can send. A build stored before the
+ * signing details were kept with it can only be stopped, which releases it.
+ */
+export function canFinishStoredBuild(sessionId: string): boolean {
+	return Boolean(readStoredBuild(sessionId)?.mySpends);
 }
 
 function myInputsAsBuilder(
@@ -607,6 +652,20 @@ export async function buildSwapCandidate(
 		inputBeef.mergeBeef(await svc.getBeefForTxid(txid));
 	}
 	const inputBEEF = inputBeef.toBinary();
+	// Read how to sign my offered outputs now. createAction reserves them for
+	// this swap, and a reserved output is no longer listed by the wallet.
+	const myInputs = myInputsAsBuilder(session, builder, builderTips);
+	const owned = await myOutputs(ctx, myInputs);
+	const mySpends = myInputs.map((outpoint) => {
+		const customInstructions = owned.get(outpoint)?.customInstructions;
+		if (!customInstructions) {
+			throw new SwapError(
+				"my-output-missing",
+				"Something you offered is no longer in this wallet.",
+			);
+		}
+		return { outpoint, customInstructions };
+	});
 	const created = await ctx.wallet.createAction({
 		description: "P2P swap",
 		labels: ["p2p swap"],
@@ -640,7 +699,7 @@ export async function buildSwapCandidate(
 			source: sourceOf(tx),
 			terms: session,
 			me: builder,
-			myInputs: myInputsAsBuilder(session, builder, builderTips),
+			myInputs,
 			myReceive: keys.receive,
 			overlayFees: feeChecks(overlayFees),
 		});
@@ -655,14 +714,15 @@ export async function buildSwapCandidate(
 		await checkPeerAssets(
 			ctx,
 			tx,
-			new Set(myInputsAsBuilder(session, builder, builderTips)),
+			new Set(myInputs),
 			swapOrdinalOrder(session).length,
 		);
 		storeBuild(session.sessionId, {
 			reference,
 			signableTx: Array.from(signable.tx),
 			inputBEEF,
-			myInputs: myInputsAsBuilder(session, builder, builderTips),
+			myInputs,
+			mySpends,
 		});
 		const unsigned = new Transaction(
 			tx.version,
@@ -852,7 +912,7 @@ export async function finishSwap(
 	settlement: SwapSettlementView,
 ): Promise<FinishResult> {
 	const stored = readStoredBuild(session.sessionId);
-	if (!stored) {
+	if (!stored?.mySpends) {
 		throw new SwapError(
 			"no-build",
 			"This swap was prepared in another tab or before a reload, so it can't finish here.",
@@ -903,22 +963,14 @@ export async function finishSwap(
 					new Set(stored.myInputs),
 					swapOrdinalOrder(session).length,
 				);
-				const owned = await myOutputs(ctx, stored.myInputs);
+				// Read at build time: the wallet no longer lists these outputs
+				// because this swap has reserved them.
 				const resolved = await materializeSpends(
 					ctx.wallet,
-					stored.myInputs.map((outpoint) => {
-						const output = owned.get(outpoint);
-						if (!output?.customInstructions) {
-							throw new SwapError(
-								"my-output-missing",
-								"Something you offered is no longer in this wallet.",
-							);
-						}
-						return {
-							outpoint: toWalletOutpoint(outpoint),
-							customInstructions: output.customInstructions,
-						};
-					}),
+					stored.mySpends.map(({ outpoint, customInstructions }) => ({
+						outpoint: toWalletOutpoint(outpoint),
+						customInstructions,
+					})),
 				);
 				if ("error" in resolved) {
 					throw new SwapError(
@@ -1085,18 +1137,25 @@ export async function receiveSwap(
 		}
 	});
 	if (outputs.length > 0) {
-		await internalizeBeef({
-			beef: Uint8Array.from(beefBytes),
-			wallet: ctx.wallet,
-			services: svc,
-			chain: ctx.chain,
-			outputs: outputs.map((o) => ({
-				...o,
-				protocolID: ONESAT_PROTOCOL,
-				counterparty: "self",
-				senderIdentityKey: peerIdentity,
-			})),
-		});
+		await recordReceipt(
+			ctx,
+			"assets",
+			txid,
+			outputs.map((o) => o.outputIndex),
+			() =>
+				internalizeBeef({
+					beef: Uint8Array.from(beefBytes),
+					wallet: ctx.wallet,
+					services: svc,
+					chain: ctx.chain,
+					outputs: outputs.map((o) => ({
+						...o,
+						protocolID: ONESAT_PROTOCOL,
+						counterparty: "self",
+						senderIdentityKey: peerIdentity,
+					})),
+				}),
+		);
 	}
 	const paymentScript = keys.receive.satoshis;
 	if (paymentScript) {
@@ -1109,27 +1168,111 @@ export async function receiveSwap(
 				"The BSV payment is missing from the swap.",
 			);
 		}
-		const result = await ctx.wallet.internalizeAction({
-			tx: beef.toBinaryAtomic(txid),
-			outputs: [
-				{
-					outputIndex,
-					protocol: "wallet payment",
-					paymentRemittance: {
-						...paymentDerivation(session.sessionId),
-						senderIdentityKey: peerIdentity,
+		await recordReceipt(ctx, "payment", txid, [outputIndex], async () => {
+			const result = await ctx.wallet.internalizeAction({
+				tx: beef.toBinaryAtomic(txid),
+				outputs: [
+					{
+						outputIndex,
+						protocol: "wallet payment",
+						paymentRemittance: {
+							...paymentDerivation(session.sessionId),
+							senderIdentityKey: peerIdentity,
+						},
 					},
-				},
-			],
-			labels: ["p2p swap"],
-			description: "P2P swap payment received",
+				],
+				labels: ["p2p swap"],
+				description: "P2P swap payment received",
+			});
+			if (result?.accepted !== true) {
+				throw new SwapError(
+					"payment-refused",
+					"The wallet didn't accept the BSV payment.",
+				);
+			}
 		});
-		if (result?.accepted !== true) {
-			throw new SwapError(
-				"payment-refused",
-				"The wallet didn't accept the BSV payment.",
-			);
+	}
+}
+
+/** How long to wait before recording a receipt the wallet refused again. */
+const RECEIPT_RETRY_MS = 2_000;
+
+/**
+ * Records what this side received. A wallet can report an error after it
+ * already stored the receipt (its server hides the detail behind "An internal
+ * error has occurred"), so on any error this asks the wallet whether it now
+ * holds the outputs before calling the swap failed, and tries once more.
+ * Every error is logged in full; the person sees one specific line.
+ */
+export async function recordReceipt(
+	ctx: OneSatContext,
+	what: "assets" | "payment",
+	txid: string,
+	outputIndexes: number[],
+	record: () => Promise<unknown>,
+	retryMs = RECEIPT_RETRY_MS,
+): Promise<void> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			await record();
+			return;
+		} catch (error) {
+			reportSwapFailure(`receive-${what}-${attempt}`, error);
+			if (await walletHolds(ctx, txid, outputIndexes)) return;
+			if (attempt >= 2) {
+				throw new SwapError(
+					`receive-${what}:${errorCode(error)}`,
+					what === "payment"
+						? "The swap went through, but your wallet didn't record the BSV you received yet. It will try again next time you open this page."
+						: "The swap went through, but your wallet didn't record what you received yet. It will try again next time you open this page.",
+				);
+			}
+			await new Promise((resolve) => setTimeout(resolve, retryMs));
 		}
+	}
+}
+
+function errorCode(error: unknown): string {
+	if (error instanceof SwapError) return error.code;
+	if (error instanceof Error) return error.name || "Error";
+	return "unknown";
+}
+
+/** How many of the wallet's newest actions to look through for a receipt. */
+const RECEIPT_LOOKBACK = 100;
+
+/**
+ * Whether the wallet already lists `txid` as one of its actions with every
+ * output in `outputIndexes` as its own. Read failures count as "no".
+ */
+export async function walletHolds(
+	ctx: OneSatContext,
+	txid: string,
+	outputIndexes: number[],
+): Promise<boolean> {
+	try {
+		const head = await ctx.wallet.listActions({ labels: [], limit: 1 });
+		const last = Math.max(0, (head.totalActions ?? 0) - RECEIPT_LOOKBACK);
+		// Wallets differ on which end of the list is newest, so read both.
+		let action: WalletAction | undefined;
+		for (const offset of new Set([last, 0])) {
+			const page = await ctx.wallet.listActions({
+				labels: [],
+				includeOutputs: true,
+				limit: RECEIPT_LOOKBACK,
+				offset,
+			});
+			action = page.actions.find((entry) => entry.txid === txid);
+			if (action) break;
+		}
+		if (!action) return false;
+		const mine = new Set(
+			(action.outputs ?? []).map((output) => output.outputIndex),
+		);
+		return outputIndexes.every((index) => mine.has(index));
+	} catch (error) {
+		reportSwapFailure("receive-check", error);
+		return false;
 	}
 }
 

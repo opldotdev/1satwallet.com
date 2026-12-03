@@ -105,8 +105,18 @@ describe("landing presence restoration", () => {
 		assert.equal(layout.match(/<\/ConvexClientProvider>/g)?.length, 1);
 		assert.match(convexProvider, /NEXT_PUBLIC_CONVEX_URL/);
 		assert.match(convexProvider, /<ConvexProvider\s+client=\{convex\}>/);
-		assert.match(hero, /import\s*\{\s*SharedPresence,\s*useLandingFloor\s*\}/);
+		const floorProvider = read("components/landing/floor-provider.tsx");
+		const mainLayout = read("app/(main)/layout.tsx");
+		const walletLayout = read("app/(main)/wallet/layout.tsx");
+		// One floor per tab, shown on home and on every wallet tab.
+		assert.equal(mainLayout.match(/<FloorProvider>/g)?.length, 1);
+		assert.equal(floorProvider.match(/useLandingFloor\(\)/g)?.length, 1);
+		assert.match(hero, /useFloor\(\)/);
 		assert.equal(hero.match(/<SharedPresence floor=\{floor\} \/>/g)?.length, 1);
+		assert.match(walletLayout, /<WalletFloorFrame>/);
+		// On the wallet tabs the bar sits in the page, not over its buttons.
+		assert.match(floorProvider, /<FloorBarInline\.Provider value=\{true\}>/);
+		assert.match(floorProvider, /<SharedPresence floor=\{floor\} \/>/);
 
 		for (const restoredTradeUi of [
 			"components/landing/trade-request-listener.tsx",
@@ -116,7 +126,7 @@ describe("landing presence restoration", () => {
 		]) {
 			assert.equal(existsSync(join(root, restoredTradeUi)), true);
 		}
-		assert.match(hero, /TradeRequestListener/);
+		assert.equal(floorProvider.match(/<TradeRequestListener \/>/g)?.length, 1);
 	});
 
 	it("pins the package protocol and validates visual-only presence input", () => {
@@ -145,10 +155,6 @@ describe("landing presence restoration", () => {
 		);
 		assert.match(server, /export const floor = query/);
 		assert.match(server, /presence\.listUser\(ctx, userId, true\)/);
-		assert.match(
-			server,
-			/export const listPublicIdentities = query[\s\S]*handler: async \(\) => \[\]/,
-		);
 		assert.match(
 			server,
 			/handler: async \(ctx, \{ roomId, userId, sessionId \}\) =>/,
@@ -210,11 +216,34 @@ describe("landing presence restoration", () => {
 		assert.match(dialog, /grid-cols-1/);
 		assert.match(dialog, /sm:grid-cols-2/);
 		assert.match(dialog, /overflow-y-auto/);
-		assert.match(dialog, /max-h-\[90dvh\]/);
-		assert.match(dialog, /w-\[calc\(100vw-2rem\)\]/);
+		assert.match(dialog, /max-h-\[92dvh\]/);
+		// The base dialog caps at sm:max-w-lg; the trade window must override it.
+		assert.match(dialog, /sm:max-w-4xl/);
 		// The swap footer stacks on phones and sits in one row from sm up.
 		const footer = read("components/landing/trade-settlement.tsx");
 		assert.match(footer, /flex-col[\s\S]*sm:flex-row/);
+	});
+
+	it("lets any connected wallet trade and fails swaps clearly and early", () => {
+		const presence = read("components/landing/shared-presence.tsx");
+		const listener = read("components/landing/trade-request-listener.tsx");
+		const dialog = read("components/landing/trade-dialog.tsx");
+		const footer = read("components/landing/trade-settlement.tsx");
+		const swap = read("lib/p2p-swap/wallet.ts");
+
+		// No wallet kind is shut out of asking, accepting, locking or swapping.
+		for (const source of [presence, listener, dialog, footer]) {
+			assert.doesNotMatch(source, /connectionMode === "built-in"/);
+		}
+		// A wallet that won't share signing details is stopped before signing.
+		assert.match(swap, /ordinal-no-signing-details/);
+		assert.match(swap, /token-no-signing-details/);
+		// Problems are red alerts, not muted hints.
+		assert.match(footer, /Last swap failed: /);
+		assert.match(
+			footer,
+			/\{problem && \(\s*<p className="text-destructive text-xs" role="alert">/,
+		);
 	});
 
 	it("owns recurring timers and binds authentication to the wallet that signed it", () => {

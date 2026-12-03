@@ -6,6 +6,7 @@ import {
 	isActiveWalletPresence,
 	PRESENCE_ROOM_ID,
 	publicPresenceIdentity,
+	truncatePresenceIdentity,
 } from "../lib/p2p-presence";
 import { components } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
@@ -97,6 +98,7 @@ export const announce = mutation({
 						profileVerification: "unverified" as const,
 					}
 				: {}),
+			handle: announcement.payload.handle,
 			issuedAt: announcement.issuedAt,
 			expiresAt: announcement.expiresAt,
 			updatedAt: now,
@@ -112,7 +114,7 @@ function publicIdentityOf(announcement: Doc<"p2pPresenceAnnouncements">) {
 		userId: announcement.userId,
 		identityKey: announcement.identityKey,
 		chain: announcement.chain,
-		label: `${announcement.identityKey.slice(0, 6)}…${announcement.identityKey.slice(-4)}`,
+		label: truncatePresenceIdentity(announcement.identityKey),
 		verification: "wallet-signature" as const,
 		expiresAt: announcement.expiresAt,
 		...(announcement.profile
@@ -123,18 +125,9 @@ function publicIdentityOf(announcement: Doc<"p2pPresenceAnnouncements">) {
 					},
 				}
 			: {}),
+		...(announcement.handle ? { handle: announcement.handle } : {}),
 	};
 }
-
-/**
- * Retired: it showed the floor's wallets to anyone. Identities now come with
- * the floor list, which only a wallet on the floor can read. Kept for one
- * release so a page loaded before the change gets an empty list, not an error.
- */
-export const listPublicIdentities = query({
-	args: { roomId: v.string() },
-	handler: async () => [],
-});
 
 export const deleteExpiredAnnouncements = internalMutation({
 	args: {},

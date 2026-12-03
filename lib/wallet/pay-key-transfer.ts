@@ -2,6 +2,7 @@ import {
 	bsv21FieldsFromOutput,
 	createContext,
 	deriveDepositAddresses,
+	ensurePlaintextCi,
 	executeTrackedAction,
 	FUNDING_BASKET,
 	type OneSatContext,
@@ -15,6 +16,7 @@ import {
 	BSV21_BASKET,
 	DEPOSIT_BASKET,
 	LOCK_BASKET,
+	normalizeOutpoint,
 	ONESAT_BASKET,
 	OPNS_BASKET,
 	ORDLOCK_V2_TAG,
@@ -29,6 +31,7 @@ import {
 	type WalletOutput,
 } from "@bsv/sdk";
 import { HOSTING_BASKET, legacyBasketsFor } from "@/lib/wallet/legacy-baskets";
+import { walletAssetId } from "@/lib/wallet/outpoint-asset-id";
 
 /**
  * Moving what the pay-key-rooted BRC-100 wallet holds to the identity root.
@@ -96,11 +99,25 @@ export interface Holding {
 	beef?: number[];
 }
 
+/** A listed output in the pay-key wallet. */
+export interface PayKeyListing {
+	basket: string;
+	outpoint: string;
+	/** The tracking id the SDK's cancel loads it by. */
+	id: string;
+	/** A token listing, which only cancelTokenListing cancels; null for an ordinal. */
+	token: "bsv20" | "bsv21" | null;
+	/** A BSV-21 listing's token id, when the output carries it. */
+	tokenId?: string;
+}
+
 /** An output still in the pay-key wallet after the transfer. */
 export interface LeftOutput {
 	basket: string;
 	outpoint: string;
 	reason: string;
+	/** Set when the output is still listed. */
+	listing?: PayKeyListing;
 }
 
 /** Thrown when anything is left: the wallet must not be re-rooted. */
@@ -110,8 +127,20 @@ export class PayKeyTransferIncompleteError extends Error {
 	readonly errors: string[];
 	/** Listing cancels that went through earlier in the same run. */
 	cancelTxids: string[] = [];
-	constructor(left: LeftOutput[], transferTxids: string[], errors: string[]) {
-		super(describeLeft(left, transferTxids));
+	constructor(
+		left: LeftOutput[],
+		transferTxids: string[],
+		errors: string[],
+		feeBalanceKept = false,
+		inventoryError?: { message: string; cause: unknown },
+	) {
+		super(
+			(inventoryError?.message ?? describeLeft(left, transferTxids)) +
+				(feeBalanceKept
+					? " The BSV fee balance was left in place so you can retry."
+					: ""),
+			{ cause: inventoryError?.cause },
+		);
 		this.name = "PayKeyTransferIncompleteError";
 		this.left = left;
 		this.transferTxids = transferTxids;
@@ -128,18 +157,25 @@ function describeLeft(left: LeftOutput[], txids: string[]): string {
 	}
 	const parts = [...byBasket].map(([basket, items]) => {
 		const reasons = [...new Set(items.map((i) => i.reason))].join("; ");
-		const shown = items
-			.slice(0, 3)
-			.map((i) => i.outpoint)
-			.join(", ");
-		const more = items.length > 3 ? ` and ${items.length - 3} more` : "";
+		const shownItems = items.filter(
+			(item, index) =>
+				index < 3 ||
+				item.listing?.token === "bsv20" ||
+				item.reason.includes("BSV-20"),
+		);
+		const shown = shownItems.map((i) => i.outpoint).join(", ");
+		const omitted = items.length - shownItems.length;
+		const more = omitted ? ` and ${omitted} more` : "";
 		return `${items.length} in "${basket}" (${shown}${more}): ${reasons}`;
 	});
 	const moved =
 		txids.length > 0
 			? ` ${txids.length} transfer transaction${txids.length !== 1 ? "s" : ""} already sent to the identity wallet: ${txids.join(", ")}.`
 			: "";
-	return `Your wallet was not switched to the identity key, because ${left.length} output${left.length !== 1 ? "s" : ""} could not be moved out of the current wallet: ${parts.join(" | ")}.${moved} Everything is still in the current wallet.`;
+	const remaining = txids.length
+		? "The outputs listed above are still in the current wallet."
+		: "Everything is still in the current wallet.";
+	return `Your wallet was not switched to the identity key, because ${left.length} output${left.length !== 1 ? "s" : ""} could not be moved out of the current wallet: ${parts.join(" | ")}.${moved} ${remaining}`;
 }
 
 /**
@@ -203,6 +239,83 @@ const LISTING_TAGS = new Set(["ordlock", ORDLOCK_V2_TAG]);
 
 function isListed(output: WalletOutput): boolean {
 	return (output.tags ?? []).some((tag) => LISTING_TAGS.has(tag));
+}
+
+function uniqueHoldings(holdings: Holding[]): Holding[] {
+	const byOutpoint = new Map<string, Holding>();
+	for (const holding of holdings) {
+		const outpoint = normalizeOutpoint(holding.output.outpoint);
+		const existing = byOutpoint.get(outpoint);
+		if (!existing || (!isListed(existing.output) && isListed(holding.output))) {
+			byOutpoint.set(outpoint, holding);
+		}
+	}
+	return [...byOutpoint.values()];
+}
+
+function payKeyListing(h: Holding): PayKeyListing {
+	const token =
+		h.kind === "bsv21" || isBsv21Ordinal(h.output)
+			? "bsv21"
+			: h.kind === "bsv20" || isBsv20Ordinal(h.output)
+				? "bsv20"
+				: null;
+	const tokenId =
+		token === "bsv21" ? bsv21FieldsFromOutput(h.output).tokenId : undefined;
+	return {
+		basket: h.basket,
+		outpoint: h.output.outpoint,
+		id: walletAssetId(h.output),
+		token,
+		...(tokenId ? { tokenId } : {}),
+	};
+}
+
+/**
+ * Listings once per outpoint. A wallet that reads legacy basket names along
+ * with the current one returns the same output under both; the entry under
+ * `preferBasket` wins.
+ */
+export function uniqueListings(
+	listings: readonly PayKeyListing[],
+	preferBasket: string,
+): PayKeyListing[] {
+	const byOutpoint = new Map<string, PayKeyListing>();
+	for (const listing of listings) {
+		const seen = byOutpoint.get(listing.outpoint);
+		if (
+			!seen ||
+			(seen.basket !== preferBasket && listing.basket === preferBasket)
+		) {
+			byOutpoint.set(listing.outpoint, listing);
+		}
+	}
+	return [...byOutpoint.values()];
+}
+
+/** Every output the pay-key wallet still has listed, once each. */
+export async function readPayKeyListings(
+	wallet: WalletInterface,
+): Promise<PayKeyListing[]> {
+	const holdings = await readHoldings(wallet, false);
+	const listed: PayKeyListing[] = [];
+	for (const h of holdings) {
+		if (!isListed(h.output)) continue;
+		// A BSV-21 token id can sit only in encrypted customInstructions;
+		// read it as the SDK cancel will.
+		let customInstructions = h.output.customInstructions;
+		try {
+			customInstructions =
+				(await ensurePlaintextCi(wallet, customInstructions)) ??
+				customInstructions;
+		} catch (error) {
+			console.error("[migration] could not read a listing's metadata", error);
+		}
+		listed.push(
+			payKeyListing({ ...h, output: { ...h.output, customInstructions } }),
+		);
+	}
+	return uniqueListings(listed, ONESAT_BASKET);
 }
 
 function tagValue(output: WalletOutput, prefix: string): string | undefined {
@@ -414,7 +527,44 @@ export async function transferPayKeyWallet(
 		}
 	};
 
-	const holdings = await readHoldings(ctx.wallet);
+	const incomplete = (remaining: Holding[], feeBalanceKept = false) => {
+		const left = remaining.map(
+			(h): LeftOutput => ({
+				basket: h.basket,
+				outpoint: h.output.outpoint,
+				reason: leftReason(h, failedReason, errors),
+				...(isListed(h.output) ? { listing: payKeyListing(h) } : {}),
+			}),
+		);
+		console.error("[migration] pay-key wallet still holds outputs", left);
+		return new PayKeyTransferIncompleteError(
+			left,
+			txids,
+			errors,
+			feeBalanceKept,
+		);
+	};
+
+	const readRemaining = async (beforeBsv: boolean) => {
+		try {
+			return uniqueHoldings(await readHoldings(ctx.wallet, false));
+		} catch (cause) {
+			const reason = cause instanceof Error ? cause.message : String(cause);
+			const when = beforeBsv ? "before moving BSV" : "after the transfer";
+			const message = `Could not check the wallet ${when}: ${reason}`;
+			throw new PayKeyTransferIncompleteError(
+				[],
+				txids,
+				[...errors, message],
+				beforeBsv,
+				{ message, cause },
+			);
+		}
+	};
+
+	const holdings = uniqueHoldings(await readHoldings(ctx.wallet));
+	const listed = holdings.filter((h) => isListed(h.output));
+	if (listed.length > 0) throw incomplete(listed);
 	const ordinals: Holding[] = [];
 	const bsv20: Holding[] = [];
 	const plainBsv: Holding[] = [];
@@ -422,7 +572,6 @@ export async function transferPayKeyWallet(
 	let hasChange = false;
 
 	for (const h of holdings) {
-		if (isListed(h.output)) continue;
 		if (h.kind === "bsv") {
 			if (h.basket === CHANGE_BASKET) hasChange = true;
 			else plainBsv.push(h);
@@ -453,11 +602,17 @@ export async function transferPayKeyWallet(
 	for (const h of bsv20) {
 		const fields = bsv20Fields(h.output);
 		if (!fields) continue;
-		await move(
-			`Move ${fields.amt} ${fields.tick} (BSV-20) to identity wallet`,
-			[h],
-			[BSV20.transfer(fields.tick, fields.amt).lock(destination).toHex()],
-		);
+		const label = `Move ${fields.amt} ${fields.tick} (BSV-20) to identity wallet`;
+		try {
+			const script = BSV20.transfer(fields.tick, fields.amt)
+				.lock(destination)
+				.toHex();
+			await move(label, [h], [script]);
+		} catch (error) {
+			record(label, [h], {
+				error: error instanceof Error ? error.message : String(error),
+			});
+		}
 	}
 
 	for (const [tokenId, outputs] of bsv21) {
@@ -468,7 +623,16 @@ export async function transferPayKeyWallet(
 			if (amt === null) known = false;
 			else total += amt;
 		}
-		if (!known || total <= 0n) continue;
+		if (!known || total <= 0n) {
+			const reason = known ? "amount is zero" : "an output amount is unknown";
+			for (const h of outputs) {
+				failedReason.set(
+					h.output.outpoint,
+					`BSV-21 ${tokenId} group stayed because ${reason}`,
+				);
+			}
+			continue;
+		}
 		const label = `Move BSV-21 ${tokenId} to identity wallet`;
 		try {
 			record(
@@ -485,6 +649,13 @@ export async function transferPayKeyWallet(
 			});
 		}
 	}
+
+	// A successful send can still leave outputs in the wallet, for example
+	// when the BSV-21 overlay accepts only some of a group's inputs.
+	const beforeBsv = (await readRemaining(true)).filter(
+		(h) => h.kind !== "bsv" || isListed(h.output),
+	);
+	if (beforeBsv.length > 0) throw incomplete(beforeBsv, true);
 
 	// Funding and deposit BSV is first gathered into wallet change (the way
 	// sweepDeposit does), since only change funds a send; it pays its own fee.
@@ -516,16 +687,8 @@ export async function transferPayKeyWallet(
 		}
 	}
 
-	const remaining = await readHoldings(ctx.wallet, false);
-	if (remaining.length > 0) {
-		const left = remaining.map((h) => ({
-			basket: h.basket,
-			outpoint: h.output.outpoint,
-			reason: leftReason(h, failedReason, errors),
-		}));
-		console.error("[migration] pay-key wallet still holds outputs", left);
-		throw new PayKeyTransferIncompleteError(left, txids, errors);
-	}
+	const remaining = await readRemaining(false);
+	if (remaining.length > 0) throw incomplete(remaining);
 	return { address, txids };
 }
 

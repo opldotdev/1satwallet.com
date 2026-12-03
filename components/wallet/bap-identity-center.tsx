@@ -56,7 +56,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ProfileImagePicker } from "@/components/wallet/profile-image-picker";
 import { useStackFeatures } from "@/lib/hooks/use-stack-features";
-import { profileEditorPreviewUrl } from "@/lib/p2p-public-profile";
+import {
+	fetchImageReferenceMetadata,
+	profileEditorPreviewUrl,
+} from "@/lib/p2p-public-profile";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
 import {
 	BAP_DISCOVERY_PAGE_SIZE,
@@ -66,6 +69,7 @@ import {
 	buildBapAttestationReview,
 	hasProfileErrors,
 	identityActionMessage,
+	imageReferenceOrigin,
 	mergeBapProfile,
 	normalizeBapDiscovery,
 	profileDraftFromRecord,
@@ -130,7 +134,19 @@ function ProfileImageField({
 }) {
 	const { chain } = useWalletToolbox();
 	const [pickerOpen, setPickerOpen] = useState(false);
-	const previewUrl = error ? undefined : profileEditorPreviewUrl(value, chain);
+	// An ordinal's metadata says whether it is a Theme Token, drawn from its
+	// share image rather than its content (a package directory).
+	const origin = error ? undefined : imageReferenceOrigin(value);
+	const metadataQuery = useQuery({
+		queryKey: ["bap-image-metadata", chain, origin],
+		queryFn: () => fetchImageReferenceMetadata(value, chain),
+		enabled: Boolean(origin),
+		staleTime: Number.POSITIVE_INFINITY,
+	});
+	const previewUrl =
+		error || (origin && metadataQuery.isPending)
+			? undefined
+			: profileEditorPreviewUrl(value, chain, metadataQuery.data);
 	return (
 		<div className="space-y-2">
 			<Label htmlFor={`bap-${field}`}>{label}</Label>

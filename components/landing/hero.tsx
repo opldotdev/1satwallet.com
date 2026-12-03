@@ -16,8 +16,8 @@ import { WalletTabs } from "@/components/wallet/wallet-tabs";
 import { useSound } from "@/hooks/use-sound";
 import { useWallet } from "@/providers/wallet-provider";
 import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
-import { SharedPresence, useLandingFloor } from "./shared-presence";
-import { TradeRequestListener } from "./trade-request-listener";
+import { floorBarShown, useFloor } from "./floor-provider";
+import { SharedPresence } from "./shared-presence";
 
 // The logo box (here and in Logo3D) is short enough that the wallet chooser
 // and its slide picker under it show in a 1280x800 window.
@@ -50,7 +50,7 @@ const Logo3D = dynamic(
  * stored here, it is the logo and Unlock or Open wallet.
  */
 export function LandingHero() {
-	const floor = useLandingFloor();
+	const floor = useFloor();
 	const { play } = useSound();
 	const { hasWallet, isWalletInitialized, isWalletLocked } = useWallet();
 	const { connectionStatus, identityKey, isInitialized, isInitializing } =
@@ -80,11 +80,7 @@ export function LandingHero() {
 		if (!resolving && noWalletHere) setChooserShown(true);
 	}, [resolving, noWalletHere]);
 	const choosing = noWalletHere && (chooserShown || !resolving);
-	const barShown =
-		floor.state.kind === "live" ||
-		floor.state.kind === "joining" ||
-		floor.state.kind === "error" ||
-		floor.state.kind === "left";
+	const barShown = floorBarShown(floor);
 
 	return (
 		<div
@@ -153,7 +149,6 @@ export function LandingHero() {
 			)}
 
 			<SharedPresence floor={floor} />
-			<TradeRequestListener />
 		</div>
 	);
 }

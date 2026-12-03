@@ -285,9 +285,13 @@ describe("wallet chrome", () => {
 		);
 		assert.match(header, /aria-label=\{`Back to \$\{section\.parentTitle\}`\}/);
 		assert.doesNotMatch(header, /at a glance/);
-		// The connection is a dot with a screen-reader label; Lock and
-		// Disconnect are icons on phones.
-		assert.match(header, /<span className="sr-only">\{label\}<\/span>/);
+		// The connection is a dot with a screen-reader label that opens
+		// Diagnostics; Lock and Disconnect are icons on phones.
+		assert.match(header, /aria-label="Wallet status"/);
+		assert.match(
+			header,
+			/id="wallet-status-label" role="status">\s*\{statusLabel\}/,
+		);
 		assert.match(header, /<span className="max-md:sr-only">Lock<\/span>/);
 		assert.match(header, /<span className="max-md:sr-only">Disconnect<\/span>/);
 	});

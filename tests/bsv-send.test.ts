@@ -4,6 +4,7 @@ import type { SendBsvInput, SendBsvResponse } from "@1sat/actions";
 import type { HandleResolution } from "@1sat/client";
 import { PrivateKey, type WalletAction } from "@bsv/sdk";
 import {
+	amountForRecipient,
 	checkBsvRecipient,
 	formatResolvedHandle,
 	HANDLE_MISMATCH,
@@ -14,6 +15,8 @@ import {
 	PAYMAIL_REFUSED,
 	parseHandlePaymentDescription,
 	parseIdentityKeyRecipient,
+	parsePeerPayLink,
+	peerPayLink,
 	runHandleSend,
 	runHandleSendCancel,
 } from "@/lib/wallet/bsv-send";
@@ -57,6 +60,37 @@ describe("recipient parsing", () => {
 		assert.equal(parseIdentityKeyRecipient(` peerpay:${key} `), key);
 		assert.equal(parseIdentityKeyRecipient(`04${key.slice(2)}`), null);
 		assert.equal(parseIdentityKeyRecipient("bob@example.com"), null);
+	});
+
+	it("reads a BRC-125 link's requested amount", () => {
+		assert.deepEqual(parsePeerPayLink(`peerpay:${key}?sats=12345`), {
+			identityKey: key,
+			satoshis: 12345,
+		});
+		assert.deepEqual(parsePeerPayLink(`PeerPay:${key}?sats=0`), {
+			identityKey: key,
+			satoshis: null,
+		});
+		assert.deepEqual(parsePeerPayLink(`peerpay:${key}?label=x`), {
+			identityKey: key,
+			satoshis: null,
+		});
+		assert.equal(parsePeerPayLink(`peerpay:${key}?sats=1&sats=2`), null);
+		assert.equal(parsePeerPayLink(`peerpay:${key}?sats=-1`), null);
+		assert.equal(parsePeerPayLink(`peerpay:${key}?sats=`), null);
+		assert.equal(parsePeerPayLink(`peerpay:${key}?sats=1e9`), null);
+		assert.equal(parsePeerPayLink(`${key}?sats=5`), null);
+	});
+
+	it("builds the link with an amount only when one is asked", () => {
+		assert.equal(peerPayLink(key), `peerpay:${key}`);
+		assert.equal(peerPayLink(key, null), `peerpay:${key}`);
+		assert.equal(peerPayLink(key, 0), `peerpay:${key}`);
+		assert.equal(peerPayLink(key, 500), `peerpay:${key}?sats=500`);
+		assert.deepEqual(parsePeerPayLink(peerPayLink(key, 500)), {
+			identityKey: key,
+			satoshis: 500,
+		});
 	});
 
 	it("formats a resolution in the @ form, with its tag", () => {
@@ -461,5 +495,35 @@ describe("handle payments waiting to be claimed", () => {
 		);
 		assert.equal(settled.kind, "refused");
 		assert.equal(ownLogs().length, 1);
+	});
+});
+
+describe("amountForRecipient", () => {
+	const key =
+		"02e53fd161c6bbe169600904c37009593d0671e5df89384fcbc93fff6de38768c4";
+	it("puts a link's amount in place of a typed one", () => {
+		assert.deepEqual(
+			amountForRecipient(`peerpay:${key}?sats=5000`, "1", null),
+			{
+				amount: "0.00005000",
+				prefilled: "0.00005000",
+			},
+		);
+	});
+	it("clears an amount a link filled when the link goes", () => {
+		assert.deepEqual(amountForRecipient(key, "0.00005000", "0.00005000"), {
+			amount: "",
+			prefilled: null,
+		});
+	});
+	it("leaves a typed amount alone for a recipient with none", () => {
+		assert.deepEqual(amountForRecipient(`peerpay:${key}`, "1", null), {
+			amount: "1",
+			prefilled: null,
+		});
+		assert.deepEqual(amountForRecipient(key, "2", "0.00005000"), {
+			amount: "2",
+			prefilled: null,
+		});
 	});
 });

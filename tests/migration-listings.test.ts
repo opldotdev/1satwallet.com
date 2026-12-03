@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { OneSatContext, WalletOutput } from "@1sat/actions";
+import { withoutOffered } from "@/lib/wallet/first-run-migration";
 import {
 	ASSET_TYPES,
 	cancelListedAssets,
@@ -137,12 +138,60 @@ describe("migration listing plan", () => {
 		assert.deepEqual(calls, [{ id: "one" }]);
 	});
 
+	it("retries only the failed listing from a stale cancel-only inventory", async () => {
+		const inventory = listedFromWallet([
+			walletOut(tx("aa"), ["id:first", "ordlock"]),
+			walletOut(tx("bb"), ["id:second", "ordlock"]),
+		]);
+		const events: string[] = [];
+		let retrying = false;
+		const actions = {
+			cancel: async (_ctx: OneSatContext, { id }: { id: string }) => {
+				events.push(`wallet ${id}`);
+				return id === "second" && !retrying
+					? { error: "retry me" }
+					: { txid: id };
+			},
+		} as OrdinalActionSet;
+		const ctx = {} as OneSatContext;
+		const partial = await cancelListedAssets(
+			ctx,
+			inventory,
+			actions,
+			(txid) => {
+				events.push(`completed ${txid}`);
+			},
+			(outpoint) => {
+				events.push(`started ${outpoint}`);
+				return undefined;
+			},
+		);
+		assert.equal(partial.ok, false);
+		assert.deepEqual(events, [
+			`started ${tx("aa")}`,
+			"wallet first",
+			"completed first",
+			`started ${tx("bb")}`,
+			"wallet second",
+		]);
+		retrying = true;
+		const remaining = withoutOffered(
+			inventory,
+			{ cancel: [], stay: [] },
+			partial.cancelled?.map((outpoint) => outpoint.replace(".", "_")),
+		);
+		const retry = await cancelListedAssets(ctx, remaining, actions);
+		assert.equal(retry.ok, true);
+		assert.deepEqual(retry.txids, ["second"]);
+		assert.deepEqual(events.slice(5), ["wallet second"]);
+	});
+
 	it("blocks migrate-away when a selected listing cannot be cancelled", async () => {
 		const result = await cancelListedAssets({} as OneSatContext, [
 			{ outpoint: tx("aa"), id: null, source: "wallet" },
 		]);
 		assert.equal(result.ok, false);
-		assert.match(result.errors[0] ?? "", /asset ID/);
+		assert.match(result.errors[0] ?? "", /no wallet record/);
 		assert.doesNotMatch(result.errors.join(" "), /seed|wif|private/i);
 	});
 });
@@ -245,6 +294,23 @@ describe("BSV-20 in the migration plan", () => {
 });
 
 describe("migration listing UI contract", () => {
+	it("applies the cancelled-outpoint filter on both delist-only screens", () => {
+		for (const path of [
+			"app/(main)/wallet/migrate/page.tsx",
+			"components/wallet/migration-wizard.tsx",
+		]) {
+			const delist = read(path)
+				.split("const runDelistOnly")[1]
+				.split("}, [")[0];
+			assert.match(
+				delist,
+				/const walletListings = withoutOffered\([\s\S]*?cancelledEarlier\.current/,
+			);
+			assert.match(delist, /toolbox\.oneSatContext,\s*walletListings,/);
+			assert.match(delist, /cancelledEarlier\.current(?:\.push| = )/);
+		}
+	});
+
 	it("shows listings as a check item with delist-only and type picks", () => {
 		const source = [
 			"app/(main)/wallet/migrate/page.tsx",

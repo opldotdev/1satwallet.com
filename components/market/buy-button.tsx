@@ -118,9 +118,14 @@ export default function BuyButton({
 
 	if (!oneSatContext) {
 		return (
-			<Button asChild variant="outline">
-				<Link href="/wallet">Connect a wallet to buy</Link>
-			</Button>
+			<div className="flex flex-wrap gap-2">
+				<Button asChild>
+					<Link href="/wallet">Connect a wallet to buy</Link>
+				</Button>
+				<Button asChild variant="outline">
+					<Link href="/download">Get the app</Link>
+				</Button>
+			</div>
 		);
 	}
 

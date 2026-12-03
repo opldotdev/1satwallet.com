@@ -107,6 +107,28 @@ describe("wallet home Send and Receive", () => {
 		mock.module("@/providers/wallet-toolbox-provider", () => ({
 			useWalletToolbox: () => stubs.toolbox,
 		}));
+		// Discovery reads the overlay; here it answers at once that the box
+		// isn't advertised, so no request leaves the test.
+		await stub("@/lib/wallet/messagebox-discovery", (real) => ({
+			...real,
+			liveDiscoveryDeps: () => ({
+				ownHost: "https://messagebox.example",
+				lookup: async () => ({ outputs: 0, answered: true }),
+				client: {
+					queryAdvertisements: async () => [],
+					revokeHostAdvertisement: async () => {
+						throw new Error("not in this test");
+					},
+				},
+				unlistedAdvertisements: async () => [],
+				createAdvertisement: async () => {
+					throw new Error("not in this test");
+				},
+				submit: async () => {
+					throw new Error("not in this test");
+				},
+			}),
+		}));
 		await stub("@/hooks/use-wallet-handles", (real) => ({
 			...real,
 			useWalletHandles: () => stubs.handles,
@@ -211,15 +233,17 @@ describe("wallet home Send and Receive", () => {
 		await flush();
 	};
 
-	it("offers the address, the wallet's handles and its PeerPay link in the built-in wallet", async () => {
+	it("leads with the wallet's handle, then the address and its PeerPay link in the built-in wallet", async () => {
 		await mount();
 		const tabs = Array.from(document.querySelectorAll('[role="tab"]')).map(
 			(t) => t.textContent,
 		);
-		assert.deepEqual(tabs, ["Address", "Handle", "PeerPay"]);
+		assert.deepEqual(tabs, ["Handle", "Address", "PeerPay"]);
+		// It opens on the handle when the wallet has one.
+		assert.match(document.body.textContent ?? "", /@me@1sat\.app/);
 
 		await press(document.querySelectorAll('[role="tab"]')[1]);
-		assert.match(document.body.textContent ?? "", /@me@1sat\.app/);
+		assert.ok(document.querySelector('input[aria-label="Deposit address"]'));
 
 		await press(document.querySelectorAll('[role="tab"]')[2]);
 		const key = document.querySelector(
@@ -231,12 +255,17 @@ describe("wallet home Send and Receive", () => {
 				'[aria-label="QR code for this wallet\'s PeerPay link"]',
 			),
 		);
+		// Not advertised, so the discovery prompt and its fee show.
+		assert.match(
+			document.body.textContent ?? "",
+			/Turn on wallet discovery.*1 satoshi plus a small network fee/,
+		);
 	});
 
 	it("offers registration when the wallet holds no handle", async () => {
 		stubs.handles = { ...stubs.handles, data: [] };
 		await mount();
-		await press(document.querySelectorAll('[role="tab"]')[1]);
+		await press(document.querySelectorAll('[role="tab"]')[0]);
 		assert.ok(document.getElementById("register-handle-name"));
 		const link = Array.from(document.querySelectorAll("a")).find((a) =>
 			a.textContent?.includes("Register on the handle site"),
@@ -279,6 +308,25 @@ describe("wallet home Send and Receive", () => {
 				],
 			},
 		]);
-		assert.match(document.body.textContent ?? "", /Payment sent/);
+		assertOnlyConfirmation();
 	});
+
+	it("shows only the confirmation after paying an address", async () => {
+		await mount();
+		await type("wallet-home-recipient", "1BoatSLRHtKNngkdXEeobR76b53LETtpyT");
+		await type("wallet-home-amount", "0.0001");
+		await press(button("Review payment"));
+		await press(button("Confirm and send"));
+		assert.equal(stubs.sent.length, 1);
+		assertOnlyConfirmation();
+	});
+
+	const assertOnlyConfirmation = () => {
+		const text = document.body.textContent ?? "";
+		assert.match(text, /Payment sent/);
+		assert.equal(document.getElementById("wallet-home-recipient"), null);
+		assert.equal(document.getElementById("wallet-home-amount"), null);
+		assert.equal(document.getElementById("wallet-home-memo"), null);
+		assert.doesNotMatch(text, /Review payment|Waiting to be claimed/);
+	};
 });

@@ -1,10 +1,9 @@
 "use client";
 
 import { PrivateKey } from "@bsv/sdk";
-import { Cable, Copy, Import, Loader2, Plus, Wallet } from "lucide-react";
+import { Cable, Import, Loader2, Plus, Wallet } from "lucide-react";
 import Link from "next/link";
 import * as React from "react";
-import { useState } from "react";
 import { MainnetOnly } from "@/components/mainnet-only";
 import { NavUser } from "@/components/nav-user";
 import { Button } from "@/components/ui/button";
@@ -23,14 +22,9 @@ import {
 	SidebarSeparator,
 	useSidebar,
 } from "@/components/ui/sidebar";
-import {
-	Tooltip,
-	TooltipContent,
-	TooltipProvider,
-	TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { LegacySweepBanner } from "@/components/wallet/legacy-sweep-banner";
-import { useCopyWithSound } from "@/hooks/use-copy-with-sound";
+import { ReceiveValueRow } from "@/components/wallet/receive-value";
+import { useOwnDisplayName, useOwnHandle } from "@/hooks/use-display-name";
 import { useSound } from "@/hooks/use-sound";
 import { PRIVACY_MODE_KEY } from "@/lib/constants";
 import { useStackFeatures } from "@/lib/hooks/use-stack-features";
@@ -99,10 +93,11 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
 		PRIVACY_MODE_KEY,
 		false,
 	);
-	const [, copy] = useCopyWithSound();
 	const { play } = useSound();
 	const { isMobile, setOpenMobile } = useSidebar();
 	const featuresQuery = useStackFeatures();
+	const ownHandle = useOwnHandle();
+	const ownName = useOwnDisplayName();
 
 	// Navigation from the sidebar must close the mobile sheet — otherwise the
 	// overlay stays on top of the new page and taps appear to do nothing
@@ -110,7 +105,6 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
 		play("click");
 		if (isMobile) setOpenMobile(false);
 	};
-	const [copiedAddress, setCopiedAddress] = useState(false);
 
 	const bsvBalance = balance ? balance.total / 100_000_000 : 0;
 	const usdBalance = exchangeRate ? bsvBalance * exchangeRate : 0;
@@ -151,12 +145,6 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
 	const resolvedDepositAddress =
 		depositAddress ||
 		(isExternal || chain === "test" ? "" : identityAddress || payAddress);
-
-	const handleCopyAddress = () => {
-		copy(resolvedDepositAddress);
-		setCopiedAddress(true);
-		setTimeout(() => setCopiedAddress(false), 2000);
-	};
 
 	if (!isWalletInitialized) {
 		return (
@@ -261,39 +249,12 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
 					</Link>
 
 					<div className="mb-4">
-						<div className="flex items-center justify-between gap-2 rounded-md border border-border/50 bg-muted/50 p-2">
-							<div className="flex flex-col overflow-hidden">
-								<span className="text-[10px] font-medium text-muted-foreground uppercase">
-									{isExternal ? "Receive" : "Deposit Address"}
-								</span>
-								<span className="truncate font-mono text-xs text-foreground/80">
-									{resolvedDepositAddress ||
-										(isExternal ? "Unavailable" : "Locked")}
-								</span>
-							</div>
-							<TooltipProvider>
-								<Tooltip>
-									<TooltipTrigger asChild>
-										<Button
-											variant="ghost"
-											size="icon"
-											className="h-6 w-6 shrink-0"
-											onClick={(e) => {
-												e.preventDefault();
-												handleCopyAddress();
-											}}
-											disabled={!resolvedDepositAddress}
-											aria-label="Copy deposit address"
-										>
-											<Copy className="h-3 w-3" />
-										</Button>
-									</TooltipTrigger>
-									<TooltipContent>
-										<p>{copiedAddress ? "Copied!" : "Copy address"}</p>
-									</TooltipContent>
-								</Tooltip>
-							</TooltipProvider>
-						</div>
+						<ReceiveValueRow
+							address={resolvedDepositAddress || null}
+							addressLabel={isExternal ? "Receive" : "Deposit Address"}
+							addressPlaceholder={isExternal ? "Unavailable" : "Locked"}
+							handle={isExternal ? null : ownHandle}
+						/>
 					</div>
 				</div>
 			</SidebarHeader>
@@ -351,8 +312,10 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
 			<SidebarFooter>
 				<NavUser
 					user={{
-						name: "1Sat User",
-						email: activeAddress ? activeAddress.slice(0, 8) : "No Wallet",
+						name: ownName ?? "1Sat User",
+						email:
+							(isExternal ? null : ownHandle) ??
+							(activeAddress ? activeAddress.slice(0, 8) : "No Wallet"),
 						address: activeAddress || "1sat",
 					}}
 				/>

@@ -1,4 +1,7 @@
-import type { SweepAuditRecord } from "@/lib/sweep-audit/record";
+import type {
+	ListingCancelCheckpoint,
+	SweepAuditRecord,
+} from "@/lib/sweep-audit/record";
 
 /**
  * Where sweep audit records live: one IndexedDB database in this browser,
@@ -6,6 +9,8 @@ import type { SweepAuditRecord } from "@/lib/sweep-audit/record";
  * browser; the user exports a record to share it.
  */
 export interface SweepAuditStore {
+	/** Save a cancel checkpoint before the asynchronous put can run. */
+	checkpointCancel?(record: SweepAuditRecord): void;
 	put(record: SweepAuditRecord): Promise<void>;
 	/** The run, when it belongs to this wallet. */
 	get(identityKey: string, id: string): Promise<SweepAuditRecord | null>;
@@ -16,6 +21,17 @@ export interface SweepAuditStore {
 export const SWEEP_AUDIT_DATABASE = "1sat-sweep-audit";
 const RUNS = "runs";
 const BY_IDENTITY = "identityKey";
+
+export class SweepAuditCheckpointReadError extends Error {
+	constructor(
+		readonly checkpoints: SweepAuditRecord[],
+		cause: unknown,
+	) {
+		super("Could not read the audit database with local cancel checkpoints", {
+			cause,
+		});
+	}
+}
 
 function request<T>(req: IDBRequest<T>): Promise<T> {
 	return new Promise((resolve, reject) => {
@@ -122,8 +138,143 @@ export function memorySweepAuditStore(): SweepAuditStore {
 
 let browserStore: SweepAuditStore | null = null;
 
+const checkpointPrefix = (identityKey: string) =>
+	`1sat-sweep-audit:cancel:${identityKey}:`;
+
+/** Keep cancel checkpoints across a tab close during an IndexedDB write. */
+export function checkpointedSweepAuditStore(
+	store: SweepAuditStore,
+	getStorage: () => Pick<
+		Storage,
+		"length" | "key" | "getItem" | "setItem" | "removeItem"
+	>,
+): SweepAuditStore {
+	const keyFor = (record: SweepAuditRecord) =>
+		checkpointPrefix(record.identityKey) + record.id;
+	const read = (key: string): SweepAuditRecord | null => {
+		try {
+			const json = getStorage().getItem(key);
+			return json ? JSON.parse(json) : null;
+		} catch {
+			return null;
+		}
+	};
+	const merge = (
+		saved: SweepAuditRecord,
+		checkpoint: SweepAuditRecord,
+	): SweepAuditRecord => {
+		const cancels = new Map<string, ListingCancelCheckpoint>(
+			saved.listingCancels?.map((cancel) => [cancel.outpoint, cancel]),
+		);
+		for (const cancel of checkpoint.listingCancels ?? []) {
+			const savedCancel = cancels.get(cancel.outpoint);
+			if (
+				!savedCancel?.txid &&
+				!savedCancel?.otherSpendTxid &&
+				!savedCancel?.outsideCancelTxid
+			) {
+				cancels.set(cancel.outpoint, cancel);
+			}
+		}
+		return {
+			...saved,
+			cancelWalletKey: saved.cancelWalletKey ?? checkpoint.cancelWalletKey,
+			listingCancels: [...cancels.values()],
+			txids: {
+				...saved.txids,
+				cancel: [
+					...new Set([...saved.txids.cancel, ...checkpoint.txids.cancel]),
+				],
+			},
+		};
+	};
+	return {
+		checkpointCancel(record) {
+			getStorage().setItem(keyFor(record), JSON.stringify(record));
+		},
+		async put(record) {
+			await store.put(record);
+			const key = keyFor(record);
+			const checkpoint = read(key);
+			if (
+				checkpoint?.txids.cancel.every((txid) =>
+					record.txids.cancel.includes(txid),
+				) &&
+				(checkpoint.listingCancels ?? []).every((pending) =>
+					record.listingCancels?.some(
+						(saved) =>
+							saved.outpoint === pending.outpoint &&
+							(!pending.txid || saved.txid === pending.txid) &&
+							(!pending.otherSpendTxid ||
+								saved.otherSpendTxid === pending.otherSpendTxid) &&
+							(!pending.outsideCancelTxid ||
+								saved.outsideCancelTxid === pending.outsideCancelTxid) &&
+							(!pending.attemptLabel ||
+								saved.attemptLabel === pending.attemptLabel ||
+								saved.txid ||
+								saved.otherSpendTxid ||
+								saved.outsideCancelTxid) &&
+							(!pending.cancelFailed ||
+								saved.cancelFailed ||
+								saved.txid ||
+								saved.otherSpendTxid ||
+								saved.outsideCancelTxid) &&
+							(!pending.tokenReturn ||
+								saved.tokenReturn ||
+								saved.txid ||
+								saved.otherSpendTxid ||
+								saved.outsideCancelTxid),
+					),
+				)
+			) {
+				try {
+					getStorage().removeItem(key);
+				} catch {
+					// The checkpoint is already committed to IndexedDB.
+				}
+			}
+		},
+		async get(identityKey, id) {
+			const checkpoint = read(checkpointPrefix(identityKey) + id);
+			const saved = await store.get(identityKey, id);
+			return saved && checkpoint
+				? merge(saved, checkpoint)
+				: (saved ?? checkpoint);
+		},
+		async list(identityKey) {
+			const prefix = checkpointPrefix(identityKey);
+			const records = new Map<string, SweepAuditRecord>();
+			try {
+				const storage = getStorage();
+				for (let i = 0; i < storage.length; i++) {
+					const key = storage.key(i);
+					if (!key?.startsWith(prefix)) continue;
+					const checkpoint = read(key);
+					if (checkpoint) records.set(checkpoint.id, checkpoint);
+				}
+			} catch {
+				// IndexedDB can still have the full record.
+			}
+			const savedRecords = await store
+				.list(identityKey)
+				.catch((cause: unknown) => {
+					if (records.size === 0) throw cause;
+					throw new SweepAuditCheckpointReadError([...records.values()], cause);
+				});
+			for (const saved of savedRecords) {
+				const checkpoint = records.get(saved.id);
+				records.set(saved.id, checkpoint ? merge(saved, checkpoint) : saved);
+			}
+			return [...records.values()].sort(newestFirst);
+		},
+	};
+}
+
 /** The store this browser's pages share. */
 export function sweepAuditStore(): SweepAuditStore {
-	browserStore ??= indexedDbSweepAuditStore();
+	browserStore ??= checkpointedSweepAuditStore(
+		indexedDbSweepAuditStore(),
+		() => window.localStorage,
+	);
 	return browserStore;
 }

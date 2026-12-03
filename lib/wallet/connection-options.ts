@@ -56,6 +56,42 @@ export class WalletSwitchError extends Error {
 	}
 }
 
+/** What a wallet switch came to: the current wallet stays on a failure. */
+export type WalletSwitchOutcome = { ok: true } | { ok: false; reason: string };
+
+const SWITCH_TARGET_NAME: Record<WalletConnectionOption, string> = {
+	embedded: "built-in wallet",
+	injected: "browser extension",
+	desktop: "desktop app",
+};
+
+/** A short, specific reason a switch to `option` failed; the log has the rest. */
+export function switchFailureReason(
+	option: WalletConnectionOption,
+	error: unknown,
+): string {
+	const name = SWITCH_TARGET_NAME[option];
+	const detail =
+		error instanceof Error && error.message
+			? error.message.slice(0, 120)
+			: "unknown error";
+	if (error instanceof WalletSwitchError) {
+		if (error.reason === "unavailable") {
+			if (option === "desktop" && /allowed/i.test(error.message)) {
+				return "This browser hasn't let the site reach the desktop app.";
+			}
+			return option === "injected"
+				? "No browser extension wallet answered. Install or unlock it, then try again."
+				: "The desktop app didn't answer. Open it, then try again.";
+		}
+		if (error.reason === "identity-failed") {
+			return `The ${name} connected but didn't share its identity key.`;
+		}
+		return `The ${name} didn't connect: ${detail}`;
+	}
+	return `Couldn't switch to the ${name}: ${detail}`;
+}
+
 /** Probe and connect a target without touching the current wallet. */
 export async function prepareWalletSwitch(
 	target: Exclude<WalletConnectionOption, "embedded">,

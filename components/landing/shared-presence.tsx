@@ -11,8 +11,10 @@ import {
 	Users,
 } from "lucide-react";
 import {
+	createContext,
 	type ReactNode,
 	useCallback,
+	useContext,
 	useEffect,
 	useRef,
 	useState,
@@ -44,7 +46,18 @@ import {
 	SoundAlertDialogAction,
 	SoundAlertDialogCancel,
 } from "@/components/ui/sound-alert-dialog";
+import {
+	type PresenceClaim,
+	useDisplayNames,
+	useOwnHandle,
+	useRememberPresenceClaims,
+} from "@/hooks/use-display-name";
 import { useSound } from "@/hooks/use-sound";
+import {
+	handleName,
+	resolveDisplayName,
+	shortIdentityKey,
+} from "@/lib/display-name";
 import { signP2PCommand } from "@/lib/p2p-auth";
 import {
 	type FloorState,
@@ -78,12 +91,16 @@ interface PeerIdentity {
 	label: string;
 	expiresAt: number;
 	profile?: { displayName?: string; avatarUrl?: string };
+	/** Claimed by the wallet; shown only once it resolves to identityKey. */
+	handle?: string;
 }
 
 const ROOM_ID = PRESENCE_ROOM_ID;
 const HEARTBEAT_INTERVAL = 10_000;
 /** How long the relay may take to record a signed announcement. */
 const ANNOUNCE_TIMEOUT_MS = 15_000;
+/** How long the public profile lookup may take before joining without it. */
+const PROFILE_TIMEOUT_MS = 5_000;
 /** How long a saved external wallet gets to start reconnecting on load. */
 const RESUME_GRACE_MS = 3_000;
 const CURSOR_COLORS = [
@@ -93,12 +110,6 @@ const CURSOR_COLORS = [
 	"var(--chart-4)",
 	"var(--chart-5)",
 ];
-
-function truncateIdentifier(identifier: string): string {
-	return identifier.length <= 12
-		? identifier
-		: `${identifier.slice(0, 6)}…${identifier.slice(-4)}`;
-}
 
 /** The floor id of one tab's wallet, or null without a valid identity key. */
 export function getPresenceUserId(
@@ -113,8 +124,14 @@ export function getPresenceUserId(
 		: null;
 }
 
-function peerName(identity: PeerIdentity): string {
-	return identity.profile?.displayName ?? identity.label;
+function presenceClaim(identity: PeerIdentity): PresenceClaim {
+	return {
+		identityKey: identity.identityKey,
+		...(identity.profile?.displayName
+			? { bapName: identity.profile.displayName }
+			: {}),
+		...(identity.handle ? { handle: identity.handle } : {}),
+	};
 }
 
 function isCursorData(value: unknown): value is CursorData {
@@ -184,6 +201,7 @@ export function useLandingFloor(): LandingFloor {
 		wallet,
 	} = useWalletToolbox();
 	const { hasWallet, isWalletInitialized, isWalletLocked } = useWallet();
+	const ownHandle = handleName(useOwnHandle()) ?? null;
 	const announce = useMutation(api.presence.announce);
 	const [sessionId, setSessionId] = useState<string | null>(null);
 	const [left, setLeft] = useState(false);
@@ -214,6 +232,16 @@ export function useLandingFloor(): LandingFloor {
 	const userId = sessionId
 		? getPresenceUserId(identityKey, sessionId, chain)
 		: null;
+	// The announcement reads the context once, when it starts. A new context
+	// object (fresh services) is the same wallet, so it must not restart the
+	// announcement and ask a connected wallet to sign again.
+	const contextRef = useRef(oneSatContext);
+	contextRef.current = oneSatContext;
+	const hasContext = Boolean(oneSatContext);
+	// Likewise the handle: it loads after the page, and each announcement
+	// (refreshed every minute) carries the latest without a second signature.
+	const handleRef = useRef(ownHandle);
+	handleRef.current = ownHandle;
 	const canJoin =
 		convexConfigured &&
 		connectionStatus === "ready" &&
@@ -223,7 +251,8 @@ export function useLandingFloor(): LandingFloor {
 	// react-doctor-disable-next-line react-doctor/effect-needs-cleanup -- the returned cleanup clears refreshTimer and cancelled blocks late async rescheduling.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: attempt re-runs the announcement after Try again.
 	useEffect(() => {
-		if (!canJoin || !userId || !wallet || !oneSatContext || !sessionId) {
+		const ctx = contextRef.current;
+		if (!canJoin || !userId || !wallet || !ctx || !sessionId) {
 			return;
 		}
 		let cancelled = false;
@@ -233,8 +262,9 @@ export function useLandingFloor(): LandingFloor {
 		const publish = async () => {
 			try {
 				if (!profileLoaded) {
-					publicProfile = await publicProfileClaimFromWallet(
-						oneSatContext,
+					publicProfile = await withTimeout(
+						publicProfileClaimFromWallet(ctx),
+						PROFILE_TIMEOUT_MS,
 					).catch((error) => {
 						// The floor works without a profile; the key's short form is shown.
 						console.warn("[p2p-floor] public profile unavailable", error);
@@ -247,6 +277,7 @@ export function useLandingFloor(): LandingFloor {
 					sessionId,
 					userId,
 					...(publicProfile ? { publicProfile } : {}),
+					...(handleRef.current ? { handle: handleRef.current } : {}),
 				});
 				await withTimeout(announce(signed), ANNOUNCE_TIMEOUT_MS);
 				if (!cancelled) {
@@ -296,7 +327,7 @@ export function useLandingFloor(): LandingFloor {
 		attempt,
 		canJoin,
 		chain,
-		oneSatContext,
+		hasContext,
 		sessionId,
 		userId,
 		wallet,
@@ -336,7 +367,11 @@ export function useLandingFloor(): LandingFloor {
 		userId: isAnnounced ? userId : null,
 		selfName:
 			isAnnounced && identityKey
-				? (announced?.displayName ?? truncateIdentifier(identityKey))
+				? resolveDisplayName({
+						identityKey,
+						bapName: announced?.displayName,
+						handle: ownHandle,
+					})
 				: null,
 		chain,
 		leave: () => {
@@ -386,10 +421,22 @@ function PeerContextMenu({
 	);
 }
 
+/**
+ * True where the floor bar sits in the page's flow instead of floating over
+ * the bottom of the screen: on the wallet tabs a floating bar would cover
+ * their buttons.
+ */
+export const FloorBarInline = createContext(false);
+
 function FloorBar({ children }: { children: ReactNode }) {
+	const inline = useContext(FloorBarInline);
 	return (
 		<div
-			className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-3 pb-[max(--spacing(3),env(safe-area-inset-bottom))] pointer-events-none"
+			className={
+				inline
+					? "mx-auto flex w-full max-w-[1320px] justify-center px-4 pt-4 md:px-6 xl:px-8"
+					: "fixed inset-x-0 bottom-0 z-40 flex justify-center px-3 pb-[max(--spacing(3),env(safe-area-inset-bottom))] pointer-events-none"
+			}
 			data-testid="floor-bar"
 		>
 			<div
@@ -482,6 +529,15 @@ function LiveFloor({
 	const peers = identityKey
 		? floorPeers(floorEntries, { userId, identityKey, chain })
 		: [];
+	const claims = peers.map((peer) => presenceClaim(peer.identity));
+	useRememberPresenceClaims(claims);
+	const names = useDisplayNames(
+		claims.map((claim) => claim.identityKey),
+		claims,
+	);
+	const peerName = (identity: PeerIdentity) =>
+		names.get(identity.identityKey.toLowerCase()) ??
+		shortIdentityKey(identity.identityKey);
 
 	const sendTradeRequest = async (peer: PeerIdentity) => {
 		if (!wallet || requesting) return;
@@ -557,18 +613,22 @@ function LiveFloor({
 										fill="currentColor"
 										strokeWidth={1}
 									/>
+									{/* Every cursor color is a light or mid tone, so the
+									    label text is near-black for contrast. */}
 									<div
-										className="absolute top-6 left-6 whitespace-nowrap rounded-full px-2 py-1 font-mono text-xs font-medium text-white shadow-lg"
+										className="absolute top-6 left-6 inline-flex w-max max-w-48 items-center gap-1.5 rounded-full py-1 pr-2.5 pl-1 text-xs font-semibold leading-4 text-zinc-950 shadow-lg ring-1 ring-black/20"
 										style={{ backgroundColor: color }}
 									>
 										{avatarUrl ? (
 											<img
 												alt=""
-												className="mr-1 inline size-4 rounded-full object-cover"
+												className="size-4 shrink-0 rounded-full bg-black/10 object-cover"
 												src={avatarUrl}
 											/>
-										) : null}
-										{name}
+										) : (
+											<span className="size-1" />
+										)}
+										<span className="min-w-0 truncate">{name}</span>
 									</div>
 								</div>
 							</button>
@@ -652,7 +712,7 @@ function LiveFloor({
 										<div className="min-w-0 flex-1">
 											<p className="truncate text-sm font-medium">{name}</p>
 											<p className="truncate font-mono text-xs text-muted-foreground">
-												{truncateIdentifier(peer.identity.identityKey)}
+												{shortIdentityKey(peer.identity.identityKey)}
 											</p>
 										</div>
 										<Button

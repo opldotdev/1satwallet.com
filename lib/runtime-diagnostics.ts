@@ -157,6 +157,25 @@ export function reportFailure(
 	});
 }
 
+/**
+ * A `.catch` handler for a page read whose failure the page shows as missing:
+ * the failure is reported in full, then `fallback` is returned.
+ */
+export function reportFailureAs<T>(operation: string, fallback: T) {
+	return (error: unknown): T => {
+		reportFailure(
+			{
+				category: "route",
+				code: "route.unexpected",
+				operation,
+				recoverable: true,
+			},
+			error,
+		);
+		return fallback;
+	};
+}
+
 export function getDiagnosticEvents(): DiagnosticEvent[] {
 	return events;
 }

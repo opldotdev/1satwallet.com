@@ -1,10 +1,12 @@
 import { Loader2 } from "lucide-react";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
-import { toBitcoin } from "satoshi-token";
 import Artifact from "@/components/artifact";
 import { MainnetOnly } from "@/components/mainnet-only";
 import BuyButton from "@/components/market/buy-button";
+import { readItemPreview } from "@/lib/item-preview";
+import { itemPageMetadata, listingPriceText } from "@/lib/listing-share";
+import { reportFailureAs } from "@/lib/runtime-diagnostics";
 import {
 	fetchStackCapabilities,
 	listingFromOutput,
@@ -38,11 +40,17 @@ const getDetails = async (
 	const available = new Set(capabilities);
 	const [metadata, txo, directListing] = await Promise.all([
 		available.has("ordfs")
-			? ordfsClient.getMetadata(outpoint).catch(() => null)
+			? ordfsClient
+					.getMetadata(outpoint)
+					.catch(reportFailureAs("outpoint.metadata", null))
 			: null,
-		available.has("txo") ? txoClient.get(outpoint).catch(() => null) : null,
+		available.has("txo")
+			? txoClient.get(outpoint).catch(reportFailureAs("outpoint.txo", null))
+			: null,
 		available.has("market")
-			? marketClient.getListing(outpoint).catch(() => null)
+			? marketClient
+					.getListing(outpoint)
+					.catch(reportFailureAs("outpoint.listing", null))
 			: null,
 	]);
 	if (!metadata && !txo && !directListing) return null;
@@ -56,12 +64,14 @@ const getDetails = async (
 
 	const [originListing, historyRaw] = await Promise.all([
 		available.has("market")
-			? marketClient.getListingByOrigin(origin).catch(() => null)
+			? marketClient
+					.getListingByOrigin(origin)
+					.catch(reportFailureAs("outpoint.originListing", null))
 			: null,
 		available.has("txo")
 			? txoClient
 					.search(`ev:origin:${origin}`, { limit: 50, rev: true })
-					.catch(() => null)
+					.catch(reportFailureAs("outpoint.history", null))
 			: null,
 	]);
 	// A direct lookup proves what a historical outpoint contained. Only the
@@ -209,7 +219,7 @@ const Outpoint = async ({
 							<div className="text-lg">
 								Listed for{" "}
 								<span className="text-primary font-bold">
-									{toBitcoin(activeListing.price)} BSV
+									{listingPriceText(activeListing.price)}
 								</span>
 							</div>
 							<MainnetOnly fallback={null}>
@@ -274,17 +284,15 @@ export async function generateMetadata({
 	if (!isValidOutpoint(rawOutpoint)) {
 		return fallbackMetadata;
 	}
-	try {
-		const metadata = await ordfsClient.getMetadata(outpoint);
-		const name =
-			(metadata?.map?.name as string | undefined) ||
-			metadata?.contentType ||
-			"Inscription";
-		return {
-			title: `${name} - 1Sat`,
-			description: `Explore item details for ${name} on 1Sat.`,
-		};
-	} catch {
+	const { metadata, listing, name } = await readItemPreview(outpoint);
+	if (!metadata && !listing) {
 		return fallbackMetadata;
 	}
+	const { title, description } = itemPageMetadata(name, listing);
+	return {
+		title,
+		description,
+		openGraph: { title, description, type: "website", siteName: "1Sat Wallet" },
+		twitter: { card: "summary_large_image", title, description },
+	};
 }

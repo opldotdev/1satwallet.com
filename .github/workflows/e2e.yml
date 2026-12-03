@@ -9,19 +9,16 @@ name: E2E
 #
 # testnet: the same local build, with the spending tests run as a throwaway
 # testnet wallet (secrets of the "e2e-testnet" environment). PRs to main
-# from this repository, nightly and by hand, once the repository variable
+# from this repository and by hand, once the repository variable
 # E2E_TESTNET_ENABLED is "true".
 #
 # production: the visitor checks against https://1satwallet.com, with no
-# secrets. After each Vercel Production deploy, nightly and by hand.
+# secrets. By hand only.
 
 on:
   pull_request:
   push:
     branches: [main]
-  deployment_status:
-  schedule:
-    - cron: "17 7 * * *"
   workflow_dispatch:
 
 permissions:
@@ -97,7 +94,6 @@ jobs:
     if: >-
       vars.E2E_TESTNET_ENABLED == 'true' &&
       github.actor != 'dependabot[bot]' && (
-        github.event_name == 'schedule' ||
         github.event_name == 'workflow_dispatch' || (
           github.event_name == 'pull_request' &&
           github.base_ref == 'main' &&
@@ -115,9 +111,6 @@ jobs:
       cancel-in-progress: false
     env:
       E2E_BASE_URL: http://localhost:3000
-      # Nightly, the last run's one-block lock must unlock (or still be
-      # waiting on testnet's next block).
-      E2E_REQUIRE_UNLOCK: ${{ github.event_name == 'schedule' && '1' || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -200,14 +193,7 @@ jobs:
 
   production:
     name: Production (read-only)
-    if: >-
-      github.event_name == 'schedule' ||
-      github.event_name == 'workflow_dispatch' || (
-        github.event_name == 'deployment_status' &&
-        github.event.deployment_status.state == 'success' &&
-        github.event.deployment.creator.login == 'vercel[bot]' &&
-        github.event.deployment.environment == 'Production'
-      )
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -215,7 +201,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.deployment.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:

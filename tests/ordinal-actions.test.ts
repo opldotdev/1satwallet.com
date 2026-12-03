@@ -7,6 +7,7 @@ import { PrivateKey } from "@bsv/sdk";
 import {
 	executeOrdinalOperation,
 	isOrdinalListed,
+	isUserDeclinedError,
 	type OrdinalActionSet,
 	ordinalActionFailureMessage,
 	ordinalAssetId,
@@ -67,7 +68,12 @@ describe("ordinal action inputs", () => {
 		assert.equal(isOrdinalListed(output), true);
 		assert.equal(isOrdinalListed({ ...output, tags: ["ordlock2"] }), true);
 		assert.equal(isOrdinalListed({ ...output, tags: ["id:asset-1"] }), false);
-		assert.equal(ordinalAssetId({ ...output, tags: ["origin:legacy"] }), null);
+		// Saved without an id tag (e.g. an early Theme Token): the outpoint
+		// stand-in, which the wallet context resolves back to this output.
+		assert.equal(
+			ordinalAssetId({ ...output, tags: ["origin:legacy"] }),
+			`outpoint:${output.outpoint}`,
+		);
 	});
 });
 
@@ -144,6 +150,32 @@ describe("canonical ordinal action dispatch", () => {
 		const opaque = ordinalActionFailureMessage({ seed: "never display" });
 		assert.match(opaque, /failed/);
 		assert.doesNotMatch(opaque, /seed|never display/);
+	});
+
+	it("maps only a real user decline to declined, not every error that says cancel", () => {
+		const declined = [
+			"1Sat permission module: user rejected the transaction.",
+			"Permission module (1sat): user denied spending from 1sat (1sat).",
+			"[ColorConsentDeclinedError] BRC-207: the user declined the issue request",
+			Object.assign(new Error("User rejected the request"), {
+				name: "UserRejectedError",
+				code: 4001,
+			}),
+		];
+		for (const error of declined) {
+			assert.equal(isUserDeclinedError(error), true, String(error));
+			assert.match(ordinalActionFailureMessage(error), /declined/);
+		}
+		const real = [
+			new Error("cancel failed: broadcast returned no txid"),
+			new Error("Could not cancel the listing"),
+			"cancelOrdinalListing: transaction rejected by the network",
+			"Access denied by the overlay",
+		];
+		for (const error of real) {
+			assert.equal(isUserDeclinedError(error), false, String(error));
+			assert.doesNotMatch(ordinalActionFailureMessage(error), /declined/);
+		}
 	});
 
 	it("keeps the UI on the active OneSatContext and invalidates wallet and market data", () => {

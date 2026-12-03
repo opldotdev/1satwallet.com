@@ -35,9 +35,20 @@ function metadataText(
 	return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
-function isThemeToken(metadata: OrdfsMetadata | null | undefined): boolean {
+/** OrdFS marks a Theme Token package with `app: theme-token` in its map. */
+export function isThemeToken(
+	metadata: OrdfsMetadata | null | undefined,
+): boolean {
 	const app = metadataText(metadata, "app");
 	return app?.toLowerCase().replace(/[-_\s]/g, "") === THEME_TOKEN_APP;
+}
+
+/**
+ * The picture of a Theme Token: its themetoken.dev share image. A package is
+ * an `ord-fs/json` directory, so its OrdFS content URL draws nothing.
+ */
+export function themeTokenArtworkUrl(origin: string): string {
+	return `https://themetoken.dev/og/${toUrlOutpoint(origin)}.png?v=2`;
 }
 
 /** Resolve sparse wallet tags against canonical OrdFS metadata for display. */
@@ -46,11 +57,37 @@ export function getOrdinalPresentation(
 	metadata?: OrdfsMetadata | null,
 	chain: Chain = "main",
 ): OrdinalPresentation {
-	const originOutpoint = toUrlOutpoint(
-		metadata?.origin ?? getOriginOutpoint(output),
+	return presentOrdinal(
+		{
+			origin: getOriginOutpoint(output),
+			contentType: getContentType(output),
+			name: getName(output),
+		},
+		metadata,
+		chain,
 	);
-	const contentType = getContentType(output) || metadata?.contentType || "";
-	const taggedName = getName(output);
+}
+
+/**
+ * The same presentation for an ordinal known only by its outpoint, such as an
+ * item in a trade offer: OrdFS metadata supplies its origin and content type.
+ */
+export function getOutpointPresentation(
+	outpoint: string,
+	metadata?: OrdfsMetadata | null,
+	chain: Chain = "main",
+): OrdinalPresentation {
+	return presentOrdinal({ origin: outpoint, contentType: "" }, metadata, chain);
+}
+
+function presentOrdinal(
+	tagged: { origin: string; contentType: string; name?: string },
+	metadata: OrdfsMetadata | null | undefined,
+	chain: Chain,
+): OrdinalPresentation {
+	const originOutpoint = toUrlOutpoint(metadata?.origin ?? tagged.origin);
+	const contentType = tagged.contentType || metadata?.contentType || "";
+	const taggedName = tagged.name;
 	const indexedName = metadataText(metadata, "name");
 
 	if (isThemeToken(metadata)) {
@@ -61,7 +98,7 @@ export function getOrdinalPresentation(
 			contentType,
 			originOutpoint,
 			href: `https://themetoken.dev/preview/${originOutpoint}`,
-			artworkUrl: `https://themetoken.dev/og/${originOutpoint}.png?v=2`,
+			artworkUrl: themeTokenArtworkUrl(originOutpoint),
 		};
 	}
 

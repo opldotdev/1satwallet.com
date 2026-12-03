@@ -23,6 +23,7 @@ import {
 import {
 	abandonSwapBuild,
 	buildSwapCandidate,
+	canFinishStoredBuild,
 	clearSentSwap,
 	finishSwap,
 	prepareContribution,
@@ -129,10 +130,10 @@ export function AllowGiftsSwitch({
  * went away, and adds their receipts to the wallet.
  */
 export function useSwapRecovery(identityKey: string | null) {
-	const { oneSatContext, connectionMode } = useWalletToolbox();
+	const { oneSatContext } = useWalletToolbox();
 	const ran = useRef<string | null>(null);
 	useEffect(() => {
-		if (!identityKey || !oneSatContext || connectionMode !== "built-in") return;
+		if (!identityKey || !oneSatContext) return;
 		if (ran.current === identityKey) return;
 		ran.current = identityKey;
 		void (async () => {
@@ -157,7 +158,7 @@ export function useSwapRecovery(identityKey: string | null) {
 				}
 			}
 		})();
-	}, [identityKey, oneSatContext, connectionMode]);
+	}, [identityKey, oneSatContext]);
 }
 
 type Phase =
@@ -178,8 +179,7 @@ export function SwapPanel({
 	me: SwapSide;
 	myIdentity: string;
 }) {
-	const { wallet, oneSatContext, connectionMode, refreshBalance } =
-		useWalletToolbox();
+	const { wallet, oneSatContext, refreshBalance } = useWalletToolbox();
 	const settle = useMutation(api.p2p.settle);
 	const [phase, setPhase] = useState<Phase>({ kind: "idle" });
 	const attempted = useRef(new Set<string>());
@@ -190,7 +190,6 @@ export function SwapPanel({
 	const settlement = session.settlement as SwapSettlementView | undefined;
 	const builder = settlement?.builder ?? (terms.ok ? terms.builder : null);
 	const iBuild = builder === me;
-	const supported = connectionMode === "built-in";
 	const sessionId = session.sessionId;
 	const status = session.status;
 
@@ -250,7 +249,7 @@ export function SwapPanel({
 	);
 
 	const revisionKey = `${swap.initiatorRevision}-${swap.participantRevision}`;
-	const ctx = supported ? oneSatContext : null;
+	const ctx = oneSatContext;
 	const termsOk = terms.ok;
 
 	// The non-builder sends its half as soon as both offers are locked.
@@ -275,7 +274,7 @@ export function SwapPanel({
 	useEffect(() => {
 		if (!ctx || !settlement || !iBuild || !candidateHash || !signed) return;
 		if (hasOutcome || status !== "settling") return;
-		if (!readStoredBuild(sessionId)) return;
+		if (!canFinishStoredBuild(sessionId)) return;
 		void run(
 			`finish:${candidateHash}:${retry}`,
 			"Sending the swap…",
@@ -469,7 +468,11 @@ export function SwapPanel({
 	const cancelBuild = () =>
 		void run(`reset:${Date.now()}`, "Stopping the swap…", async () => {
 			const held = Boolean(readStoredBuild(sessionId));
-			if (ctx && held) await abandonSwapBuild(ctx, sessionId);
+			if (ctx && held) {
+				await abandonSwapBuild(ctx, sessionId);
+				// The released items are spendable again; show them as such.
+				refreshBalance();
+			}
 			// Signed but not held here: it may have been sent from another tab
 			// or before a reload, so the chain decides.
 			if (ctx && !held && settlement?.signatures && candidateHex) {
@@ -498,6 +501,8 @@ export function SwapPanel({
 
 	const working = phase.kind === "working";
 	let note: string;
+	/** A problem the user must see, shown in red rather than as a hint. */
+	let problem: string | null = null;
 	let action: {
 		label: string;
 		onClick: () => void;
@@ -506,15 +511,14 @@ export function SwapPanel({
 
 	if (session.status === "settled" && txid) {
 		note = received
-			? "Swap complete. What you received is in your wallet."
-			: "Swap sent. Adding what you received to your wallet.";
-	} else if (!supported) {
-		note =
-			"Swap isn't supported in this wallet yet. Use the 1Sat web wallet to swap.";
+			? "Swapped. What you received is in your wallet."
+			: "Swapped. Adding what you received to your wallet.";
 	} else if (session.status === "negotiating") {
-		note = session.lastSettlementError
-			? `${session.lastSettlementError}`
-			: "Lock both offers to swap. Closing cancels the session for both of you.";
+		note =
+			"Lock both offers to swap. Closing cancels the session for both of you.";
+		if (session.lastSettlementError) {
+			problem = `Last swap failed: ${session.lastSettlementError}`;
+		}
 	} else if (!terms.ok) {
 		note = SWAP_TERMS_MESSAGE[terms.error];
 	} else if (session.status === "ready") {
@@ -522,8 +526,7 @@ export function SwapPanel({
 			? "Waiting for their wallet to prepare its side."
 			: "Preparing your side of the swap.";
 	} else if (unknown) {
-		note =
-			"The swap was sent, and the network hasn't confirmed it yet. Checking.";
+		note = "Sent. Waiting for the network to confirm it.";
 	} else if (!settlement?.candidate) {
 		if (iBuild) {
 			note =
@@ -541,13 +544,12 @@ export function SwapPanel({
 				variant: "secondary",
 			};
 		} else {
-			note =
-				"They confirmed. Your wallet checks the swap matches both offers before it signs.";
+			note = "They confirmed. Checking the swap, then signing.";
 			action = { label: "Confirm swap", onClick: confirmSign };
 		}
 	} else if (iBuild && readSentSwap(sessionId)) {
 		note = "Swap sent. Recording it.";
-	} else if (iBuild && !readStoredBuild(sessionId)) {
+	} else if (iBuild && !canFinishStoredBuild(sessionId)) {
 		note =
 			"This swap was prepared in another tab or before a reload, so it can't be sent from here.";
 		action = { label: "Stop swap", onClick: cancelBuild, variant: "secondary" };
@@ -577,6 +579,11 @@ export function SwapPanel({
 				>
 					{working ? phase.label : note}
 				</p>
+				{problem && (
+					<p className="text-destructive text-xs" role="alert">
+						{problem}
+					</p>
+				)}
 				{phase.kind === "error" && (
 					<p className="text-destructive text-xs" role="alert">
 						{phase.message}

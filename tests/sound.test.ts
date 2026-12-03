@@ -197,3 +197,19 @@ describe("sound accessibility preferences", () => {
 		});
 	}
 });
+
+describe("sound levels", () => {
+	it("keeps every wallet sound quiet", async () => {
+		const { SOUND_VOLUMES } = await import("@/lib/sounds");
+		// The files are mastered at half amplitude, so a level of 0.6 plays at 0.3 of full.
+		const fileGain = 0.5;
+		for (const [name, volume] of Object.entries(SOUND_VOLUMES)) {
+			assert.ok(volume > 0 && volume * fileGain <= 0.3, `${name} at ${volume}`);
+		}
+		assert.ok(SOUND_VOLUMES.click * fileGain <= 0.06);
+		assert.match(
+			read("components/sidebar-sound-effects.tsx"),
+			/volume = SOUND_VOLUMES\.dialog/,
+		);
+	});
+});

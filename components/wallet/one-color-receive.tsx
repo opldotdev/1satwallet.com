@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDownToLine, Copy, Loader2 } from "lucide-react";
+import { ArrowDownToLine, Loader2 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -12,9 +12,12 @@ import {
 	DialogTrigger,
 	SoundDialog,
 } from "@/components/ui/sound-dialog";
-import { useCopyWithSound } from "@/hooks/use-copy-with-sound";
 import { useWalletHandles } from "@/hooks/use-wallet-handles";
+import { endpointsOf } from "@/lib/chain-endpoints";
+import { accountHandleState } from "@/lib/wallet/handle-registration";
 import { formatHandle } from "@/lib/wallet/handles";
+import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
+import { CopyValueButton } from "./receive-value";
 import { RegisterHandle } from "./register-handle";
 
 export const ONE_COLOR_RECEIVE_NOTE =
@@ -37,7 +40,6 @@ function HandleQr({ handle }: { handle: string }) {
  * keeps a wallet with several handles short on a phone.
  */
 function HandleList({ handles }: { handles: string[] }) {
-	const [, copy] = useCopyWithSound();
 	const [picked, setPicked] = useState(handles[0]);
 	const selected = handles.includes(picked) ? picked : handles[0];
 	return (
@@ -60,14 +62,7 @@ function HandleList({ handles }: { handles: string[] }) {
 								{handle}
 							</span>
 						)}
-						<Button
-							aria-label={`Copy ${handle}`}
-							onClick={() => void copy(handle)}
-							size="icon"
-							variant="outline"
-						>
-							<Copy />
-						</Button>
+						<CopyValueButton label={handle} value={handle} />
 					</li>
 				))}
 			</ul>
@@ -82,6 +77,8 @@ function HandleList({ handles }: { handles: string[] }) {
  */
 export function WalletHandles() {
 	const handles = useWalletHandles({ refetchOnMount: "always" });
+	const { chain } = useWalletToolbox();
+	const { handleDomain } = endpointsOf(chain);
 
 	if (handles.isPending) {
 		return (
@@ -107,15 +104,24 @@ export function WalletHandles() {
 			</div>
 		);
 	}
-	if (handles.data.length === 0) {
+	const listed = [...new Set(handles.data.map(formatHandle))];
+	// One handle per account at this chain's domain: registration shows only
+	// while the account holds none there.
+	if (accountHandleState(handles.data, handleDomain).kind === "none") {
 		return (
-			<div className="space-y-3 text-sm">
-				<p className="text-muted-foreground">This wallet has no handle yet.</p>
+			<div className="space-y-4 text-sm">
+				{listed.length > 0 ? (
+					<HandleList handles={listed} />
+				) : (
+					<p className="text-muted-foreground">
+						This wallet has no handle yet.
+					</p>
+				)}
 				<RegisterHandle />
 			</div>
 		);
 	}
-	return <HandleList handles={[...new Set(handles.data.map(formatHandle))]} />;
+	return <HandleList handles={listed} />;
 }
 
 /**

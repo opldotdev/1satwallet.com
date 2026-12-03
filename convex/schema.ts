@@ -109,6 +109,7 @@ export default defineSchema({
 			}),
 		),
 		profileVerification: v.optional(v.literal("unverified")),
+		handle: v.optional(v.string()),
 		issuedAt: v.number(),
 		expiresAt: v.number(),
 		updatedAt: v.number(),

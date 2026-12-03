@@ -10,12 +10,15 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 
 import {
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuItem,
 	DropdownMenuLabel,
+	DropdownMenuRadioGroup,
+	DropdownMenuRadioItem,
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -26,20 +29,20 @@ import {
 	useSidebar,
 } from "@/components/ui/sidebar";
 import {
-	BlockedHelpText,
-	PRIMER_LOOK,
-	PRIMER_SKIP,
-	PRIMER_TITLE,
-	PrimerText,
+	LocalWalletDialog,
 	STOP_WAITING,
-	WaitingText,
 } from "@/components/wallet/local-wallet-access";
 import { useSound } from "@/hooks/use-sound";
 import { useWalletDiscovery } from "@/hooks/use-wallet-discovery";
-import type { WalletConnectionOption } from "@/lib/wallet/connection-options";
+import { CONNECTION_OPTION_KEY } from "@/lib/wallet/connection-mode";
+import {
+	switchFailureReason,
+	type WalletConnectionOption,
+} from "@/lib/wallet/connection-options";
 import { coverageFor } from "@/lib/wallet/discovery/discovery";
 import { readLoopbackPermission } from "@/lib/wallet/discovery/loopback-permission";
 import { canReachLocalWallet } from "@/lib/wallet/discovery/platform";
+import { useWallet } from "@/providers/wallet-provider";
 import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
 
 export function NavUser({
@@ -59,18 +62,13 @@ export function NavUser({
 		isInitializing,
 		switchWallet,
 	} = useWalletToolbox();
+	const { hasWallet: hasBuiltInWallet } = useWallet();
 	const [menuOpen, setMenuOpen] = useState(false);
 	const discovery = useWalletDiscovery(menuOpen);
 	const { snapshot, phase } = discovery;
 	const [localPanel, setLocalPanel] = useState<"primer" | "help" | null>(null);
-	const [lookError, setLookError] = useState<string | null>(null);
 	const [host, setHost] = useState("");
 	useEffect(() => setHost(window.location.host), []);
-	useEffect(() => {
-		if (menuOpen) return;
-		setLocalPanel(null);
-		setLookError(null);
-	}, [menuOpen]);
 
 	const found = (option: "injected" | "desktop") =>
 		!!snapshot?.candidates.some((candidate) => candidate.option === option);
@@ -85,7 +83,35 @@ export function NavUser({
 	const showDesktop =
 		discovery.platform !== null && canReachLocalWallet(discovery.platform);
 
-	const statusText = (option: "injected" | "desktop") => {
+	// The wallet in use: the built-in one, or the external option this
+	// browser connected with.
+	const [savedOption, setSavedOption] = useState<string | null>(null);
+	useEffect(() => {
+		if (!menuOpen) return;
+		try {
+			setSavedOption(localStorage.getItem(CONNECTION_OPTION_KEY));
+		} catch (error) {
+			console.warn("[nav-user] could not read the connection option", error);
+			setSavedOption(null);
+		}
+	}, [menuOpen]);
+	const activeOption: WalletConnectionOption | null =
+		connectionMode === "built-in"
+			? "embedded"
+			: connectionMode === "external" &&
+					(savedOption === "injected" || savedOption === "desktop")
+				? savedOption
+				: null;
+	// The menu sizes to its rows (see DropdownMenuContent), so a status
+	// sits on the same line as its wallet, never wrapped under it.
+	const rowStatusClass = (option: WalletConnectionOption) =>
+		option === activeOption
+			? "ml-auto pl-4 text-xs font-medium text-primary"
+			: "ml-auto pl-4 text-xs text-muted-foreground";
+
+	const statusText = (option: WalletConnectionOption) => {
+		if (option === activeOption) return "In use";
+		if (option === "embedded") return hasBuiltInWallet ? "" : "Not set up";
 		const coverage = option === "injected" ? windowCoverage : local;
 		if (found(option)) return "Available";
 		if (option === "desktop" && waiting) return "Waiting";
@@ -96,9 +122,17 @@ export function NavUser({
 		return "Not detected";
 	};
 
-	const switchTo = (option: WalletConnectionOption) => {
+	// A failed switch keeps the current wallet and says why; the provider
+	// logs the full error.
+	const switchTo = async (option: WalletConnectionOption) => {
 		play("click");
-		void switchWallet(option);
+		try {
+			const outcome = await switchWallet(option);
+			if (!outcome.ok) toast.error(outcome.reason);
+		} catch (error) {
+			console.error("[nav-user] wallet switch threw", { option, error });
+			toast.error(switchFailureReason(option, error));
+		}
 	};
 
 	// Read the permission at the click, not from a scan that may not have
@@ -106,21 +140,20 @@ export function NavUser({
 	// that raises the browser's question (BRC-325).
 	const selectDesktop = async () => {
 		const { state } = await readLoopbackPermission();
-		if (state === "prompt") {
-			setLocalPanel("primer");
-			return;
-		}
-		if (state === "denied") {
-			setLocalPanel("help");
-			return;
-		}
 		setMenuOpen(false);
-		switchTo("desktop");
+		if (state === "prompt" || state === "denied") {
+			// Open the dialog after the menu has closed, so the two modal
+			// layers don't hand the page's pointer lock to each other.
+			const panel = state === "prompt" ? "primer" : "help";
+			setTimeout(() => setLocalPanel(panel), 0);
+			return;
+		}
+		void switchTo("desktop");
 	};
 
 	const lookForLocalWallet = async () => {
 		setLocalPanel(null);
-		setLookError(null);
+		toast("Answer your browser's question near the top of the window.");
 		try {
 			const result = await discovery.elicit();
 			if (!result) return;
@@ -131,14 +164,16 @@ export function NavUser({
 			if (
 				result.snapshot.candidates.some(({ adapter }) => adapter === "loopback")
 			) {
-				setMenuOpen(false);
-				switchTo("desktop");
+				void switchTo("desktop");
+			} else {
+				toast.error("No desktop wallet found. Open it, then try again.");
 			}
 		} catch (error) {
-			setLookError(
+			// The hook logs the full error; the toast names the step.
+			toast.error(
 				error instanceof Error
-					? `Couldn't look for a wallet on this computer: ${error.message}`
-					: "Couldn't look for a wallet on this computer.",
+					? `Couldn't look for a desktop wallet: ${error.message.slice(0, 120)}`
+					: "Couldn't look for a desktop wallet.",
 			);
 		}
 	};
@@ -163,7 +198,7 @@ export function NavUser({
 						</SidebarMenuButton>
 					</DropdownMenuTrigger>
 					<DropdownMenuContent
-						className="w-(--radix-dropdown-menu-trigger-width) min-w-56 rounded-lg"
+						className="w-max min-w-(--radix-dropdown-menu-trigger-width) max-w-[calc(100vw-2rem)] rounded-lg"
 						side={isMobile ? "bottom" : "right"}
 						align="end"
 						sideOffset={4}
@@ -181,41 +216,42 @@ export function NavUser({
 						</DropdownMenuLabel>
 						<DropdownMenuSeparator />
 						<DropdownMenuLabel className="text-xs text-muted-foreground">
-							Switch wallet
+							Use one wallet
 						</DropdownMenuLabel>
-						<DropdownMenuItem
-							disabled={isInitializing}
-							onSelect={() => switchTo("injected")}
-						>
-							<Puzzle className="mr-2 h-4 w-4" />
-							Injected
-							<span className="ml-auto text-xs text-muted-foreground">
-								{statusText("injected")}
-							</span>
-						</DropdownMenuItem>
-						{showDesktop && (
-							<DropdownMenuItem
-								disabled={isInitializing || waiting}
-								onSelect={(event) => {
-									event.preventDefault();
-									void selectDesktop();
+						<DropdownMenuRadioGroup value={activeOption ?? ""}>
+							<DropdownMenuRadioItem
+								disabled={isInitializing}
+								onSelect={() => {
+									if (activeOption !== "injected") void switchTo("injected");
 								}}
+								value="injected"
 							>
-								<Laptop className="mr-2 h-4 w-4" />
-								Desktop
-								<span className="ml-auto text-xs text-muted-foreground">
-									{statusText("desktop")}
+								<Puzzle />
+								Browser extension
+								<span className={rowStatusClass("injected")}>
+									{statusText("injected")}
 								</span>
-							</DropdownMenuItem>
-						)}
-						{/* Panel text is plain; its controls are menu items, so arrow
-						    keys reach them (Radix menus keep Tab inside the menu). */}
-						{waiting ? (
-							<>
-								<div className="space-y-2 px-2 py-2 text-sm">
-									<WaitingText />
-								</div>
+							</DropdownMenuRadioItem>
+							{showDesktop && (
+								<DropdownMenuRadioItem
+									disabled={isInitializing || waiting}
+									onSelect={(event) => {
+										if (activeOption === "desktop") return;
+										event.preventDefault();
+										void selectDesktop();
+									}}
+									value="desktop"
+								>
+									<Laptop />
+									Desktop app
+									<span className={rowStatusClass("desktop")}>
+										{statusText("desktop")}
+									</span>
+								</DropdownMenuRadioItem>
+							)}
+							{waiting && (
 								<DropdownMenuItem
+									className="pl-8"
 									onSelect={(event) => {
 										event.preventDefault();
 										discovery.stopWaiting();
@@ -223,57 +259,21 @@ export function NavUser({
 								>
 									{STOP_WAITING}
 								</DropdownMenuItem>
-							</>
-						) : localPanel === "primer" ? (
-							<>
-								<div className="space-y-2 px-2 py-2 text-sm">
-									<p className="font-medium">{PRIMER_TITLE}</p>
-									<PrimerText host={host} />
-								</div>
-								<DropdownMenuItem
-									onSelect={(event) => {
-										event.preventDefault();
-										void lookForLocalWallet();
-									}}
-								>
-									{PRIMER_LOOK}
-								</DropdownMenuItem>
-								<DropdownMenuItem
-									onSelect={(event) => {
-										event.preventDefault();
-										setLocalPanel(null);
-									}}
-								>
-									{PRIMER_SKIP}
-								</DropdownMenuItem>
-							</>
-						) : localPanel === "help" ? (
-							<>
-								<div className="space-y-2 px-2 py-2 text-sm">
-									<BlockedHelpText />
-								</div>
-								<DropdownMenuItem
-									onSelect={(event) => {
-										event.preventDefault();
-										setLocalPanel(null);
-									}}
-								>
-									Hide
-								</DropdownMenuItem>
-							</>
-						) : null}
-						{lookError && (
-							<p className="px-2 py-1 text-sm text-destructive" role="alert">
-								{lookError}
-							</p>
-						)}
-						<DropdownMenuItem
-							disabled={isInitializing}
-							onSelect={() => switchTo("embedded")}
-						>
-							<Smartphone className="mr-2 h-4 w-4" />
-							Built-in
-						</DropdownMenuItem>
+							)}
+							<DropdownMenuRadioItem
+								disabled={isInitializing}
+								onSelect={() => {
+									if (activeOption !== "embedded") void switchTo("embedded");
+								}}
+								value="embedded"
+							>
+								<Smartphone />
+								Built-in
+								<span className={rowStatusClass("embedded")}>
+									{statusText("embedded")}
+								</span>
+							</DropdownMenuRadioItem>
+						</DropdownMenuRadioGroup>
 						<DropdownMenuSeparator />
 
 						{connectionMode === "external" ? (
@@ -299,6 +299,12 @@ export function NavUser({
 						)}
 					</DropdownMenuContent>
 				</DropdownMenu>
+				<LocalWalletDialog
+					host={host}
+					onClose={() => setLocalPanel(null)}
+					onLook={() => void lookForLocalWallet()}
+					panel={localPanel}
+				/>
 			</SidebarMenuItem>
 		</SidebarMenu>
 	);

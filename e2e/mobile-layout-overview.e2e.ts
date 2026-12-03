@@ -52,7 +52,7 @@ function measureOverview(browser: Browser): Promise<OverviewGeometry> {
 		const locks = document.querySelector(
 			'section[aria-labelledby="wallet-locks-heading"]',
 		);
-		const radar = hero?.querySelector("img");
+		const radar = hero?.querySelector('[data-slot="wallet-radar"]');
 		// Every button, not only [data-slot="button"]: a Button that is a
 		// dialog trigger (Send, Receive, Lock BSV) carries the trigger's
 		// data-slot="dialog-trigger" instead.
@@ -123,7 +123,7 @@ walletTest(
 			}
 			if (g.radarShown) {
 				problems.add(
-					`${where}: the radar image is shown, expected it hidden on phones.`,
+					`${where}: the radar is shown, expected it hidden on phones.`,
 				);
 			}
 			for (const name of ["Send", "Receive"]) {

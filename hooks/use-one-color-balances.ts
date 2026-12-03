@@ -13,12 +13,13 @@ import {
 export const oneColorBalancesQueryKey = (
 	chain: Chain,
 	identityKey: string | null,
-) => ["one-color", chain, identityKey] as const;
+	connectionMode: WalletConnectionMode,
+) => ["one-color", chain, identityKey, connectionMode] as const;
 
 /**
- * 1Color holdings are read only on a chain with a color overlay, and only
- * from the website's own wallet: an external wallet keeps its own token
- * baskets.
+ * 1Color holdings are read on a chain with a color overlay, from the
+ * website's own wallet or from a connected one (through BRC-207's
+ * app-facing view).
  */
 export const isOneColorQueryEnabled = (state: {
 	chain: Chain;
@@ -27,16 +28,19 @@ export const isOneColorQueryEnabled = (state: {
 	identityKey: string | null;
 }): boolean =>
 	isOneColorAvailable(state.chain) &&
-	state.connectionMode === "built-in" &&
+	state.connectionMode !== "none" &&
 	state.hasWallet &&
 	state.identityKey !== null;
 
-/** The built-in wallet's 1Color balances, read from its raw wallet. */
+/**
+ * The wallet's 1Color balances: the built-in wallet read from its raw
+ * wallet, a connected wallet through the view any app reads.
+ */
 export function useOneColorBalances() {
 	const { wallet, services, chain, connectionMode, identityKey } =
 		useWalletToolbox();
 	return useQuery({
-		queryKey: oneColorBalancesQueryKey(chain, identityKey),
+		queryKey: oneColorBalancesQueryKey(chain, identityKey, connectionMode),
 		enabled: isOneColorQueryEnabled({
 			chain,
 			connectionMode,
@@ -48,6 +52,7 @@ export function useOneColorBalances() {
 			try {
 				return await getOneColorBalances(
 					createContext(wallet, { services: services ?? undefined, chain }),
+					connectionMode === "external" ? "external" : "built-in",
 				);
 			} catch (error) {
 				console.error("[1color] holdings read failed:", error);
@@ -56,7 +61,7 @@ export function useOneColorBalances() {
 					code: "provider.failed",
 					operation: "wallet.1color.holdings",
 					recoverable: true,
-					context: { retryable: true },
+					context: { retryable: true, connectionMode },
 				});
 				throw error;
 			}

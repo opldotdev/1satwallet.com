@@ -53,13 +53,46 @@ describe("wallet home amount parsing", () => {
 		);
 	});
 
-	it("does not collapse asset rows into a generic Unavailable label", () => {
+	it("keeps wallet home to the balance, its actions and locks", () => {
+		const home = read("components/wallet/wallet-home.tsx");
 		const status = read("components/wallet/wallet-home-status.tsx");
-		assert.match(status, /describeAssetSurface/);
-		assert.doesNotMatch(status, /balanceError\s*\n\s*\? "Unavailable"/);
-		assert.match(read("components/nav-user.tsx"), /switchWallet/);
-		assert.match(read("components/wallet/token-grid.tsx"), /bsv21State/);
-		assert.match(read("components/wallet/token-grid.tsx"), /isBalanceLoading/);
+		// The tabs already open Ordinals, Tokens, OpNS and History; sync
+		// detail and the identity key live on Diagnostics.
+		for (const gone of [
+			/Assets/,
+			/Open history/,
+			/Wallet connection/,
+			/BRC-100/,
+		]) {
+			assert.doesNotMatch(home, gone);
+			assert.doesNotMatch(status, gone);
+		}
+		assert.match(home, /<WalletSyncAlert \/>/);
+		assert.match(
+			status,
+			/connectionMode !== "built-in" \|\| !syncStatus\.error\) return null/,
+		);
+		assert.match(status, /href="\/wallet\/diagnostics"/);
+		const diagnostics = read("app/(main)/wallet/diagnostics/page.tsx");
+		assert.match(diagnostics, /<WalletConnectionStatus \/>/);
+		assert.match(diagnostics, /<WalletIdentityKey \/>/);
+		assert.match(
+			read("components/wallet/wallet-header.tsx"),
+			/href="\/wallet\/diagnostics"/,
+		);
+		const navUser = read("components/nav-user.tsx");
+		assert.match(navUser, /switchWallet/);
+		// A switch that fails keeps the wallet in use and says why.
+		assert.match(
+			navUser,
+			/if \(!outcome\.ok\) toast\.error\(outcome\.reason\)/,
+		);
+		assert.match(navUser, /"Not set up"/);
+		assert.match(read("components/wallet/wallet-token-list.tsx"), /bsv21State/);
+		assert.match(
+			read("components/wallet/wallet-token-list.tsx"),
+			/isBalanceLoading/,
+		);
 	});
 
 	it("keeps the provider-neutral action path isolated and invalidates history", () => {

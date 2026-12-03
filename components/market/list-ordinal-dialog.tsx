@@ -1,7 +1,6 @@
 "use client";
 
 import { cancelOrdinalListing, type WalletOutput } from "@1sat/actions";
-import { readAssetIdTag } from "@1sat/types";
 import { Loader2, X } from "lucide-react";
 import { useCallback, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -13,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { useSound } from "@/hooks/use-sound";
 import { LISTING_CREATE_OFF_MESSAGE } from "@/lib/ordlock";
+import { ordinalAssetId } from "@/lib/wallet/ordinal-actions";
 import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
 
 export const isListed = (output: WalletOutput): boolean =>
@@ -41,8 +41,7 @@ export const ListOrdinalDialog = ({
 		setStatus("busy");
 		setError("");
 		try {
-			const id = readAssetIdTag(ordinal.tags);
-			if (!id) throw new Error("Ordinal is missing its wallet asset ID");
+			const id = ordinalAssetId(ordinal);
 			if (!listed) {
 				throw new Error(LISTING_CREATE_OFF_MESSAGE);
 			}

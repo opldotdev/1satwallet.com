@@ -15,6 +15,7 @@ import {
 	SoundAlertDialogAction,
 	SoundAlertDialogCancel,
 } from "@/components/ui/sound-alert-dialog";
+import { WalletName } from "@/components/wallet-name";
 import { useSound } from "@/hooks/use-sound";
 import { signP2PCommand } from "@/lib/p2p-auth";
 import { abandonSwapBuild, reportSwapFailure } from "@/lib/p2p-swap/wallet";
@@ -26,10 +27,6 @@ import {
 	recoverActiveSession,
 } from "./trade-request-lifecycle";
 import { useSwapRecovery } from "./trade-settlement";
-
-function shortIdentity(value: string): string {
-	return `${value.slice(0, 8)}…${value.slice(-6)}`;
-}
 
 const INBOX_RETRY_MS = 60 * 1000;
 
@@ -85,11 +82,8 @@ function ConnectedTradeRequestListener({
 				if (capabilityExpiresAt <= Date.now()) setInboxReady(false);
 				if (!reportedUnavailable) {
 					reportedUnavailable = true;
-					toast.error(
-						error instanceof Error
-							? `P2P inbox unavailable: ${error.message}`
-							: "P2P inbox unavailable.",
-					);
+					console.error("[p2p.inbox]", error);
+					toast.error("P2P inbox unavailable.");
 				}
 				schedule(
 					capabilityExpiresAt > Date.now()
@@ -152,7 +146,7 @@ function ConnectedTradeRequestListener({
 			(activeTrade.status === "cancelled" || activeTrade.status === "expired")
 		) {
 			terminalSession.current = activeTrade.sessionId;
-			play("dialog", 0.2);
+			play("dialog");
 			queueMicrotask(() => setActiveSession(null));
 		}
 	}, [activeTrade, play]);
@@ -283,8 +277,12 @@ function ConnectedTradeRequestListener({
 							<div className="flex items-center gap-3 pt-2">
 								<Fingerprint className="size-10 rounded-full border border-primary/20 p-2 text-primary" />
 								<span>
-									<span className="block font-mono font-medium text-foreground">
-										{pending ? shortIdentity(pending.toIdentity) : ""}
+									<span className="block break-all font-medium text-foreground">
+										{pending ? (
+											<WalletName identityKey={pending.toIdentity} />
+										) : (
+											""
+										)}
 									</span>
 									<span className="text-muted-foreground text-sm">
 										is deciding whether to accept your request…
@@ -315,8 +313,12 @@ function ConnectedTradeRequestListener({
 							<div className="flex items-center gap-3 pt-2">
 								<Fingerprint className="size-10 rounded-full border border-primary/20 p-2 text-primary" />
 								<span>
-									<span className="block font-mono font-medium text-foreground">
-										{incoming ? shortIdentity(incoming.fromIdentity) : ""}
+									<span className="block break-all font-medium text-foreground">
+										{incoming ? (
+											<WalletName identityKey={incoming.fromIdentity} />
+										) : (
+											""
+										)}
 									</span>
 									<span className="text-muted-foreground text-sm">
 										wants to trade with you

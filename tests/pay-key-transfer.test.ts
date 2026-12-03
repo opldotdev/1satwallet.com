@@ -235,11 +235,31 @@ describe("pay-key wallet transfer", () => {
 		for (const outputs of store.values()) assert.equal(outputs.length, 0);
 	});
 
-	it("leaves listed, locked and unreadable outputs alone and refuses with what is left", async () => {
+	it("stops before moving anything when its inventory finds a listing", async () => {
+		const { ctx, store, remove } = fakeWallet({
+			"1sat": [output(1), output(2, { tags: ["ordlock"] })],
+			default: [output(6, { satoshis: 5000 })],
+		});
+		const { actions, calls } = recordingActions(remove, store);
+		await assert.rejects(
+			transferPayKeyWallet(ctx, identityWif, actions),
+			(error) => {
+				assert.ok(error instanceof PayKeyTransferIncompleteError);
+				assert.deepEqual(
+					error.left.map((item) => item.listing?.outpoint),
+					[op(2)],
+				);
+				assert.deepEqual(error.transferTxids, []);
+				return true;
+			},
+		);
+		assert.deepEqual(calls, []);
+	});
+
+	it("leaves locked and unreadable outputs alone and refuses with what is left", async () => {
 		const { ctx, store, remove } = fakeWallet({
 			"1sat": [
 				output(1),
-				output(2, { tags: ["ordlock"] }),
 				// BSV-21 filed under an ordinal basket: a plain move would burn it.
 				output(3, { tags: [`bsv21:${tokenId}`, "amt:5"] }),
 				// BSV-20 with no amount anywhere.
@@ -255,13 +275,12 @@ describe("pay-key wallet transfer", () => {
 			(error: unknown) => {
 				assert.ok(error instanceof PayKeyTransferIncompleteError);
 				const left = new Map(error.left.map((l) => [l.outpoint, l.reason]));
-				assert.deepEqual([...left.keys()].sort(), [op(2), op(3), op(4), op(5)]);
-				assert.match(left.get(op(2)) ?? "", /still listed/);
+				assert.deepEqual([...left.keys()].sort(), [op(3), op(4), op(5)]);
 				assert.match(left.get(op(3)) ?? "", /BSV-21/);
 				assert.match(left.get(op(4)) ?? "", /BSV-20 tick or amount unknown/);
 				assert.match(left.get(op(5)) ?? "", /time-locked/);
 				assert.match(error.message, /not switched to the identity key/);
-				assert.match(error.message, /4 outputs could not be moved/);
+				assert.match(error.message, /3 outputs could not be moved/);
 				assert.ok(error.transferTxids.length > 0);
 				return true;
 			},
@@ -274,12 +293,56 @@ describe("pay-key wallet transfer", () => {
 		assert.deepEqual(moved, [op(1)]);
 	});
 
+	it("uses fresh inventory when a move reports already spent", async () => {
+		const { ctx, store, remove } = fakeWallet({
+			"1sat": [output(1)],
+			default: [output(2, { satoshis: 5000 })],
+		});
+		const { actions, calls } = recordingActions(remove, store, () => {
+			remove([op(1)]);
+			return "already spent";
+		});
+		const result = await transferPayKeyWallet(ctx, identityWif, actions);
+		assert.deepEqual(
+			calls.map((c) => c.kind),
+			["move", "all"],
+		);
+		assert.deepEqual(result.txids, ["all-1"]);
+	});
+
+	it("keeps the broadcast txids if final inventory fails", async () => {
+		const { ctx, store, remove } = fakeWallet({
+			"1sat": [output(1)],
+			default: [output(2, { satoshis: 5000 })],
+		});
+		const { actions } = recordingActions(remove, store);
+		const sendAllBsv = actions.sendAllBsv;
+		const timeout = new Error("inventory timeout");
+		actions.sendAllBsv = async (...args) => {
+			const result = await sendAllBsv(...args);
+			ctx.wallet.listOutputs = async () => {
+				throw timeout;
+			};
+			return result;
+		};
+		await assert.rejects(
+			transferPayKeyWallet(ctx, identityWif, actions),
+			(error) => {
+				assert.ok(error instanceof PayKeyTransferIncompleteError);
+				assert.equal(error.cause, timeout);
+				assert.deepEqual(error.transferTxids, ["move-1", "all-1"]);
+				assert.match(error.message, /after the transfer: inventory timeout/);
+				return true;
+			},
+		);
+	});
+
 	it("reports the failed move for each output it could not send", async () => {
 		const { ctx, store, remove } = fakeWallet({
 			"1sat": [output(1)],
 			default: [output(2, { satoshis: 5000 })],
 		});
-		const { actions } = recordingActions(
+		const { actions, calls } = recordingActions(
 			remove,
 			store,
 			() => "insufficient funds",
@@ -295,5 +358,132 @@ describe("pay-key wallet transfer", () => {
 				return true;
 			},
 		);
+		assert.deepEqual(
+			calls.map((call) => call.kind),
+			["move"],
+		);
+		assert.deepEqual(store.get("default"), [output(2, { satoshis: 5000 })]);
 	});
+
+	it("keeps both outputs of a BSV-21 group when one amount is unreadable", async () => {
+		const returned = output(1, { tags: [`bsv21:${tokenId}`, "amt:5"] });
+		const unreadable = output(2, { tags: [`bsv21:${tokenId}`] });
+		const fees = output(3, { satoshis: 5000 });
+		const { ctx, store, remove } = fakeWallet({
+			bsv21: [returned, unreadable],
+			default: [fees],
+		});
+		const { actions, calls } = recordingActions(remove, store);
+
+		await assert.rejects(
+			transferPayKeyWallet(ctx, identityWif, actions),
+			(error) => {
+				assert.ok(error instanceof PayKeyTransferIncompleteError);
+				assert.deepEqual(
+					error.left.map((item) => item.outpoint),
+					[op(1), op(2)],
+				);
+				assert.ok(error.message.includes(tokenId));
+				assert.match(error.message, /amount is unknown/);
+				return true;
+			},
+		);
+		assert.deepEqual(calls, []);
+		assert.deepEqual(store.get("bsv21"), [returned, unreadable]);
+		assert.deepEqual(store.get("default"), [fees]);
+	});
+
+	it("keeps BSV when a token send returns a txid but leaves an output behind", async () => {
+		const token = output(1, { tags: [`bsv21:${tokenId}`, "amt:5"] });
+		const fees = output(2, { satoshis: 5000 });
+		const { ctx, store, remove } = fakeWallet({
+			bsv21: [token],
+			default: [fees],
+		});
+		const { actions, calls } = recordingActions(remove, store);
+
+		await assert.rejects(
+			transferPayKeyWallet(ctx, identityWif, {
+				...actions,
+				sendBsv21: async () => ({ txid: "token-send" }),
+			}),
+			(error) => {
+				assert.ok(error instanceof PayKeyTransferIncompleteError);
+				assert.deepEqual(error.transferTxids, ["token-send"]);
+				assert.deepEqual(
+					error.left.map((item) => item.outpoint),
+					[op(1)],
+				);
+				return true;
+			},
+		);
+		assert.deepEqual(calls, []);
+		assert.deepEqual(store.get("default"), [fees]);
+	});
+
+	it("names a BSV-20 output whose transfer inscription cannot be built", async () => {
+		const token = output(1, { tags: [`bsv20:${"A".repeat(33)}`, "amt:5"] });
+		const fees = output(2, { satoshis: 5000 });
+		const { ctx, store, remove } = fakeWallet({
+			bsv20: [token],
+			default: [fees],
+		});
+		const { actions, calls } = recordingActions(remove, store);
+
+		await assert.rejects(
+			transferPayKeyWallet(ctx, identityWif, actions),
+			(error) => {
+				assert.ok(error instanceof PayKeyTransferIncompleteError);
+				assert.equal(error.left[0]?.outpoint, token.outpoint);
+				assert.match(error.message, /Ticker cannot exceed 32 characters/);
+				return true;
+			},
+		);
+		assert.deepEqual(calls, []);
+		assert.deepEqual(store.get("default"), [fees]);
+	});
+
+	for (const version of ["BSV-20", "BSV-21"]) {
+		it(`keeps BSV available to retry after a failed ${version} send`, async () => {
+			const token = version === "BSV-20" ? "PEPE" : tokenId;
+			const fees = output(2, { satoshis: 5000 });
+			const deposit = output(3, { satoshis: 1000 });
+			const { ctx, store, remove } = fakeWallet({
+				[version.toLowerCase().replace("-", "")]: [
+					output(1, {
+						tags: [
+							`${version.toLowerCase().replace("-", "")}:${token}`,
+							"amt:5",
+						],
+					}),
+				],
+				default: [fees],
+				"1sat-deposit": [deposit],
+			});
+			const { actions, calls } = recordingActions(remove, store);
+			await assert.rejects(
+				transferPayKeyWallet(ctx, identityWif, {
+					...actions,
+					...(version === "BSV-20"
+						? { move: async () => ({ error: "transfer rejected" }) }
+						: {
+								sendBsv21: async () => {
+									throw new Error("overlay timed out");
+								},
+							}),
+				}),
+				(error: unknown) => {
+					assert.ok(error instanceof PayKeyTransferIncompleteError);
+					assert.ok(error.message.includes(token));
+					assert.match(error.message, /fee balance was left in place/);
+					return true;
+				},
+			);
+			assert.deepEqual(calls, []);
+			assert.deepEqual(store.get("default"), [fees]);
+			assert.deepEqual(store.get("1sat-deposit"), [deposit]);
+			const retry = await transferPayKeyWallet(ctx, identityWif, actions);
+			assert.equal(retry.txids.at(-1), "all-1");
+		});
+	}
 });

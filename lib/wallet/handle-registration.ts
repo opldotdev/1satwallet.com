@@ -3,20 +3,25 @@
  * `HandleRegistration` and `HandleHost`, on the chain's handle host
  * (`handleHostKindOf`):
  *
- * - Mainnet: TS `AccountClient.register` from 1sat-sdk
- *   `packages/wallet-server/src/accounts/client.ts`, `POST /account/register
- *   {username}` to the chain's account host, answered with a direct
- *   certificate.
- * - Testnet: a skein host (opldotdev/1sat-accounts `registerHandle` and
- *   `register`, with the signed text skein-onboard checks), found from the
- *   domain's `/.well-known/skein-host`: `POST <origin>/account/register
- *   {username, identityKey, signature}`, answered with `{handle, domain,
- *   certificate, keyringForSubject}`.
+ * - Both chains: a skein host (opldotdev/1sat-accounts `registerHandle` and
+ *   `register`, with the signed text skein-onboard checks), found by BRC-169
+ *   discovery from the handle domain's `manifest.json` (1sat.app on mainnet,
+ *   registering at id.1sat.app; testnet.1sat.app on testnet, its own host):
+ *   the registrar is the origin of `metanet.handles.resolve`, the certifier
+ *   `metanet.trust.publicKey` (`handleHostOf`). `POST
+ *   <origin>/account/register {username, identityKey, signature}`, answered
+ *   with `{handle, domain, certificate, keyringForSubject}`. skein-onboard
+ *   enforces the rules: one handle per account, names of at least
+ *   `HANDLE_MIN_LENGTH` characters.
+ * - The wallet-server path, TS `AccountClient.register` from 1sat-sdk
+ *   `packages/wallet-server/src/accounts/client.ts` (`POST /account/register
+ *   {username}` to an account host, answered with a direct certificate), is
+ *   kept for a host passed in `deps.host`; no chain uses it by default.
  *
- * Either way: check a name with the handle host's resolver, read the host's
- * certifier, post over BRC-103 authentication, check the certificate in the
- * answer against that certifier, and file it in the wallet with a direct
- * `acquireCertificate`. Registration is permanent and one per identity.
+ * Either way: check a name with the handle host's resolver, read the
+ * certifier from a BRC-169 manifest, post over BRC-103 authentication,
+ * check the certificate in the answer against that certifier, and file it in the wallet with a direct
+ * `acquireCertificate`. Registration is permanent and one per account.
  */
 
 import { resolveHandle } from "@1sat/client";
@@ -31,15 +36,62 @@ import {
 } from "@bsv/sdk";
 import { type Chain, endpointsOf } from "@/lib/chain-endpoints";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
-import { formatHandle, listHandles } from "@/lib/wallet/handles";
+import {
+	formatHandle,
+	type HeldHandle,
+	listHandles,
+} from "@/lib/wallet/handles";
 
-export const HANDLE_USERNAME_RULES =
-	"A handle is 3 to 63 lowercase letters, digits and hyphens, and does not start or end with a hyphen.";
+/** The shortest new handle: skein-onboard reserves names of 3 or fewer. */
+export const HANDLE_MIN_LENGTH = 4;
+export const HANDLE_MAX_LENGTH = 63;
 
-/** `normalizeUsername` in the host's `store.ts`: trimmed, lowercased, checked. */
-export function normalizeHandleUsername(input: string): string | null {
+export const HANDLE_USERNAME_RULES = `A handle is ${HANDLE_MIN_LENGTH} to ${HANDLE_MAX_LENGTH} lowercase letters, digits and hyphens, and does not start or end with a hyphen.`;
+
+const HANDLE_GRAMMAR = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
+
+function normalizeWithin(input: string, minimum: number): string | null {
 	const name = input.trim().toLowerCase();
-	return /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(name) ? name : null;
+	return name.length >= minimum &&
+		name.length <= HANDLE_MAX_LENGTH &&
+		HANDLE_GRAMMAR.test(name)
+		? name
+		: null;
+}
+
+/**
+ * A new handle as the user typed it: trimmed, lowercased, checked against the
+ * host's grammar and `HANDLE_MIN_LENGTH` to `HANDLE_MAX_LENGTH` characters.
+ */
+export const normalizeHandleUsername = (input: string): string | null =>
+	normalizeWithin(input, HANDLE_MIN_LENGTH);
+
+/**
+ * The grammar alone, 1 to `HANDLE_MAX_LENGTH` characters: only for
+ * re-registering a name the host says is already this account's, which may
+ * predate the length rule. New names always go through
+ * `normalizeHandleUsername`.
+ */
+export const normalizeOwnHandle = (input: string): string | null =>
+	normalizeWithin(input, 1);
+
+/**
+ * Whether the account already holds its one handle at the chain's handle
+ * domain (iOS `accountHandleState`). A handle at another domain doesn't
+ * count.
+ */
+export type AccountHandleState =
+	| { kind: "none" }
+	| { kind: "holds"; handle: string };
+
+export function accountHandleState(
+	held: readonly Pick<HeldHandle, "handle" | "domain">[],
+	domain: string,
+): AccountHandleState {
+	const here = held.find((h) => h.domain === domain);
+	return here
+		? { kind: "holds", handle: formatHandle(here) }
+		: { kind: "none" };
 }
 
 export type HandleAvailability =
@@ -70,6 +122,20 @@ export const allowsRegistration = (a: HandleAvailability | null): boolean =>
 
 type Fetch = typeof fetch;
 
+/** How long one request to a handle host may take before it is abandoned. */
+export const HANDLE_HOST_TIMEOUT_MS = 10_000;
+
+/** `base`, with every request aborted after `ms` (on top of any caller signal). */
+function timed(base: Fetch, ms: number): Fetch {
+	return ((url, init) => {
+		const deadline = AbortSignal.timeout(ms);
+		const signal = init?.signal
+			? AbortSignal.any([init.signal, deadline])
+			: deadline;
+		return base(url, { ...init, signal });
+	}) as Fetch;
+}
+
 /**
  * Asks the handle host's BRC-169 resolver for `@name@<domain>`. The host
  * doesn't resolve a name nobody holds, so a 404 from its resolve endpoint
@@ -79,7 +145,7 @@ export async function checkHandleAvailability(
 	input: string,
 	chain: Chain,
 	identityKey: string,
-	deps: { fetch?: Fetch } = {},
+	deps: { fetch?: Fetch; timeoutMs?: number } = {},
 ): Promise<HandleAvailability> {
 	const username = normalizeHandleUsername(input);
 	if (!username) return { kind: "invalid" };
@@ -87,7 +153,10 @@ export async function checkHandleAvailability(
 		handle: username,
 		domain: endpointsOf(chain).handleDomain,
 	});
-	const base = deps.fetch ?? fetch;
+	const base = timed(
+		deps.fetch ?? fetch,
+		deps.timeoutMs ?? HANDLE_HOST_TIMEOUT_MS,
+	);
 	let last: { url: string; status: number } | null = null;
 	const recording: Fetch = (async (url, init) => {
 		const response = await base(url, init);
@@ -113,46 +182,53 @@ export async function checkHandleAvailability(
 }
 
 export class HandleRegistrationError extends Error {
-	constructor(message: string, options?: { cause?: unknown }) {
+	/** `accountHasHandle`: the host says this account already has `existing`. */
+	readonly code?: "accountHasHandle";
+	/** The account's own handle name, with `accountHasHandle`. */
+	readonly existing?: string;
+	constructor(
+		message: string,
+		options?: {
+			cause?: unknown;
+			code?: "accountHasHandle";
+			existing?: string;
+		},
+	) {
 		super(message, options);
 		this.name = "HandleRegistrationError";
+		this.code = options?.code;
+		this.existing = options?.existing;
 	}
 }
 
+export const accountHasHandleMessage = (existing: string, domain: string) =>
+	`This account already has ${formatHandle({ handle: existing, domain })}. Each account gets one handle.`;
+
 /**
  * Which kind of host a chain's handles are registered on (iOS
- * `HandleHostKind`): mainnet `@…@1sat.app` handles come from the wallet-server
- * at the chain's account host; testnet `@…@testnet.1sat.app` handles come
- * from a skein host, found from the domain's `/.well-known/skein-host`.
+ * `HandleHostKind.for`): both chains' handles (`@…@1sat.app`,
+ * `@…@testnet.1sat.app`) come from a skein host, found from the domain's
+ * BRC-169 `manifest.json` (`handleHostOf`). `walletServer` is the older
+ * wallet-server account host, reachable only through `deps.host`.
  */
 export type HandleHostKind =
 	| { kind: "walletServer"; accounts: string; domain: string }
 	| { kind: "skein"; domain: string };
 
 export function handleHostKindOf(chain: Chain): HandleHostKind {
-	const { account, handleDomain } = endpointsOf(chain);
-	return chain === "main"
-		? { kind: "walletServer", accounts: account, domain: handleDomain }
-		: { kind: "skein", domain: handleDomain };
+	return { kind: "skein", domain: endpointsOf(chain).handleDomain };
 }
 
 /**
- * `metanet.trust.publicKey` from a manifest, as a compressed key; with
- * `requiresHandles`, only from a manifest that also names
- * `metanet.handles.resolve`. Null when it names none that parses.
+ * `metanet.trust.publicKey` from a manifest, as a compressed key. Null when
+ * it names none that parses.
  */
-function manifestCertifier(
-	body: unknown,
-	requiresHandles: boolean,
-): string | null {
+function manifestCertifier(body: unknown): string | null {
 	const metanet = (body as { metanet?: unknown } | null)?.metanet as
-		| { trust?: { publicKey?: unknown }; handles?: { resolve?: unknown } }
+		| { trust?: { publicKey?: unknown } }
 		| undefined;
 	const hex = metanet?.trust?.publicKey;
 	if (typeof hex !== "string") return null;
-	if (requiresHandles && typeof metanet?.handles?.resolve !== "string") {
-		return null;
-	}
 	try {
 		return PublicKey.fromString(hex).toString();
 	} catch (error) {
@@ -169,7 +245,7 @@ const unknownCertifier = (name: string) =>
 /**
  * The key that certifies the wallet-server's handles: the `manifest.json`
  * `metanet.trust.publicKey` of its accounts host (iOS `HandleHost.discover`,
- * `.walletServer`). The handle domain itself (1sat.app) serves no manifest.
+ * `.walletServer`).
  */
 export async function certifierKeyOf(
 	accounts: string,
@@ -187,96 +263,51 @@ export async function certifierKeyOf(
 			cause: error,
 		});
 	}
-	const key = manifestCertifier(body, false);
+	const key = manifestCertifier(body);
 	if (!key) throw new HandleRegistrationError(unknownCertifier(name));
 	return key;
 }
 
-/** What a skein router answers at every host name it serves (skein `src/host/router.ts`). */
-export const SKEIN_HOST_PATH = "/.well-known/skein-host";
+/** Where BRC-169 (section 5.1) has a domain publish its manifest. */
+export const HANDLE_MANIFEST_PATH = "/manifest.json";
 
-/**
- * The skein router's origin (scheme, host and port only) and the handle
- * domain it reports at `https://<domain>/.well-known/skein-host`, else
- * `https://<domain>` and the domain itself: a domain that answers no
- * skein-host is its own host (iOS `HandleHost.skeinHost`, 1sat-accounts
- * `hostInfo`). The certifier read that follows says if that host is down.
- */
-export async function skeinHostOf(
-	domain: string,
-	deps: { fetch?: Fetch } = {},
-): Promise<{ origin: string; domain: string }> {
-	const own = { origin: `https://${domain}`, domain };
-	const url = `https://${domain}${SKEIN_HOST_PATH}`;
-	let response: Response;
-	try {
-		response = await (deps.fetch ?? fetch)(url);
-	} catch (error) {
-		console.error("[handles] reading the skein host failed; using the domain", {
-			url,
-			error,
-		});
-		return own;
-	}
-	// A domain that is its own host answers no 200 here: an expected miss.
-	if (response.status !== 200) return own;
-	let body: unknown;
-	try {
-		body = await response.json();
-	} catch (error) {
-		console.error(
-			"[handles] the skein host answer isn't JSON; using the domain",
-			{
-				url,
-				error,
-			},
-		);
-		return own;
-	}
-	const answer =
-		body && typeof body === "object" && !Array.isArray(body)
-			? (body as { origin?: unknown; domain?: unknown })
-			: {};
-	let origin: URL | null = null;
-	try {
-		origin = typeof answer.origin === "string" ? new URL(answer.origin) : null;
-	} catch {
-		origin = null;
-	}
-	if (origin?.protocol !== "https:" || !origin.hostname) {
-		console.error(
-			"[handles] the skein host names no https origin; using the domain",
-			{
-				url,
-				body,
-			},
-		);
-		return own;
-	}
-	const reported =
-		typeof answer.domain === "string" ? answer.domain.toLowerCase() : "";
-	return { origin: origin.origin, domain: reported || domain };
+/** The BRC-169 major version this wallet reads (`metanet.handles.version`). */
+const HANDLES_MAJOR_VERSION = "1";
+
+const COMPRESSED_KEY = /^0[23][0-9a-fA-F]{64}$/;
+
+/** Where a handle domain's handles are registered, and who certifies them. */
+export interface HandleHost {
+	/** Scheme, host and port of the registrar: `POST <origin>/account/register`. */
+	origin: string;
+	/** `metanet.trust.publicKey`, compressed: the only key its certificates may be from. */
+	certifier: string;
 }
 
 /**
- * The key that certifies a skein host's handles: `<origin>/manifest.json`
- * `metanet.trust.publicKey`, from a manifest that also names the BRC-169
- * resolver (1sat-accounts `hostInfo`). A manifest that can't be read says so
- * apart from one that names no certifier, as iOS `certifierKey` does.
+ * The handle host of `domain`, from its BRC-169 manifest at
+ * `https://<domain>/manifest.json` (section 5.1): the certifier is
+ * `metanet.trust.publicKey` (a handle certificate's certifier MUST equal it),
+ * and the registrar is the origin of `metanet.handles.resolve`, else of the
+ * default resolver `https://<domain>/.well-known/metanet-handles/resolve`,
+ * that is `https://<domain>`. A manifest without `metanet.handles` offers no
+ * handles. Nothing is registered unless all of it reads.
  */
-export async function skeinCertifierKeyOf(
-	origin: string,
+export async function handleHostOf(
+	domain: string,
 	deps: { fetch?: Fetch } = {},
-): Promise<string> {
-	const manifest = `${origin}/manifest.json`;
-	const name = new URL(manifest).hostname;
+): Promise<HandleHost> {
+	const manifest = `https://${domain}${HANDLE_MANIFEST_PATH}`;
 	const unreachable = (reason: string) =>
-		`Couldn't read which key certifies ${name}'s handles (${reason}), so nothing was registered. Try again later.`;
+		`Couldn't reach ${domain} to find where its handles are registered (${reason}), so nothing was registered. Try again later.`;
 	let response: Response;
 	try {
-		response = await (deps.fetch ?? fetch)(manifest);
+		response = await timed(
+			deps.fetch ?? fetch,
+			HANDLE_HOST_TIMEOUT_MS,
+		)(manifest);
 	} catch (error) {
-		console.error("[handles] reading the handle certifier failed", {
+		console.error("[handles] reading the handle domain's manifest failed", {
 			manifest,
 			error,
 		});
@@ -289,36 +320,99 @@ export async function skeinCertifierKeyOf(
 			console.error("[handles] reading a refused manifest failed", { error });
 			return "";
 		});
-		console.error("[handles] the handle certifier manifest was refused", {
+		console.error("[handles] the handle domain's manifest was refused", {
 			manifest,
 			status: response.status,
 			body: text.slice(0, 2_000),
 		});
 		throw new HandleRegistrationError(
-			unreachable(`it answered HTTP ${response.status}`),
+			// Only "not found" and "gone" say there is no manifest; a 403, 429
+			// or 5xx is a host that can't be read right now.
+			response.status === 404 || response.status === 410
+				? `${domain} publishes no handle manifest (HTTP ${response.status}), so nothing was registered.`
+				: unreachable(`it answered HTTP ${response.status}`),
 		);
 	}
 	let body: unknown;
 	try {
 		body = await response.json();
 	} catch (error) {
-		console.error("[handles] the handle certifier manifest isn't JSON", {
+		console.error("[handles] the handle domain's manifest isn't JSON", {
 			manifest,
 			error,
 		});
-		throw new HandleRegistrationError(unknownCertifier(name), {
-			cause: error,
-		});
+		throw new HandleRegistrationError(
+			`${domain}'s manifest can't be read, so nothing was registered.`,
+			{ cause: error },
+		);
 	}
-	const key = manifestCertifier(body, true);
-	if (!key) {
-		console.error("[handles] the manifest names no handle certifier", {
+	const metanet = (body as { metanet?: unknown } | null)?.metanet as
+		| { trust?: { publicKey?: unknown }; handles?: unknown }
+		| undefined;
+	const handles = metanet?.handles;
+	if (!handles || typeof handles !== "object" || Array.isArray(handles)) {
+		console.error("[handles] the handle domain's manifest offers no handles", {
 			manifest,
 			body,
 		});
-		throw new HandleRegistrationError(unknownCertifier(name));
+		throw new HandleRegistrationError(
+			`${domain} doesn't offer handles, so nothing was registered.`,
+		);
 	}
-	return key;
+	const { version, resolve } = handles as {
+		version?: unknown;
+		resolve?: unknown;
+	};
+	// A string, as the resolver reads it: a domain whose handles can't resolve isn't registered at.
+	const major = typeof version === "string" ? version.split(".")[0] : null;
+	if (major !== HANDLES_MAJOR_VERSION) {
+		console.error(
+			"[handles] the handle domain's manifest has another version",
+			{
+				manifest,
+				version,
+			},
+		);
+		throw new HandleRegistrationError(
+			`${domain} offers handles in a version this wallet doesn't support (${typeof version === "string" ? version : (JSON.stringify(version) ?? "none")}), so nothing was registered.`,
+		);
+	}
+	const hex = metanet?.trust?.publicKey;
+	let certifier: string | null = null;
+	if (typeof hex === "string" && COMPRESSED_KEY.test(hex)) {
+		try {
+			certifier = PublicKey.fromString(hex).toString();
+		} catch (error) {
+			console.error("[handles] the manifest's certifier key doesn't parse", {
+				manifest,
+				error,
+			});
+		}
+	}
+	if (!certifier) {
+		console.error("[handles] the manifest names no handle certifier", {
+			manifest,
+			publicKey: hex,
+		});
+		throw new HandleRegistrationError(unknownCertifier(domain));
+	}
+	if (resolve === undefined) return { origin: `https://${domain}`, certifier };
+	let resolver: URL | null = null;
+	try {
+		resolver = typeof resolve === "string" ? new URL(resolve) : null;
+	} catch {
+		resolver = null;
+	}
+	if (resolver?.protocol !== "https:" || !resolver.hostname) {
+		console.error("[handles] the manifest's handle resolver isn't https", {
+			manifest,
+			resolve,
+		});
+		throw new HandleRegistrationError(
+			`${domain}'s manifest names a handle resolver that isn't an https address, so nothing was registered.`,
+		);
+	}
+	return { origin: resolver.origin, certifier };
 }
 
 /** The host's `DirectCertificate`: the arguments of a direct `acquireCertificate`. */
@@ -345,6 +439,18 @@ export interface HandleRegistrationDeps {
 	/** `POST /account/register` over BRC-103; answers the raw Response. */
 	post?: (url: string, body: string) => Promise<Response>;
 	listHandles?: typeof listHandles;
+	/** The host to register on, in place of the chain's (`handleHostKindOf`). */
+	host?: HandleHostKind;
+}
+
+export interface RegisterHandleOptions extends HandleRegistrationDeps {
+	/**
+	 * The name is one the host says is already this account's (its
+	 * `accountHasHandle` refusal): only its grammar is checked, not the
+	 * minimum length, so a short handle registered before the rule can still
+	 * fetch its certificate.
+	 */
+	ownName?: boolean;
 }
 
 const BAD_CERTIFICATE =
@@ -420,15 +526,19 @@ async function hostError(response: Response, chain: Chain): Promise<string> {
 }
 
 /**
- * A skein host's refusal in its own words (iOS `rejected`, from
- * `AccountClient.send`'s `error`, else the body, else `<path> <status>`),
- * cut to `HOST_TEXT_MAX` characters. The full body is logged.
+ * A skein host's refusal (iOS `rejected`). skein-onboard's 409s get fixed
+ * text: `already registered as <name>` is this account's one handle
+ * (`accountHasHandle`, with the name), `username <name> is taken` and
+ * `username <name> is reserved…` refuse the name. Any other refusal is shown
+ * in the host's own words (`AccountClient.send`'s `error`, else the body,
+ * else `<path> <status>`), cut to `HOST_TEXT_MAX` characters. The full body
+ * is logged.
  */
-async function skeinHostError(
+async function skeinRefusal(
 	response: Response,
-	chain: Chain,
-	origin: string,
-): Promise<string> {
+	context: { chain: Chain; origin: string; username: string; domain: string },
+): Promise<HandleRegistrationError> {
+	const { chain, origin, username, domain } = context;
 	const text = await response.text().catch((error: unknown) => {
 		console.error("[handles] reading a refused registration failed", {
 			error,
@@ -447,11 +557,35 @@ async function skeinHostError(
 		if (typeof parsed.error === "string") message = parsed.error;
 	} catch {}
 	message = message.replace(/\s+/g, " ").trim();
+	if (response.status === 409) {
+		const handle = formatHandle({ handle: username, domain });
+		const held = /^already registered as ([a-z0-9-]{1,63})$/.exec(message);
+		if (held) {
+			return new HandleRegistrationError(
+				accountHasHandleMessage(held[1], domain),
+				{ code: "accountHasHandle", existing: held[1] },
+			);
+		}
+		if (/^username .* is taken$/.test(message)) {
+			return new HandleRegistrationError(
+				`${handle} is taken. Try another name.`,
+			);
+		}
+		if (/reserved/.test(message)) {
+			return new HandleRegistrationError(
+				username.length < HANDLE_MIN_LENGTH
+					? `${handle} isn't available. Handles are at least ${HANDLE_MIN_LENGTH} characters.`
+					: `${handle} isn't available. Try another name.`,
+			);
+		}
+	}
 	if (!message) message = `/account/register ${response.status}`;
 	if (message.length > HOST_TEXT_MAX) {
 		message = `${message.slice(0, HOST_TEXT_MAX - 1)}…`;
 	}
-	return `The handle host refused the registration: ${message}`;
+	return new HandleRegistrationError(
+		`The handle host refused the registration: ${message}`,
+	);
 }
 
 const authPost =
@@ -478,25 +612,29 @@ async function postRegistration(
 }
 
 /**
- * Registers `input` at the chain's handle domain and files its certificate.
- * The host's certifier key is read before anything is posted, so nothing is
- * registered whose certificate couldn't then be checked. A certificate the
- * wallet already holds is not filed again.
+ * Registers `input` at the chain's handle domain (or `deps.host`) and files
+ * its certificate. The host's certifier key is read before anything is
+ * posted, so nothing is registered whose certificate couldn't then be
+ * checked. A certificate the wallet already holds is not filed again. With
+ * `ownName`, `input` is the account's own handle, which may be shorter than
+ * `HANDLE_MIN_LENGTH` (`normalizeOwnHandle`).
  */
 export async function registerHandle(
 	input: string,
 	account: { wallet: RegistrationWallet; chain: Chain; identityKey: string },
-	deps: HandleRegistrationDeps = {},
+	deps: RegisterHandleOptions = {},
 ): Promise<string> {
-	const username = normalizeHandleUsername(input);
+	const username = deps.ownName
+		? normalizeOwnHandle(input)
+		: normalizeHandleUsername(input);
 	if (!username) throw new HandleRegistrationError(HANDLE_USERNAME_RULES);
-	const host = handleHostKindOf(account.chain);
+	const host = deps.host ?? handleHostKindOf(account.chain);
 	return host.kind === "skein"
 		? registerAtSkeinHost(username, host.domain, account, deps)
 		: registerAtWalletServer(username, host, account, deps);
 }
 
-/** Mainnet: `AccountClient.register({ username })` on the wallet-server. */
+/** `AccountClient.register({ username })` on a wallet-server (`deps.host`). */
 async function registerAtWalletServer(
 	username: string,
 	host: { accounts: string; domain: string },
@@ -606,9 +744,9 @@ export function directFromSkeinCertificate(
 }
 
 /**
- * Testnet: the signed registration at a skein host. A wallet that already
- * holds a certificate for this handle at the host's domain from the host's
- * certifier, whatever its serial, has it registered: nothing is posted. A
+ * The signed registration at the handle domain's skein host, under the
+ * handle domain itself. A wallet that already holds a certificate for this
+ * handle at that domain from the manifest's certifier, whatever its serial, has it registered: nothing is posted. A
  * skein host issues a new serial on every registration of the same key and
  * name, so posting again would file a second certificate for one handle.
  */
@@ -619,8 +757,8 @@ async function registerAtSkeinHost(
 	deps: HandleRegistrationDeps,
 ): Promise<string> {
 	const { chain, identityKey, wallet } = account;
-	const { origin, domain } = await skeinHostOf(handleDomain, deps);
-	const certifier = await skeinCertifierKeyOf(origin, deps);
+	const { origin, certifier } = await handleHostOf(handleDomain, deps);
+	const domain = handleDomain;
 	const handle = formatHandle({ handle: username, domain });
 
 	try {
@@ -667,9 +805,7 @@ async function registerAtSkeinHost(
 	);
 	// 1sat-accounts `register` takes 200 only.
 	if (response.status !== 200) {
-		throw new HandleRegistrationError(
-			await skeinHostError(response, chain, origin),
-		);
+		throw await skeinRefusal(response, { chain, origin, username, domain });
 	}
 	const text = await response.text().catch((error: unknown) => {
 		console.error("[handles] reading the registration answer failed", {

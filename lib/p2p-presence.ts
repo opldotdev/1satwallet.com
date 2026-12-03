@@ -1,3 +1,5 @@
+import { endpointsOf } from "./chain-endpoints";
+import { HANDLE_NAME, shortIdentityKey } from "./display-name";
 import type { SignedP2PCommand } from "./p2p-auth";
 import { isIdentityKey, verifyP2PCommand } from "./p2p-auth";
 
@@ -28,6 +30,11 @@ export interface PresenceAnnouncementPayload {
 	sessionId: string;
 	userId: string;
 	publicProfile?: PublicProfileClaim;
+	/**
+	 * The wallet's BRC-169 handle (`name@domain`), as the wallet claims it.
+	 * Readers resolve it and show it only when it resolves to the signer.
+	 */
+	handle?: string;
 }
 
 export interface AuthenticatedPresenceAnnouncement {
@@ -46,6 +53,8 @@ export interface PublicPresenceIdentity {
 	verification: "wallet-signature";
 	expiresAt: number;
 	profile?: PublicProfileClaim & { verification: "unverified" };
+	/** Claimed, not checked here: see PresenceAnnouncementPayload.handle. */
+	handle?: string;
 }
 
 export interface StoredPresenceAnnouncement {
@@ -138,7 +147,19 @@ function parsePublicProfile(value: unknown): PublicProfileClaim {
 }
 
 export function truncatePresenceIdentity(identityKey: string): string {
-	return `${identityKey.slice(0, 6)}…${identityKey.slice(-4)}`;
+	return shortIdentityKey(identityKey);
+}
+
+/** A handle claim: `name@domain` at the chain's own handle domain only. */
+function parseHandleClaim(value: unknown, chain: PresenceChain): string {
+	const handle = boundedText(value, 128, "handle");
+	if (
+		!HANDLE_NAME.test(handle) ||
+		handle.slice(handle.indexOf("@") + 1) !== endpointsOf(chain).handleDomain
+	) {
+		throw new Error("Invalid handle");
+	}
+	return handle;
 }
 
 export function getWalletPresenceUserId(
@@ -196,7 +217,7 @@ export function parsePresenceAnnouncementPayload(
 	const payload = object(value, "Invalid presence announcement");
 	exactKeys(
 		payload,
-		["chain", "sessionId", "userId", "publicProfile"],
+		["chain", "sessionId", "userId", "publicProfile", "handle"],
 		"Invalid presence announcement",
 	);
 	if (payload.chain !== "main" && payload.chain !== "test") {
@@ -224,6 +245,9 @@ export function parsePresenceAnnouncementPayload(
 		...(payload.publicProfile === undefined
 			? {}
 			: { publicProfile: parsePublicProfile(payload.publicProfile) }),
+		...(payload.handle === undefined
+			? {}
+			: { handle: parseHandleClaim(payload.handle, payload.chain) }),
 	};
 }
 
@@ -268,6 +292,9 @@ export function publicPresenceIdentity(
 						verification: "unverified" as const,
 					},
 				}
+			: {}),
+		...(announcement.payload.handle
+			? { handle: announcement.payload.handle }
 			: {}),
 	};
 }

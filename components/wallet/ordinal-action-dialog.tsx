@@ -62,12 +62,9 @@ export function OrdinalActionDialog({
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
-	const ids = useMemo(
-		() => ordinals.map(ordinalAssetId).filter((id): id is string => !!id),
-		[ordinals],
-	);
-	const hasCompleteIds =
-		ids.length === ordinals.length && new Set(ids).size === ids.length;
+	const ids = useMemo(() => ordinals.map(ordinalAssetId), [ordinals]);
+	// The same output selected twice would spend one input twice.
+	const hasCompleteIds = new Set(ids).size === ids.length;
 	const destinationIsValid = validateOrdinalDestination(
 		destination,
 		destinationKind,
@@ -207,8 +204,8 @@ export function OrdinalActionDialog({
 
 				{!hasCompleteIds && (
 					<Notice tone="danger">
-						At least one ordinal is missing its wallet asset ID. Refresh before
-						continuing.
+						The same ordinal is in this selection twice. Close this and pick
+						again.
 					</Notice>
 				)}
 

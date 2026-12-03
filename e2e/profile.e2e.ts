@@ -123,7 +123,7 @@ walletTest(
 			"the empty state of the banner picker",
 			{
 				role: "any",
-				text: containing("No image ordinals in this wallet."),
+				text: containing("No images or Theme Tokens in this wallet."),
 				within: picker,
 			},
 			undefined,

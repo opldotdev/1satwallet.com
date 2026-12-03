@@ -21,10 +21,11 @@ export interface ChainEndpoints {
 	extraMessageboxes: string[];
 	handleRegistration: string;
 	/**
-	 * Account service (`/account/register`), which in-app handle registration
-	 * posts to on mainnet; testnet registers at the skein host its handle
-	 * domain names (`handleHostKindOf`). Yours `endpoints.account`, iOS
-	 * `ChainEndpoints.account`.
+	 * The wallet-server account service (`/account/register`). In-app handle
+	 * registration no longer posts here on either chain: both register at the
+	 * skein host their handle domain's BRC-169 manifest names
+	 * (`handleHostOf`); this is kept for a wallet-server host passed
+	 * explicitly. Yours `endpoints.account`, iOS `ChainEndpoints.account`.
 	 */
 	account: string;
 	/**

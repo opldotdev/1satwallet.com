@@ -21,7 +21,10 @@ import {
 } from "@1sat/client";
 import { METANET_SEND_EXPIRY_SECONDS } from "@1sat/types";
 import { PublicKey, type WalletAction, type WalletInterface } from "@bsv/sdk";
-import { isP2pkhAddressForChain } from "@/components/wallet/wallet-home-utils";
+import {
+	formatSatoshisAsBsv,
+	isP2pkhAddressForChain,
+} from "@/components/wallet/wallet-home-utils";
 import { type Chain, endpointsOf } from "@/lib/chain-endpoints";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
 import { actionsNewestFirst } from "@/lib/wallet/one-color";
@@ -57,17 +60,85 @@ function logFailure(
 }
 
 /**
- * A 66-character compressed identity key, as typed or as a `peerpay:` link
- * (BRC-125, iOS Receive's PeerPay code), lowercased; null for anything else.
+ * A BRC-125 `sats` query: null when absent or 0 (unspecified), the amount
+ * otherwise, undefined when malformed (repeated, empty, non-digit, or past
+ * the safe integers), as iOS `ScannedCode.sats(in:)`.
  */
-export function parseIdentityKeyRecipient(input: string): string | null {
-	const key = input.trim().replace(/^peerpay:/i, "");
+function satsParam(query: string): number | null | undefined {
+	let result: number | null = null;
+	let seen = false;
+	for (const param of query.split("&")) {
+		const eq = param.indexOf("=");
+		if (eq < 0 || param.slice(0, eq) !== "sats") continue;
+		if (seen) return undefined;
+		seen = true;
+		const digits = param.slice(eq + 1);
+		if (!/^[0-9]+$/.test(digits)) return undefined;
+		const value = Number(digits);
+		if (!Number.isSafeInteger(value)) return undefined;
+		result = value === 0 ? null : value;
+	}
+	return result;
+}
+
+/**
+ * A 66-character compressed identity key, as typed or as a BRC-125
+ * `peerpay:` link (iOS Receive's PeerPay code), lowercased, with the link's
+ * requested amount; null for anything else or a malformed `sats`.
+ */
+export function parsePeerPayLink(
+	input: string,
+): { identityKey: string; satoshis: number | null } | null {
+	const trimmed = input.trim();
+	const isLink = /^peerpay:/i.test(trimmed);
+	const rest = trimmed.replace(/^peerpay:/i, "");
+	const query = isLink ? rest.indexOf("?") : -1;
+	const key = query < 0 ? rest : rest.slice(0, query);
 	if (!/^0[23][0-9a-fA-F]{64}$/.test(key)) return null;
+	const satoshis = query < 0 ? null : satsParam(rest.slice(query + 1));
+	if (satoshis === undefined) return null;
 	try {
-		return PublicKey.fromString(key).toString().toLowerCase();
+		return {
+			identityKey: PublicKey.fromString(key).toString().toLowerCase(),
+			satoshis,
+		};
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * Send's amount after the recipient field changes: a BRC-125 link's amount
+ * replaces whatever was typed, as opening the link would. A recipient with no
+ * amount clears one a link filled, and leaves a typed one alone. `prefilled` is
+ * the amount a link last filled, or null.
+ */
+export function amountForRecipient(
+	recipient: string,
+	amount: string,
+	prefilled: string | null,
+): { amount: string; prefilled: string | null } {
+	const requested = parsePeerPayLink(recipient)?.satoshis;
+	if (requested) {
+		const filled = formatSatoshisAsBsv(requested);
+		return { amount: filled, prefilled: filled };
+	}
+	if (prefilled !== null && amount === prefilled) {
+		return { amount: "", prefilled: null };
+	}
+	return { amount, prefilled: null };
+}
+
+/** The identity key a recipient names, or null. */
+export function parseIdentityKeyRecipient(input: string): string | null {
+	return parsePeerPayLink(input)?.identityKey ?? null;
+}
+
+/** This wallet's BRC-125 link, asking for `satoshis` when given. */
+export function peerPayLink(identityKey: string, satoshis?: number | null) {
+	return satoshis && satoshis > 0
+		? `peerpay:${identityKey}?sats=${satoshis}`
+		: `peerpay:${identityKey}`;
 }
 
 /** `@handle[+tag]@domain`, the form `sendBsv` takes as a handle only. */

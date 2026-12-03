@@ -62,14 +62,36 @@ export function TokenIcon({
 	);
 }
 
+/** The token standard as a row shows it, beside the ticker. */
+export type TokenProtocol = "bsv21" | "1color";
+
+const PROTOCOL_LABEL: Record<TokenProtocol, string> = {
+	bsv21: "BSV-21",
+	"1color": "1Color",
+};
+
+/** A quiet chip naming a token's standard. */
+export function ProtocolBadge({ protocol }: { protocol: TokenProtocol }) {
+	return (
+		<span
+			className="inline-flex shrink-0 items-center rounded-md border px-1.5 py-0.5 text-[11px] text-muted-foreground leading-none"
+			data-slot="protocol-badge"
+		>
+			{PROTOCOL_LABEL[protocol]}
+		</span>
+	);
+}
+
 /**
- * One token in a list: a 64px link to its page with the icon, ticker, a
- * caption, the balance and a chevron. Actions live on the token's page.
+ * One token in a list: a 64px link to its page with the icon, ticker, its
+ * standard, a caption, the balance and a chevron. Actions live on the
+ * token's page.
  */
 export function TokenRow({
 	href,
 	icon,
 	ticker,
+	protocol,
 	caption,
 	amount,
 	badge,
@@ -77,6 +99,8 @@ export function TokenRow({
 	href: string;
 	icon: string | undefined;
 	ticker: string;
+	/** The token's standard, shown as a chip beside the ticker. */
+	protocol: TokenProtocol;
 	/** One muted line under the ticker: pending amount or the short id. */
 	caption: string;
 	/** The spendable balance, formatted. */
@@ -89,6 +113,7 @@ export function TokenRow({
 		<li>
 			<Link
 				className="flex min-h-16 items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+				data-protocol={protocol}
 				data-slot="token-row"
 				href={href}
 				onClick={() => play("click")}
@@ -97,6 +122,7 @@ export function TokenRow({
 				<div className="min-w-0 flex-1">
 					<div className="flex min-w-0 items-center gap-2">
 						<span className="truncate font-medium">{ticker}</span>
+						<ProtocolBadge protocol={protocol} />
 						{badge}
 					</div>
 					<p className="truncate text-muted-foreground text-xs">{caption}</p>
@@ -144,35 +170,5 @@ export function TokenRowsSkeleton() {
 				</div>
 			))}
 		</div>
-	);
-}
-
-/**
- * One standard's group in the Tokens section: a quiet heading ("BSV-21",
- * "1Color"), an optional control beside it, then its rows.
- */
-export function TokenGroup({
-	id,
-	title,
-	action,
-	children,
-}: {
-	id: string;
-	title: string;
-	action?: ReactNode;
-	children: ReactNode;
-}) {
-	return (
-		<section aria-labelledby={id} className="flex flex-col gap-3">
-			<div className="flex min-h-11 items-center justify-between gap-3">
-				<h2 className="font-medium text-muted-foreground text-sm" id={id}>
-					{title}
-				</h2>
-				{action ? (
-					<div className="flex shrink-0 items-center gap-2">{action}</div>
-				) : null}
-			</div>
-			{children}
-		</section>
 	);
 }

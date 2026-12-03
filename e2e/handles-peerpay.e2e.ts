@@ -4,6 +4,8 @@ import { testWalletA } from "./support/env";
 import { containing, type Locator, pattern } from "./support/page-query";
 import {
 	CHAIN_TIMEOUT,
+	closeWalletStatus,
+	openWalletStatus,
 	readDepositAddress,
 	sectionLink,
 	walletTest,
@@ -396,7 +398,7 @@ async function finishPayment(browser: Browser) {
 const SYNC_TRY = 30_000;
 
 /**
- * Runs Sync now on wallet home and opens History, until `done(arg)` holds
+ * Runs Sync now on Diagnostics and opens History, until `done(arg)` holds
  * there or two chain timeouts pass. History is opened afresh after each
  * sync, so its lists are read again. Tab taps keep the wallet unlocked.
  */
@@ -409,12 +411,7 @@ async function syncUntilOnHistory<A>(
 ) {
 	const deadline = Date.now() + 2 * CHAIN_TIMEOUT;
 	for (;;) {
-		await browser.click(sectionLink("Wallet"));
-		await browser.waitFor(
-			"wallet home",
-			() => location.pathname === "/wallet",
-			null,
-		);
+		await openWalletStatus(browser);
 		await browser.click(
 			{
 				role: "button",
@@ -423,6 +420,7 @@ async function syncUntilOnHistory<A>(
 			},
 			CHAIN_TIMEOUT,
 		);
+		await closeWalletStatus(browser);
 		await browser.click(sectionLink("History"));
 		await browser.waitFor(
 			"the History tab",
@@ -472,23 +470,20 @@ function readHistoryRow(browser: Browser, txid: string) {
 }
 
 walletTest(
-	"receive: the Address, Handle and PeerPay tabs show this wallet's address, handles and identity key",
+	"receive: the Handle, Address and PeerPay tabs show this wallet's address, handles and identity key",
 	async (browser) => {
 		const wallet = await testWalletA();
 		const address = await readDepositAddress(browser);
 
 		await openReceive(browser);
 		const tabs = await readReceiveTabs(browser);
-		const expectedTabs = [
-			{ name: "Address", selected: true },
-			{ name: "Handle", selected: false },
-			{ name: "PeerPay", selected: false },
-		];
-		if (JSON.stringify(tabs) !== JSON.stringify(expectedTabs)) {
-			throw new Error(
-				`Receive tabs ${JSON.stringify(tabs)}, expected ${JSON.stringify(expectedTabs)}.`,
-			);
+		const names = tabs.map((tab) => tab.name);
+		if (
+			JSON.stringify(names) !== JSON.stringify(["Handle", "Address", "PeerPay"])
+		) {
+			throw new Error(`Receive tabs ${JSON.stringify(names)}.`);
 		}
+		await selectReceiveTab(browser, "Address");
 		const deposit = inReceive({ role: "textbox", name: "Deposit address" });
 		await browser.waitUntil(
 			"the deposit address",
@@ -552,6 +547,17 @@ walletTest(
 				);
 			}
 		}
+
+		// Opened again, Receive leads with the Handle tab when the wallet has
+		// a handle, else with Address.
+		await closeDialog(browser, receiveDialog, "Receive");
+		await openReceive(browser);
+		const expectedOpen = state.kind === "handles" ? "Handle" : "Address";
+		await browser.waitUntil(
+			`Receive to open on the ${expectedOpen} tab`,
+			{ ...receiveTab(expectedOpen), attributes: ["aria-selected"] },
+			(result) => result.attributes["aria-selected"] === "true",
+		);
 
 		await selectReceiveTab(browser, "PeerPay");
 		const key = await browser.query(
