@@ -98,7 +98,9 @@ export function validateOrdinalDestination(
 /**
  * The person said no in a wallet prompt: @1sat/connect's UserRejectedError
  * (code 4001), the 1Sat permission module's "user denied" / "user rejected",
- * BRC-207's "the user declined", or ERR_PERMISSION_DENIED. Any other error,
+ * BRC-207's "the user declined", or wallet-toolbox's ERR_PERMISSION_DENIED
+ * ("Permission denied." / "The user has denied the request for
+ * permission.", also as bare text). Any other error,
  * one that only mentions "cancel" (a listing cancel that failed) included,
  * is a real failure.
  */
@@ -115,7 +117,11 @@ export function isUserDeclinedError(error: unknown): boolean {
 		}
 	}
 	const message = error instanceof Error ? error.message : String(error);
-	return /\b(user|wallet) (denied|rejected|declined)\b/i.test(message);
+	return (
+		/\b(user|wallet) (has )?(denied|rejected|declined)\b/i.test(message) ||
+		// wallet-toolbox's denyPermission, once an action flattens it to text
+		/^permission denied\.?$/i.test(message.trim())
+	);
 }
 
 export function ordinalActionFailureMessage(error: unknown): string {

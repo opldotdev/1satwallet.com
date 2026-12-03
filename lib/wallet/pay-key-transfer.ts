@@ -103,8 +103,8 @@ export interface PayKeyListing {
 	outpoint: string;
 	/** The tracking id the SDK's cancel loads it by. */
 	id: string;
-	/** A BSV-20 or BSV-21 listing, which only cancelTokenListing cancels. */
-	token: boolean;
+	/** A token listing, which only cancelTokenListing cancels; null for an ordinal. */
+	token: "bsv20" | "bsv21" | null;
 }
 
 /** An output still in the pay-key wallet after the transfer. */
@@ -219,16 +219,51 @@ function isListed(output: WalletOutput): boolean {
 }
 
 function payKeyListing(h: Holding): PayKeyListing {
+	const token =
+		h.kind === "bsv21" || isBsv21Ordinal(h.output)
+			? "bsv21"
+			: h.kind === "bsv20" || isBsv20Ordinal(h.output)
+				? "bsv20"
+				: null;
 	return {
 		basket: h.basket,
 		outpoint: h.output.outpoint,
 		id: walletAssetId(h.output),
-		token:
-			h.kind === "bsv21" ||
-			h.kind === "bsv20" ||
-			isBsv21Ordinal(h.output) ||
-			isBsv20Ordinal(h.output),
+		token,
 	};
+}
+
+/**
+ * Listings once per outpoint. A wallet that reads legacy basket names along
+ * with the current one returns the same output under both; the entry under
+ * `preferBasket` wins.
+ */
+export function uniqueListings(
+	listings: readonly PayKeyListing[],
+	preferBasket: string,
+): PayKeyListing[] {
+	const byOutpoint = new Map<string, PayKeyListing>();
+	for (const listing of listings) {
+		const seen = byOutpoint.get(listing.outpoint);
+		if (
+			!seen ||
+			(seen.basket !== preferBasket && listing.basket === preferBasket)
+		) {
+			byOutpoint.set(listing.outpoint, listing);
+		}
+	}
+	return [...byOutpoint.values()];
+}
+
+/** Every output the pay-key wallet still has listed, once each. */
+export async function readPayKeyListings(
+	wallet: WalletInterface,
+): Promise<PayKeyListing[]> {
+	const holdings = await readHoldings(wallet, false);
+	return uniqueListings(
+		holdings.filter((h) => isListed(h.output)).map(payKeyListing),
+		ONESAT_BASKET,
+	);
 }
 
 function tagValue(output: WalletOutput, prefix: string): string | undefined {

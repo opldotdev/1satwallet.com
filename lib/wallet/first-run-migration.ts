@@ -17,7 +17,9 @@ import {
 	type PayKeyListing,
 	PayKeyTransferIncompleteError,
 	type PayKeyTransferResult,
+	readPayKeyListings,
 	transferPayKeyWallet,
+	uniqueListings,
 } from "@/lib/wallet/pay-key-transfer";
 
 /** A live BRC-100 wallet a migration step runs against. */
@@ -125,6 +127,9 @@ export interface PayKeyCancelPlan {
 /**
  * Split listings into the ones the SDK can cancel here and the ones that
  * stay. Both SDK cancels load the listing from the ordinals basket only.
+ * A BSV-20 listing stays: the installed cancelTokenListing returns BSV-20 to
+ * an output with no basket, which the transfer never sees, so it would be
+ * left behind when the wallet switches to the identity key.
  */
 export function planPayKeyCancels(
 	listings: readonly PayKeyListing[],
@@ -136,6 +141,12 @@ export function planPayKeyCancels(
 			plan.stay.push({
 				listing,
 				reason: `listed from the "${listing.basket}" basket, and a listing is cancelled here only from the "${ORDINALS_BASKET}" basket`,
+			});
+		} else if (listing.token === "bsv20") {
+			plan.stay.push({
+				listing,
+				reason:
+					"a BSV-20 listing, and a cancel here would return it to an address this wallet doesn't track",
 			});
 		} else if (listing.token && !actions.token) {
 			plan.stay.push({
@@ -174,7 +185,10 @@ export function listingCancelOffer(
 		if (!left.listing) return null;
 		listings.push(left.listing);
 	}
-	const plan = planPayKeyCancels(listings, actions);
+	const plan = planPayKeyCancels(
+		uniqueListings(listings, ORDINALS_BASKET),
+		actions,
+	);
 	if (plan.cancel.length === 0) return null;
 	const n = plan.cancel.length;
 	const parts = [
@@ -200,8 +214,35 @@ export function offeredCancels(plan: PayKeyCancelPlan): ListedAsset[] {
 
 function cancelFailureReason(error: unknown): string {
 	if (isUserDeclinedError(error)) return "the wallet declined the cancel";
+	if (typeof error === "string" && error) return error;
 	if (error instanceof Error && error.message) return error.message;
 	return "the cancel failed";
+}
+
+/** What a run did on chain before it threw, kept on the error it threw. */
+const RUN_DONE = Symbol("migration-run-done");
+interface RunDone {
+	cancelTxids: string[];
+	transferTxids: string[];
+}
+
+function keepRunDone(error: unknown, done: RunDone): unknown {
+	if (
+		error &&
+		typeof error === "object" &&
+		!(error instanceof ListingCancelError) &&
+		!(error instanceof PayKeyTransferIncompleteError) &&
+		done.cancelTxids.length + done.transferTxids.length > 0
+	) {
+		Object.defineProperty(error, RUN_DONE, {
+			value: {
+				cancelTxids: [...done.cancelTxids],
+				transferTxids: [...done.transferTxids],
+			},
+			configurable: true,
+		});
+	}
+	return error;
 }
 
 /**
@@ -222,7 +263,8 @@ export async function cancelPayKeyListings(
 		} else {
 			try {
 				const result = await cancel(ctx, { id: listing.id });
-				if (result.error) failure = result.error;
+				// The SDK returns a thrown error's text, so a decline arrives here too.
+				if (result.error) failure = cancelFailureReason(result.error);
 				else if (result.txid) txids.push(result.txid);
 				else failure = "cancel returned no transaction id";
 			} catch (error) {
@@ -268,6 +310,12 @@ export function partialRunResult(
 			transferTxids: error.transferTxids,
 			errors: error.errors,
 		};
+	}
+	// A later stage (saving the keys, re-root, sweep) threw after cancels or
+	// moves went through.
+	if (error && typeof error === "object" && RUN_DONE in error) {
+		const done = (error as { [RUN_DONE]: RunDone })[RUN_DONE];
+		return { ...done, errors: [] };
 	}
 	return null;
 }
@@ -334,6 +382,8 @@ export interface FirstRunMigrationDeps extends ReRootDeps {
 	 */
 	payKeyCancels?: PayKeyCancelPlan;
 	payKeyCancelActions?: PayKeyCancelActions;
+	/** Listed outputs left in the pay-key wallet; read before anything moves. */
+	readPayKeyListings?: (wallet: WalletInterface) => Promise<PayKeyListing[]>;
 	/** Move everything the pay-key wallet holds to the identity root. */
 	transferPayKeyWallet?: TransferPayKeyWallet;
 	/** Save the keys with the identity key added; throws on failure. */
@@ -356,11 +406,13 @@ export interface MigrationRun {
  *    running pay-key wallet), before anything changes, and the pay-key
  *    listings the person chose to cancel after a run stopped on them. A
  *    failed cancel throws ListingCancelError and nothing else moves;
- * 2. move everything that wallet holds (BSV, ordinals, BSV-21, BSV-20, the
- *    items step 1 returned) to the identity root's deposit address, which the
- *    identity wallet syncs. Wallet storage is per identity key, so anything
- *    left would be hidden after step 4: if anything is left, this throws and
- *    nothing below runs;
+ * 2. stop, before anything moves, while the pay-key wallet still has a
+ *    listing (PayKeyTransferIncompleteError; the screens offer to cancel
+ *    them and continue). Then move everything that wallet holds (BSV,
+ *    ordinals, BSV-21, BSV-20, the items step 1 returned) to the identity
+ *    root's deposit address, which the identity wallet syncs. Wallet storage
+ *    is per identity key, so anything left would be hidden after step 4: if
+ *    anything is left, this throws and nothing below runs;
  * 3. save the keys with the identity key;
  * 4. re-root the BRC-100 wallet at the identity key;
  * 5. sweep the legacy addresses into the wallet step 4 returned.
@@ -369,17 +421,30 @@ export async function runFirstRunMigration(
 	deps: FirstRunMigrationDeps,
 ): Promise<MigrationRun> {
 	const current = requireMigrationTarget(deps.current);
-	let cancelTxids: string[] = [];
+	const done: RunDone = { cancelTxids: [], transferTxids: [] };
+	try {
+		return await firstRunSteps(deps, current, done);
+	} catch (error) {
+		// Cancels and moves that went through stay in the result and the
+		// audit record, whatever stage threw.
+		throw keepRunDone(error, done);
+	}
+}
+
+async function firstRunSteps(
+	deps: FirstRunMigrationDeps,
+	current: MigrationTarget,
+	done: RunDone,
+): Promise<MigrationRun> {
 	if (deps.listings.length > 0) {
 		deps.onStage?.("cancel");
-		cancelTxids = await cancelWalletListings(
+		done.cancelTxids = await cancelWalletListings(
 			current.oneSatContext,
 			deps.listings,
 			deps.cancelListings,
 		);
 	}
 
-	let transferTxids: string[] = [];
 	const identityPubKey = PrivateKey.fromWif(deps.identityWif)
 		.toPublicKey()
 		.toString();
@@ -389,6 +454,14 @@ export async function runFirstRunMigration(
 	// A wallet already rooted at the identity key holds nothing to move.
 	if (currentRoot !== identityPubKey) {
 		const payKeyCancels = deps.payKeyCancels;
+		const stillListed = (error: PayKeyTransferIncompleteError) => {
+			// Cancels that went through still count in the result.
+			error.cancelTxids = [...done.cancelTxids];
+			if (payKeyCancels && payKeyCancels.stay.length > 0) {
+				error.message = `${error.message} Still listed, not cancelled here: ${describeStays(payKeyCancels.stay)}.`;
+			}
+			return error;
+		};
 		if (payKeyCancels && payKeyCancels.cancel.length > 0) {
 			deps.onStage?.("cancel");
 			const cancelled = await cancelPayKeyListings(
@@ -396,32 +469,50 @@ export async function runFirstRunMigration(
 				payKeyCancels.cancel,
 				deps.payKeyCancelActions,
 			);
-			cancelTxids = [...cancelTxids, ...cancelled.txids];
+			done.cancelTxids = [...done.cancelTxids, ...cancelled.txids];
 			if (cancelled.errors.length > 0) {
 				console.error("[migration] listing cancel failed", cancelled.errors);
 				throw new ListingCancelError(
 					payKeyCancels.cancel.length,
-					cancelTxids,
+					[...done.cancelTxids],
 					cancelled.errors,
 				);
 			}
 		}
+		// A listing still open stops the run here, before anything moves, so
+		// the wallet keeps the BSV a cancel needs for its fee.
+		const listed = await (deps.readPayKeyListings ?? readPayKeyListings)(
+			current.wallet,
+		);
+		if (listed.length > 0) {
+			console.error("[migration] pay-key wallet still has listings", listed);
+			throw stillListed(
+				new PayKeyTransferIncompleteError(
+					listed.map((listing) => ({
+						basket: listing.basket,
+						outpoint: listing.outpoint,
+						reason: "still listed; cancel the listing first",
+						listing,
+					})),
+					[],
+					[],
+				),
+			);
+		}
 		deps.onStage?.("transfer");
 		const transfer = deps.transferPayKeyWallet ?? transferPayKeyWallet;
 		try {
-			transferTxids = (await transfer(current.oneSatContext, deps.identityWif))
-				.txids;
+			done.transferTxids = (
+				await transfer(current.oneSatContext, deps.identityWif)
+			).txids;
 		} catch (error) {
 			if (error instanceof PayKeyTransferIncompleteError) {
-				// Cancels that went through still count in the result.
-				error.cancelTxids = cancelTxids;
-				if (payKeyCancels && payKeyCancels.stay.length > 0) {
-					error.message = `${error.message} Still listed, not cancelled here: ${describeStays(payKeyCancels.stay)}.`;
-				}
+				throw stillListed(error);
 			}
 			throw error;
 		}
 	}
+	const { cancelTxids, transferTxids } = done;
 
 	deps.onStage?.("persist");
 	try {
@@ -465,5 +556,9 @@ export async function runMigrationOnTarget(
 		);
 	}
 	deps.onStage?.("sweep");
-	return { cancelTxids, transferTxids: [], sweep: await deps.sweep(target) };
+	try {
+		return { cancelTxids, transferTxids: [], sweep: await deps.sweep(target) };
+	} catch (error) {
+		throw keepRunDone(error, { cancelTxids, transferTxids: [] });
+	}
 }

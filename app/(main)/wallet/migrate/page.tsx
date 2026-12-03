@@ -101,6 +101,10 @@ export default function MigratePage() {
 	const [listingOffer, setListingOffer] = useState<ListingCancelOffer | null>(
 		null,
 	);
+	// An offer belongs to the wallet it was made for: a lock drops it.
+	useEffect(() => {
+		if (isWalletLocked || !walletKeys) setListingOffer(null);
+	}, [isWalletLocked, walletKeys]);
 
 	const [selectedTypes, setSelectedTypes] = useState<Set<AssetType>>(() =>
 		defaultAssetTypes(),
@@ -477,8 +481,10 @@ export default function MigratePage() {
 	// `offered`: the person accepted the offer to cancel the listings
 	// that stopped the last run. Step 1's listings were cancelled then.
 	const runMigration = useCallback(
-		async (offered?: PayKeyCancelPlan) => {
+		async (accepted?: PayKeyCancelPlan) => {
 			if (!walletKeys || !legacy) return;
+			// Only a first run moves the pay-key wallet's holdings.
+			const offered = legacy.sweepOnly ? undefined : accepted;
 
 			setPhase("migrate");
 			setError(null);

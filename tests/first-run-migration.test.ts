@@ -66,6 +66,7 @@ function harness(
 		persistIdentity: async () => {
 			log.push("persist");
 		},
+		readPayKeyListings: async () => [],
 		cancelListings: async (ctx: OneSatContext) => {
 			log.push("cancel");
 			cancelledOn.push(ctx);

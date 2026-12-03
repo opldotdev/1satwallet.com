@@ -101,6 +101,10 @@ export function MigrationWizard() {
 	const [listingOffer, setListingOffer] = useState<ListingCancelOffer | null>(
 		null,
 	);
+	// An offer belongs to the wallet it was made for: a lock drops it.
+	useEffect(() => {
+		if (isWalletLocked || !walletKeys) setListingOffer(null);
+	}, [isWalletLocked, walletKeys]);
 
 	const [selectedTypes, setSelectedTypes] = useState<Set<AssetType>>(() =>
 		defaultAssetTypes(),
