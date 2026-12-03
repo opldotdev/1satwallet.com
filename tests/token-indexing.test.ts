@@ -105,17 +105,17 @@ const returned: ReturnedToken = {
 		tokenId,
 	},
 };
-const paymentInStorage = () =>
-	JSON.parse(localStorage.getItem(key) ?? "null") as
-		| (SweepIndexingPayment & {
-				filing?: {
-					tx: number[];
-					auditId: string;
-					identityKey: string;
-					approved: boolean;
-				};
-		  })
-		| null;
+type TestPayment = SweepIndexingPayment & {
+	filing?: { tx: number[]; approved: boolean };
+};
+const paymentInStorage = (account?: string) => {
+	const payments: TestPayment[] = JSON.parse(localStorage.getItem(key) ?? "[]");
+	return (
+		(account
+			? payments.find((payment) => payment.account === account)
+			: payments[0]) ?? null
+	);
+};
 
 function fixture(chain: OneSatContext["chain"] = "main") {
 	const calls: Parameters<OneSatContext["wallet"]["createAction"]>[0][] = [];
@@ -372,6 +372,7 @@ describe("sweep indexing payment decisions at createAction", () => {
 				auditId: record.id,
 				identityKey: record.identityKey,
 				approved: true,
+				outputs: f.outputs,
 			});
 			assert.deepEqual(record.indexingPayment, payment);
 			assert.deepEqual(record.indexingPayment, {
@@ -409,8 +410,8 @@ describe("sweep indexing payment decisions at createAction", () => {
 		f.account = legacy.toString();
 		f.outputs = [];
 		await mount(context, undefined, f.account);
-		assert.match(text(), /Payment account was the identity-key wallet/);
-		assert.ok(text().includes(identity.toAddress("main")));
+		assert.match(text(), /Indexing is underway/);
+		assert.doesNotMatch(text(), /Payment account was/);
 	});
 
 	for (const [name, fresh] of [
@@ -643,7 +644,7 @@ describe("sweep indexing payment decisions at createAction", () => {
 				await until(() => text().includes("Payment may have been sent"));
 				assert.equal(paymentInStorage()?.status, "uncertain");
 				assert.equal(f.filings.length, 0);
-				f.outputs = [];
+				if (accepted) f.outputs = [];
 				if (!accepted) f.newerActions = 2_001;
 				f.broadcast = send;
 				await click("Check again");
@@ -657,6 +658,30 @@ describe("sweep indexing payment decisions at createAction", () => {
 			},
 		);
 	}
+
+	it("Check again aborts an approved staged payment when the index no longer needs funding", async () => {
+		const { context, f } = fixture();
+		f.broadcast = async () => {
+			throw new Error("Broadcast failed before submission");
+		};
+		await mount(context);
+		await confirm();
+		await click("Pay");
+		await until(() => text().includes("Payment may have been sent"));
+		assert.equal(paymentInStorage()?.status, "uncertain");
+
+		f.outputs = [];
+		await click("Check again");
+		await until(() => paymentInStorage() === null);
+		assert.deepEqual(f.aborts, [txid]);
+		assert.equal(f.calls.length, 2);
+		assert.deepEqual(f.filings, []);
+		const [record] = await sweepAuditStore().list(audit.identityKey);
+		assert.equal(
+			record.failure,
+			"The indexing quote changed. Nothing was paid.",
+		);
+	});
 
 	it("releases legacy inputs before transfer and files a legacy payment after migration", async () => {
 		const { context, f } = fixture();
@@ -816,7 +841,7 @@ describe("sweep indexing payment decisions at createAction", () => {
 		await click("Fund");
 		assert.match(text(), /Couldn't prepare the indexing payment/);
 		assert.ok(savedIntent);
-		const intent = JSON.parse(savedIntent);
+		const [intent] = JSON.parse(savedIntent);
 		assert.equal(intent.status, "preparing");
 		assert.equal(intent.txid, undefined);
 		assert.deepEqual(f.actionLabels, [intent.label]);
@@ -1130,6 +1155,42 @@ describe("sweep indexing payment decisions at createAction", () => {
 		assert.equal(testPending.payment.txid, testTxid);
 		assert.equal(main.f.calls.length, 2);
 		assert.equal(test.f.calls.length, 2);
+	});
+
+	it("lets another wallet fund the same token without replacing the first wallet's checkpoint", async () => {
+		const first = fixture();
+		const second = fixture();
+		second.f.account = PrivateKey.fromHex("03").toPublicKey().toString();
+		const [token] = tokensNeedingIndex([balance]);
+		const firstQuote = await quoteTokenIndexing(first.context, token);
+		assert.equal(firstQuote.kind, "quote");
+		first.f.filingFails = true;
+		await assert.rejects(
+			payTokenIndexing(first.context, firstQuote.quote, audit, approve),
+			/could not be filed with the token index/,
+		);
+		const firstPayment = paymentInStorage();
+		assert.equal(firstPayment?.status, "unfiled");
+		// Simulate a checkpoint saved before multiple wallets were supported.
+		localStorage.setItem(key, JSON.stringify(firstPayment));
+
+		const secondQuote = await quoteTokenIndexing(second.context, token);
+		assert.equal(secondQuote.kind, "quote");
+		await payTokenIndexing(
+			second.context,
+			secondQuote.quote,
+			{ ...audit, identityKey: second.f.account },
+			approve,
+		);
+		assert.deepEqual(paymentInStorage(first.f.account), firstPayment);
+		assert.equal(paymentInStorage(second.f.account)?.status, "sent");
+		first.f.filingFails = false;
+		await retryTokenIndexingPayment(first.context, tokenId);
+		assert.equal(paymentInStorage(first.f.account)?.status, "sent");
+		assert.deepEqual(
+			first.f.filings,
+			Array.from({ length: 2 }, () => ({ token: tokenId, tx: signedTx })),
+		);
 	});
 
 	it("does not quote or show funding for unknown outputs", async () => {

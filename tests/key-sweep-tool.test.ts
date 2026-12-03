@@ -25,4 +25,9 @@ describe("key sweep tool", () => {
 		assert.match(source, /logPrefix: "\[sweep\]"/);
 		assert.doesNotMatch(source, /plural\([^)]*"address"\)/);
 	});
+
+	it("clears the prior run's left-behind tokens on Another key", () => {
+		assert.match(source, /<Button[^>]*onClick=\{reset\}>\s*Another key/);
+		assert.match(source, /const reset = \(\) => \{[^}]*setRuns\(\[\]\)/);
+	});
 });

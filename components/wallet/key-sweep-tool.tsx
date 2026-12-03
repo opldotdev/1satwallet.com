@@ -394,6 +394,7 @@ export function KeySweepTool() {
 		setInputError(null);
 		setSweepError(null);
 		setProgress(null);
+		setRuns([]);
 		setShowAddresses(false);
 		setPhase("input");
 	};

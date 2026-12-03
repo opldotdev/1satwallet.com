@@ -176,6 +176,7 @@ type SavedPayment = SweepIndexingPayment & {
 		auditId: string;
 		identityKey: string;
 		approved?: boolean;
+		outputs?: FundingOutput[];
 	};
 };
 
@@ -197,20 +198,41 @@ function displayCheckpoint(saved: StoredCheckpoint): IndexingCheckpoint {
 		: payment;
 }
 
-function canRecover(payment: StoredCheckpoint, account: string) {
-	// Once broadcast is confirmed, filing needs only the saved transaction.
+function readPayments(
+	storage: Pick<Storage, "getItem">,
+	key: string,
+): StoredCheckpoint[] {
+	const entry = storage.getItem(key);
+	if (entry === null) return [];
+	// Older entries held a single checkpoint under the same storage key.
+	const saved: StoredCheckpoint | StoredCheckpoint[] = JSON.parse(entry);
+	return Array.isArray(saved) ? saved : [saved];
+}
+
+function paymentForAccount(payments: StoredCheckpoint[], account: string) {
+	const own = payments.find((payment) => payment.account === account);
+	if (own && own.status !== "sent") return own;
+	// The identity wallet can file a legacy payment once broadcast is confirmed.
 	return (
-		payment.account === account ||
-		(payment.status === "unfiled" && payment.filing?.identityKey === account)
+		payments.find(
+			(payment) =>
+				payment.status === "unfiled" && payment.filing?.identityKey === account,
+		) ?? own
 	);
 }
 
-function readPayment(
-	storage: Pick<Storage, "getItem">,
+function writePayment(
+	storage: Storage,
 	key: string,
-): StoredCheckpoint | null {
-	const entry = storage.getItem(key);
-	return entry === null ? null : JSON.parse(entry);
+	account: string,
+	payment?: StoredCheckpoint,
+) {
+	const payments = readPayments(storage, key).filter(
+		(entry) => entry.account !== account,
+	);
+	if (payment) payments.push(payment);
+	if (payments.length) storage.setItem(key, JSON.stringify(payments));
+	else storage.removeItem(key);
 }
 
 export async function unresolvedIndexingPayments(
@@ -223,29 +245,28 @@ export async function unresolvedIndexingPayments(
 	for (let i = 0; i < storage.length; i++) {
 		const key = storage.key(i);
 		if (!key?.startsWith(prefix)) continue;
-		const payment = readPayment(storage, key);
-		if (
-			payment &&
-			payment.status !== "sent" &&
-			canRecover(payment, publicKey)
-		) {
+		const payment = paymentForAccount(readPayments(storage, key), publicKey);
+		if (payment && payment.status !== "sent") {
 			payments.push(displayCheckpoint(payment));
 		}
 	}
 	return payments;
 }
 
-async function readIndexingCost(ctx: OneSatContext, token: IndexingToken) {
-	const states = await outputStates(ctx, token.tokenId, token.outpoints);
-	if (token.outpoints.some((outpoint) => !states.has(outpoint))) {
+async function readIndexingCost(
+	ctx: OneSatContext,
+	{ tokenId, outpoints }: Pick<IndexingToken, "tokenId" | "outpoints">,
+) {
+	const states = await outputStates(ctx, tokenId, outpoints);
+	if (outpoints.some((outpoint) => !states.has(outpoint))) {
 		throw new Error(quoteFailed);
 	}
-	const eligible = token.outpoints.filter(
+	const eligible = outpoints.filter(
 		(outpoint) => states.get(outpoint) === "queued",
 	);
 	if (!eligible.length) return null;
 	return {
-		...(await readTemplate(ctx, token.tokenId)),
+		...(await readTemplate(ctx, tokenId)),
 		queuedOutpoints: eligible,
 	};
 }
@@ -256,7 +277,8 @@ export async function quoteTokenIndexing(
 	storage: Storage = localStorage,
 ): Promise<IndexingDecision> {
 	const key = paymentKey(ctx.chain, token.tokenId);
-	const payment = readPayment(storage, key);
+	const { publicKey } = await ctx.wallet.getPublicKey({ identityKey: true });
+	const payment = paymentForAccount(readPayments(storage, key), publicKey);
 	if (payment && payment.status !== "sent")
 		return { kind: "pending", payment: displayCheckpoint(payment) };
 	const template = await readIndexingCost(ctx, token);
@@ -264,16 +286,15 @@ export async function quoteTokenIndexing(
 		if (template?.satoshis === 0) return { kind: "pending", payment };
 		// submitFunding succeeds only after the overlay ingests this exact tx.
 		const latest = await paymentLocks().request(key, () => {
-			const current = readPayment(storage, key);
+			const current = paymentForAccount(readPayments(storage, key), publicKey);
 			if (current?.status !== "sent" || current.txid !== payment.txid)
 				return current;
-			storage.removeItem(key);
+			writePayment(storage, key, publicKey);
 			return null;
 		});
 		if (latest) return { kind: "pending", payment: displayCheckpoint(latest) };
 	}
 	if (!template) return { kind: "ineligible" };
-	const { publicKey } = await ctx.wallet.getPublicKey({ identityKey: true });
 	return {
 		kind: "quote",
 		quote: {
@@ -290,19 +311,17 @@ const paymentOutputs = (outputs: FundingOutput[]) =>
 		.map(({ satoshis, lockingScript }) => `${satoshis}:${lockingScript}`)
 		.sort();
 
-function checkQuote(
-	expected: IndexingQuote,
+function matchesQuote(
+	expected: Pick<IndexingQuote, "satoshis" | "queuedOutpoints" | "outputs">,
 	current: Awaited<ReturnType<typeof readIndexingCost>>,
 ) {
-	if (
-		!current ||
-		current.satoshis !== expected.satoshis ||
-		current.queuedOutpoints.join() !== expected.queuedOutpoints.join() ||
-		paymentOutputs(current.outputs).join() !==
+	return (
+		current &&
+		current.satoshis === expected.satoshis &&
+		current.queuedOutpoints.join() === expected.queuedOutpoints.join() &&
+		paymentOutputs(current.outputs).join() ===
 			paymentOutputs(expected.outputs).join()
-	) {
-		throw new Error(changedQuote);
-	}
+	);
 }
 
 const fundingInProgress = new Set<string>();
@@ -334,7 +353,7 @@ function saveBroadcastCheckpoint(
 	payment: SavedPayment,
 ) {
 	try {
-		storage.setItem(key, JSON.stringify(payment));
+		writePayment(storage, key, payment.account, payment);
 	} catch (cause) {
 		throw new Error(
 			`The payment was sent, but its checkpoint could not be saved. Transaction ID ${payment.txid}.`,
@@ -450,17 +469,16 @@ async function recoverPayment(
 ) {
 	const storage = localStorage;
 	const key = paymentKey(ctx.chain, tokenId);
-	const pending = readPayment(storage, key);
+	const { publicKey } = await ctx.wallet.getPublicKey({ identityKey: true });
+	const pending = paymentForAccount(readPayments(storage, key), publicKey);
 	if (!pending || pending.status === "sent") return;
 	return paymentLocks().request(key, async () => {
-		const saved = readPayment(storage, key);
+		const { publicKey: currentAccount } = await ctx.wallet.getPublicKey({
+			identityKey: true,
+		});
+		if (currentAccount !== publicKey) throw new Error(changedPayer);
+		const saved = paymentForAccount(readPayments(storage, key), publicKey);
 		if (!saved || saved.status === "sent") return;
-		const { publicKey } = await ctx.wallet.getPublicKey({ identityKey: true });
-		if (!canRecover(saved, publicKey)) {
-			throw new Error(
-				"Switch to the paying account to recover this indexing payment.",
-			);
-		}
 
 		if (saved.status === "preparing") {
 			const {
@@ -488,7 +506,7 @@ async function recoverPayment(
 					);
 				}
 			}
-			storage.removeItem(key);
+			writePayment(storage, key, saved.account);
 			return;
 		}
 
@@ -500,9 +518,25 @@ async function recoverPayment(
 			const status =
 				active?.status ??
 				(await findPaymentAction(ctx, [sdk.specOpFailedActions], txid))?.status;
+			const staleQuote =
+				status === "nosend" &&
+				filing?.approved === true &&
+				(!filing.outputs ||
+					!matchesQuote(
+						{
+							satoshis: saved.satoshis,
+							queuedOutpoints: saved.outpoints,
+							outputs: filing.outputs,
+						},
+						await readIndexingCost(ctx, {
+							tokenId,
+							outpoints: saved.outpoints,
+						}),
+					));
 			if (
 				status === "failed" ||
-				(status === "nosend" && filing?.approved === false)
+				(status === "nosend" && filing?.approved === false) ||
+				staleQuote
 			) {
 				if (!filing) throw new Error("The saved transaction is missing.");
 				if (status === "nosend") await releasePrepared(ctx, txid);
@@ -510,17 +544,17 @@ async function recoverPayment(
 				if (!record && filing.approved)
 					throw new Error("The payment audit is missing.");
 				const { filing: _, ...payment } = saved;
+				const failure = staleQuote
+					? changedQuote
+					: filing.approved
+						? failedInWallet
+						: abortedBeforeBroadcast;
 				if (record) {
-					await finishFailedPayment(
-						store,
-						record,
-						payment,
-						filing.approved ? failedInWallet : abortedBeforeBroadcast,
-					);
+					await finishFailedPayment(store, record, payment, failure);
 				}
-				storage.removeItem(key);
+				writePayment(storage, key, saved.account);
 				if (filing.approved)
-					return { kind: "failed" as const, message: failedInWallet };
+					return { kind: "failed" as const, message: failure };
 				return;
 			}
 			if (filing?.approved !== true) {
@@ -599,14 +633,14 @@ export async function payTokenIndexing(
 		}
 	};
 	const pay = async () => {
-		const pending = readPayment(storage, key);
+		const pending = paymentForAccount(readPayments(storage, key), account);
 		if (pending) return displayCheckpoint(pending);
 		if (satoshis <= 0) throw new Error(changedQuote);
 		await checkPayer();
 		const fresh = await quoteTokenIndexing(ctx, token, storage);
 		if (fresh.kind === "pending") return fresh.payment;
 		if (fresh.kind !== "quote") throw new Error(changedQuote);
-		checkQuote(quote, fresh.quote);
+		if (!matchesQuote(quote, fresh.quote)) throw new Error(changedQuote);
 		await checkPayer();
 		const now = new Date();
 		const record = finishSweepAudit(
@@ -636,7 +670,7 @@ export async function payTokenIndexing(
 			status: "preparing",
 			label: `1sat-indexing-${record.id}`,
 		};
-		storage.setItem(key, JSON.stringify(intent));
+		writePayment(storage, key, account, intent);
 		const created = await ctx.wallet
 			.createAction({
 				description: "Fund BSV-21 token indexing",
@@ -660,7 +694,7 @@ export async function payTokenIndexing(
 		if (!txid || !tx) {
 			if (reference) {
 				await releasePrepared(ctx, reference);
-				storage.removeItem(key);
+				writePayment(storage, key, account);
 			}
 			throw new Error("The wallet could not prepare the indexing payment.");
 		}
@@ -711,7 +745,7 @@ export async function payTokenIndexing(
 			if (fee < 0 || !Number.isSafeInteger(totalDebit)) {
 				throw new Error("The prepared indexing payment has an invalid fee.");
 			}
-			storage.setItem(key, JSON.stringify({ ...payment, filing }));
+			writePayment(storage, key, account, { ...payment, filing });
 			await checkPayer();
 			approved = await approve({ ...fresh.quote, outputs, fee, totalDebit });
 			if (approved) {
@@ -725,15 +759,13 @@ export async function payTokenIndexing(
 					);
 				}
 				await checkPayer();
-				checkQuote(fresh.quote, await readIndexingCost(ctx, token));
+				if (!matchesQuote(fresh.quote, await readIndexingCost(ctx, token)))
+					throw new Error(changedQuote);
 				await checkPayer();
-				storage.setItem(
-					key,
-					JSON.stringify({
-						...payment,
-						filing: { ...filing, approved: true },
-					}),
-				);
+				writePayment(storage, key, account, {
+					...payment,
+					filing: { ...filing, approved: true, outputs },
+				});
 			}
 		} catch (cause) {
 			try {
@@ -746,7 +778,7 @@ export async function payTokenIndexing(
 						abortedBeforeBroadcast,
 					);
 				}
-				storage.removeItem(key);
+				writePayment(storage, key, account);
 			} catch (cleanup) {
 				throw new AggregateError(
 					[cause, cleanup],
@@ -760,7 +792,7 @@ export async function payTokenIndexing(
 		}
 		if (!approved) {
 			await releasePrepared(ctx, txid);
-			storage.removeItem(key);
+			writePayment(storage, key, account);
 			return null;
 		}
 
