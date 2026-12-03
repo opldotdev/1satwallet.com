@@ -131,6 +131,8 @@ export interface PeerPayInboxResult {
 	leftOnOwnHost: number;
 	/** Boxes that could not be read this time. */
 	unreachableHosts: string[];
+	/** The payments this run took into the wallet. */
+	received: { sender: string; satoshis: number }[];
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -574,6 +576,7 @@ export async function syncPeerPayInbox(
 
 	const acks = new Map<string, string[]>();
 	const updates: IncomingPaymentUpdate[] = [];
+	const received: PeerPayInboxResult["received"] = [];
 	for (const [key, copies] of groups) {
 		const settled = await settle(`${account}:${key}`, copies, deps.wallet);
 		const { payment } = settled;
@@ -591,6 +594,7 @@ export async function syncPeerPayInbox(
 		if (settled.status === "failed") failed += 1;
 		if (settled.status !== "received") continue;
 		processed += 1;
+		received.push({ sender: payment.sender, satoshis: payment.token.amount });
 		for (const copy of copies) {
 			if (copy.deliveryFeeFailed) {
 				// The fee attached to the message is still owed: listing it again
@@ -646,6 +650,7 @@ export async function syncPeerPayInbox(
 		failed,
 		leftOnOwnHost: Math.max(0, ownPeerPay - ownAcknowledged),
 		unreachableHosts,
+		received,
 	};
 }
 

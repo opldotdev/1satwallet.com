@@ -273,6 +273,39 @@ describe("wallet sync coordinator", () => {
 		assert.equal(stopped, true);
 	});
 
+	it("never joins a fresh run to one in flight; it runs once that ends", async () => {
+		let release = () => {};
+		const blocked = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const ran: SyncTaskName[] = [];
+		const coordinator = createSyncCoordinator(() => {});
+		const full = coordinator.run(
+			resolvedJobs(async (name) => {
+				ran.push(name);
+				await blocked;
+			}),
+		);
+		const live = coordinator.run(
+			resolvedJobs(async (name) => {
+				ran.push(name);
+			}),
+			["payments"],
+			{ fresh: true },
+		);
+		assert.equal(live.started, true);
+		assert.notEqual(live.promise, full.promise);
+		release();
+		assert.equal(await live.promise, true);
+		assert.deepEqual(ran, [
+			"addresses",
+			"payments",
+			"cosignDeliveries",
+			"handleInbox",
+			"payments",
+		]);
+	});
+
 	it("runs only for a visible website-owned built-in wallet", () => {
 		const ready = {
 			isInitialized: true,
@@ -337,7 +370,10 @@ describe("handle inbox wiring", () => {
 			/if \(!canRun\) return;\s*const timer = setInterval\(\s*\(\) => runSync\(HANDLE_INBOX_ONLY\),/,
 		);
 		assert.match(engine, /if \(oneColorReceived\) onOneColorReceived\(\);/);
-		assert.match(engine, /\{ silent: names === HANDLE_INBOX_ONLY \}/);
+		assert.match(
+			engine,
+			/\{ silent: names === HANDLE_INBOX_ONLY, fresh: options\?\.fresh \}/,
+		);
 		assert.match(
 			engine,
 			/if \(!handleInboxSync\) return \{ processed: 0, failed: 0 \};/,

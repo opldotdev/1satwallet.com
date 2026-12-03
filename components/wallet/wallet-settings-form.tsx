@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { MessageboxReceiving } from "@/components/wallet/messagebox-receiving";
+import { PaymentAlertsSetting } from "@/components/wallet/payment-alerts-setting";
 import { TestnetBadge } from "@/components/wallet/testnet-badge";
 import { useSound } from "@/hooks/use-sound";
 import { isRouteAvailableOn } from "@/lib/chain-surfaces";
@@ -102,6 +103,7 @@ export function WalletSettingsForm() {
 						</div>
 					</SettingsRow>
 				)}
+				{connectionMode === "built-in" && <PaymentAlertsSetting />}
 			</SettingsGroup>
 
 			<SettingsGroup title="Preferences">

@@ -216,6 +216,10 @@ describe("PeerPay inbox", () => {
 			failed: 0,
 			leftOnOwnHost: 0,
 			unreachableHosts: [],
+			received: [
+				{ sender, satoshis: 1000 },
+				{ sender, satoshis: 500 },
+			],
 		});
 		assert.deepEqual(
 			run.outcome.updates.map((r) => [r.messageId, r.host, r.status]),
@@ -757,7 +761,13 @@ describe("PeerPay inbox", () => {
 	it("keeps the PeerPay result when the paymail sync threw", () => {
 		assert.deepEqual(
 			combineInboxResults(
-				{ processed: 2, failed: 0, leftOnOwnHost: 0, unreachableHosts: [] },
+				{
+					processed: 2,
+					failed: 0,
+					leftOnOwnHost: 0,
+					unreachableHosts: [],
+					received: [],
+				},
 				null,
 			),
 			{ processed: 2, failed: 1 },
