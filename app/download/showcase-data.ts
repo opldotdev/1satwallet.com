@@ -89,7 +89,7 @@ export const chapters: Chapter[] = [
 		id: "pay",
 		eyebrow: "Payments",
 		title: "Pay anyone.",
-		body: "Send to a handle, a paymail, an address or an identity key. The wallet looks up the recipient as you type.",
+		body: "The wallet looks up handles and paymails as you type. Pay an address or identity key directly.",
 		points: [
 			"PeerPay to an identity key or a PeerPay link",
 			"Receive by handle, address or PeerPay QR code",
@@ -144,7 +144,7 @@ export const chapters: Chapter[] = [
 			"Collections with traits, rank and rarity",
 			"Zoom into images and read text full screen",
 		],
-		accent: "#7b4bd6",
+		accent: "#8a60da",
 		shots: [
 			shot(
 				"inscribe-sheet",

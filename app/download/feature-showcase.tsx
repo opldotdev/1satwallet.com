@@ -144,15 +144,38 @@ export function FeatureShowcase() {
 	};
 
 	const onKeyDown = (event: React.KeyboardEvent) => {
-		const forward = event.key === "ArrowDown" || event.key === "j";
-		const back = event.key === "ArrowUp" || event.key === "k";
+		const page = event.key === "PageDown" || event.key === "PageUp";
+		const forward =
+			event.key === "ArrowDown" ||
+			event.key === "PageDown" ||
+			event.key === "j";
+		const back =
+			event.key === "ArrowUp" || event.key === "PageUp" || event.key === "k";
 		if (!forward && !back) return;
 		if (event.metaKey || event.ctrlKey || event.altKey) return;
 		const root = scroller.current;
-		const here = root?.querySelector<HTMLElement>(
+		if (!root) return;
+		// Fixed controls are outside the scroller's native keyboard scroll chain.
+		const fixed =
+			event.target instanceof Element &&
+			event.target.closest(`.${styles.close}, .${styles.rail}`);
+		if (page) {
+			if (fixed) {
+				event.preventDefault();
+				// Match Chromium's page step, including the smaller overlap on Mac.
+				const height = root.clientHeight;
+				const minimum = Math.max(1, Math.floor(height * 0.875));
+				const distance = navigator.platform.startsWith("Mac")
+					? Math.max(minimum, height - 40)
+					: minimum;
+				root.scrollBy({ top: forward ? distance : -distance });
+			}
+			return;
+		}
+		const here = root.querySelector<HTMLElement>(
 			`[data-chapter="${stops[currentChapter.current]}"]`,
 		);
-		if (root && here) {
+		if (here) {
 			const box = here.getBoundingClientRect();
 			const viewport = root.getBoundingClientRect();
 			const remaining = forward
@@ -162,11 +185,11 @@ export function FeatureShowcase() {
 				remaining > 4 &&
 				(scrollSettle.current === undefined || box.height > root.clientHeight)
 			) {
-				// Arrows scroll natively. Letter keys stop at the chapter edge.
-				if (event.key === "j" || event.key === "k") {
+				const letter = event.key === "j" || event.key === "k";
+				if (letter || fixed) {
 					event.preventDefault();
-					waitForScroll();
-					const distance = Math.min(root.clientHeight, remaining);
+					if (letter) waitForScroll();
+					const distance = letter ? Math.min(root.clientHeight, remaining) : 40;
 					root.scrollBy({ top: forward ? distance : -distance });
 				}
 				return;
