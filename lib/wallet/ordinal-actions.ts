@@ -95,20 +95,38 @@ export function validateOrdinalDestination(
 	}
 }
 
+/**
+ * The person said no in a wallet prompt: @1sat/connect's UserRejectedError
+ * (code 4001), the 1Sat permission module's "user denied" / "user rejected",
+ * BRC-207's "the user declined", or ERR_PERMISSION_DENIED. Any other error,
+ * one that only mentions "cancel" (a listing cancel that failed) included,
+ * is a real failure.
+ */
+export function isUserDeclinedError(error: unknown): boolean {
+	if (error && typeof error === "object") {
+		const { name, code } = error as { name?: unknown; code?: unknown };
+		if (
+			name === "UserRejectedError" ||
+			name === "ColorConsentDeclinedError" ||
+			code === 4001 ||
+			code === "ERR_PERMISSION_DENIED"
+		) {
+			return true;
+		}
+	}
+	const message = error instanceof Error ? error.message : String(error);
+	return /\b(user|wallet) (denied|rejected|declined)\b/i.test(message);
+}
+
 export function ordinalActionFailureMessage(error: unknown): string {
 	const message = error instanceof Error ? error.message : String(error);
 	if (message === LISTING_CREATE_OFF_MESSAGE) {
 		return LISTING_CREATE_OFF_MESSAGE;
 	}
-	const normalized = message.toLowerCase();
-	if (
-		normalized.includes("denied") ||
-		normalized.includes("reject") ||
-		normalized.includes("cancel") ||
-		normalized.includes("declined")
-	) {
+	if (isUserDeclinedError(error)) {
 		return "The wallet declined this action. Your selection and details were kept.";
 	}
+	const normalized = message.toLowerCase();
 	if (
 		normalized.includes("missing") ||
 		normalized.includes("not found") ||

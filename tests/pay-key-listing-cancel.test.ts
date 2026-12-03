@@ -1,0 +1,473 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { cancelTokenListing, type OneSatContext } from "@1sat/actions";
+import type { OneSatServices } from "@1sat/client";
+import { ORDLOCK_V2_TAG } from "@1sat/types";
+import { PrivateKey, type WalletInterface, type WalletOutput } from "@bsv/sdk";
+import { startSweepAudit } from "@/lib/sweep-audit/recorder";
+import { memorySweepAuditStore } from "@/lib/sweep-audit/store";
+import { emptySweepResult } from "@/lib/sweep-migration";
+import {
+	canonicalPayKeyCancelActions,
+	ListingCancelError,
+	listingCancelOffer,
+	type MigrationTarget,
+	offeredCancels,
+	type PayKeyCancelActions,
+	partialRunResult,
+	planPayKeyCancels,
+	runFirstRunMigration,
+} from "@/lib/wallet/first-run-migration";
+import {
+	type PayKeyTransferActions,
+	PayKeyTransferIncompleteError,
+	transferPayKeyWallet,
+} from "@/lib/wallet/pay-key-transfer";
+
+// Fixed throwaway test keys on testnet. Nothing here signs or broadcasts:
+// every SDK cancel, move and send is a fake.
+const identityKey = PrivateKey.fromHex("03".repeat(32));
+const identityWif = identityKey.toWif();
+const payKey = PrivateKey.fromHex("01".repeat(32));
+const tokenId = `${"dd".repeat(32)}_0`;
+const IDENTITY = identityKey.toPublicKey().toString();
+
+const op = (n: number) => `${n.toString(16).padStart(64, "0")}.0`;
+
+function output(n: number, extra: Partial<WalletOutput> = {}): WalletOutput {
+	return {
+		outpoint: op(n),
+		satoshis: 1,
+		spendable: true,
+		tags: [],
+		customInstructions: JSON.stringify({
+			protocolID: [0, "onesat"],
+			keyID: op(n),
+			counterparty: "self",
+		}),
+		...extra,
+	};
+}
+
+const listedOrdinal = () => output(2, { tags: ["ordlock", "id:ord-2"] });
+const listedToken = () =>
+	output(3, {
+		tags: [ORDLOCK_V2_TAG, `bsv21:${tokenId}`, "amt:5", "id:tok-3"],
+	});
+
+/** A pay-key wallet whose baskets the fake actions change as they run. */
+function payKeyWallet(baskets: Record<string, WalletOutput[]>) {
+	const store = new Map(
+		Object.entries(baskets).map(([k, v]): [string, WalletOutput[]] => [
+			k,
+			[...v],
+		]),
+	);
+	const remove = (outpoints: string[]) => {
+		for (const [basket, outputs] of store) {
+			store.set(
+				basket,
+				outputs.filter((o) => !outpoints.includes(o.outpoint)),
+			);
+		}
+	};
+	const add = (basket: string, o: WalletOutput) => {
+		store.set(basket, [...(store.get(basket) ?? []), o]);
+	};
+	const wallet = {
+		getPublicKey: async () => ({
+			publicKey: payKey.toPublicKey().toString(),
+		}),
+		listOutputs: async ({
+			basket,
+			offset = 0,
+			limit = 10,
+		}: {
+			basket: string;
+			offset?: number;
+			limit?: number;
+		}) => {
+			const all = store.get(basket) ?? [];
+			return {
+				totalOutputs: all.length,
+				outputs: all.slice(offset, offset + limit),
+			};
+		},
+	} as unknown as WalletInterface;
+	const ctx = { wallet, chain: "test" } as unknown as OneSatContext;
+	const current: MigrationTarget = {
+		wallet,
+		services: {} as OneSatServices,
+		oneSatContext: ctx,
+	};
+	return { ctx, current, store, remove, add };
+}
+
+function identityTarget(): MigrationTarget {
+	const wallet = {
+		getPublicKey: async () => ({ publicKey: IDENTITY }),
+	} as unknown as WalletInterface;
+	return {
+		wallet,
+		services: {} as OneSatServices,
+		oneSatContext: { wallet } as unknown as OneSatContext,
+	};
+}
+
+/** Pay-key wallet with an unlisted ordinal, BSV, a listed ordinal and a listed token. */
+function setup(extra: Record<string, WalletOutput[]> = {}) {
+	const w = payKeyWallet({
+		"1sat": [output(1), listedOrdinal(), listedToken()],
+		default: [output(4, { satoshis: 5000 })],
+		...extra,
+	});
+	const events: string[] = [];
+	let moves = 0;
+	const transferActions: PayKeyTransferActions = {
+		move: async (_wallet, request) => {
+			const outpoints = request.sources.map((s) => s.output.outpoint);
+			events.push(`move ${outpoints.join(",")}`);
+			w.remove(outpoints);
+			return { txid: `move-${++moves}` };
+		},
+		sendBsv21: async () => {
+			events.push("send bsv21");
+			w.store.set("bsv21", []);
+			return { txid: `bsv21-${++moves}` };
+		},
+		sendAllBsv: async () => {
+			events.push("send all bsv");
+			w.store.set("default", []);
+			return { txid: `all-${++moves}` };
+		},
+	};
+	// The SDK cancels return the item to the wallet, unlisted.
+	const cancelActions: PayKeyCancelActions = {
+		ordinal: async (_ctx, { id }) => {
+			events.push(`cancel ordinal ${id}`);
+			w.remove([op(2)]);
+			w.add("1sat", output(20, { tags: ["id:ord-2"] }));
+			return { txid: "cancel-ord" };
+		},
+		token: async (_ctx, { id }) => {
+			events.push(`cancel token ${id}`);
+			w.remove([op(3)]);
+			w.add("bsv21", output(30, { tags: [`bsv21:${tokenId}`, "amt:5"] }));
+			return { txid: "cancel-tok" };
+		},
+	};
+	const log: string[] = [];
+	const deps = {
+		current: w.current,
+		listings: [],
+		identityWif,
+		isInitialized: true,
+		settleMs: 0,
+		destroyWallet: async () => {
+			log.push("destroy");
+		},
+		initializeWallet: async () => {
+			log.push("init");
+			return identityTarget();
+		},
+		persistIdentity: async () => {
+			log.push("persist");
+		},
+		transferPayKeyWallet: (ctx: OneSatContext, wif: string) =>
+			transferPayKeyWallet(ctx, wif, transferActions),
+		sweep: async () => {
+			log.push("sweep");
+			return null;
+		},
+	};
+	return { ...w, events, cancelActions, log, deps };
+}
+
+async function firstAttempt(deps: Parameters<typeof runFirstRunMigration>[0]) {
+	try {
+		await runFirstRunMigration(deps);
+	} catch (error) {
+		return error;
+	}
+	throw new Error("expected the first run to stop on listings");
+}
+
+describe("cancel listings and continue (first run)", () => {
+	const originalError = console.error;
+	beforeEach(() => {
+		console.error = () => undefined;
+	});
+	afterEach(() => {
+		console.error = originalError;
+	});
+
+	it("uses the installed SDK's cancelTokenListing for token listings", () => {
+		assert.equal(
+			canonicalPayKeyCancelActions.token,
+			cancelTokenListing.execute,
+		);
+	});
+
+	it("offers to cancel when listed outputs stop the transfer", async () => {
+		const { deps, log } = setup();
+		const error = await firstAttempt(deps);
+		assert.ok(error instanceof PayKeyTransferIncompleteError);
+		assert.match(error.message, /still listed/);
+		assert.deepEqual(log, [], "nothing past the transfer ran");
+
+		const offer = listingCancelOffer(error);
+		assert.ok(offer);
+		assert.deepEqual(
+			offer.plan.cancel.map((l) => [l.outpoint, l.id, l.token]),
+			[
+				[op(2), "ord-2", false],
+				[op(3), "tok-3", true],
+			],
+		);
+		assert.deepEqual(offer.plan.stay, []);
+		assert.match(offer.message, /2 listings stopped the upgrade/);
+		assert.ok(offer.message.includes(op(2)) && offer.message.includes(op(3)));
+	});
+
+	it("cancels ordinals and tokens, records every cancel txid, retries and continues", async () => {
+		const { deps, log, events, cancelActions } = setup();
+		const offer = listingCancelOffer(await firstAttempt(deps));
+		assert.ok(offer);
+		const before = events.length;
+
+		const store = memorySweepAuditStore();
+		const trail = startSweepAudit(
+			{
+				identityKey: IDENTITY,
+				kind: "migration",
+				chain: "test",
+				app: { version: "0.0.1", commit: "test" },
+				sources: [],
+				destination: "This wallet",
+				scan: [],
+				planLeftBehind: [],
+			},
+			{ store, newId: () => "retry" },
+		);
+		const run = await runFirstRunMigration({
+			...deps,
+			listings: [],
+			payKeyCancels: offer.plan,
+			payKeyCancelActions: cancelActions,
+			onStage: (stage) => trail.stage(stage),
+		});
+
+		const retry = events.slice(before);
+		// Both cancels run before anything else moves in this run.
+		assert.deepEqual(retry.slice(0, 2), [
+			"cancel ordinal ord-2",
+			"cancel token tok-3",
+		]);
+		assert.ok(retry.includes(`move ${op(20)}`), "the returned ordinal moves");
+		assert.ok(retry.includes("send bsv21"), "the returned token moves");
+		assert.deepEqual(run.cancelTxids, ["cancel-ord", "cancel-tok"]);
+		assert.ok(run.transferTxids.length > 0);
+		assert.deepEqual(log, ["persist", "destroy", "init", "sweep"]);
+
+		trail.finish({
+			...emptySweepResult(),
+			cancelTxids: run.cancelTxids,
+			transferTxids: run.transferTxids,
+		});
+		await trail.flushed();
+		const record = await store.get(IDENTITY, "retry");
+		assert.deepEqual(record?.txids.cancel, ["cancel-ord", "cancel-tok"]);
+		assert.deepEqual(record?.txids.transfer, run.transferTxids);
+		assert.ok(record?.stages.some((s) => s.stage === "cancel"));
+	});
+
+	it("stops on a failed cancel, names the listing and keeps the earlier txids", async () => {
+		const { deps, log, events, cancelActions } = setup();
+		const offer = listingCancelOffer(await firstAttempt(deps));
+		assert.ok(offer);
+		const before = events.length;
+		const failing: PayKeyCancelActions = {
+			...cancelActions,
+			token: async () => ({ error: "token-not-active" }),
+		};
+
+		let caught: unknown;
+		try {
+			await runFirstRunMigration({
+				...deps,
+				listings: [],
+				payKeyCancels: offer.plan,
+				payKeyCancelActions: failing,
+			});
+		} catch (error) {
+			caught = error;
+		}
+		assert.ok(caught instanceof ListingCancelError);
+		assert.match(
+			caught.message,
+			new RegExp(`Listing ${op(3)}: token-not-active`),
+		);
+		assert.match(caught.message, /1 of 2 not cancelled/);
+		assert.match(caught.message, /Cancelled 1: cancel-ord/);
+		assert.deepEqual(caught.cancelTxids, ["cancel-ord"]);
+		assert.deepEqual(
+			events.slice(before),
+			["cancel ordinal ord-2"],
+			"nothing moved after the failed cancel",
+		);
+		assert.deepEqual(log, []);
+
+		const store = memorySweepAuditStore();
+		const trail = startSweepAudit(
+			{
+				identityKey: IDENTITY,
+				kind: "migration",
+				chain: "test",
+				app: { version: "0.0.1", commit: "test" },
+				sources: [],
+				destination: "This wallet",
+				scan: [],
+				planLeftBehind: [],
+			},
+			{ store, newId: () => "failed" },
+		);
+		trail.fail(caught, partialRunResult(caught));
+		await trail.flushed();
+		const record = await store.get(IDENTITY, "failed");
+		assert.deepEqual(record?.txids.cancel, ["cancel-ord"]);
+		assert.match(record?.failure ?? "", /token-not-active/);
+	});
+
+	it("names every listing it did not try after a cancel throws, with the real cause", async () => {
+		const { deps, events, cancelActions } = setup();
+		const offer = listingCancelOffer(await firstAttempt(deps));
+		assert.ok(offer);
+		const before = events.length;
+		const throwing: PayKeyCancelActions = {
+			...cancelActions,
+			ordinal: async () => {
+				throw new Error("cancel broadcast failed: missing inputs");
+			},
+		};
+		await assert.rejects(
+			runFirstRunMigration({
+				...deps,
+				listings: [],
+				payKeyCancels: offer.plan,
+				payKeyCancelActions: throwing,
+			}),
+			(error: unknown) => {
+				assert.ok(error instanceof ListingCancelError);
+				assert.doesNotMatch(error.message, /declined/);
+				assert.match(error.message, /cancel broadcast failed: missing inputs/);
+				assert.match(
+					error.message,
+					new RegExp(`Listing ${op(3)}: not tried, an earlier cancel failed`),
+				);
+				assert.match(error.message, /2 of 2 not cancelled/);
+				assert.deepEqual(error.cancelTxids, []);
+				return true;
+			},
+		);
+		assert.deepEqual(events.slice(before), []);
+	});
+
+	it("says the wallet declined when the person said no", async () => {
+		const { deps, cancelActions } = setup();
+		const offer = listingCancelOffer(await firstAttempt(deps));
+		assert.ok(offer);
+		await assert.rejects(
+			runFirstRunMigration({
+				...deps,
+				listings: [],
+				payKeyCancels: offer.plan,
+				payKeyCancelActions: {
+					...cancelActions,
+					ordinal: async () => {
+						throw new Error(
+							"1Sat permission module: user rejected the transaction.",
+						);
+					},
+				},
+			}),
+			/the wallet declined the cancel/,
+		);
+	});
+
+	it("names token listings and leaves them when the SDK has no cancelTokenListing", async () => {
+		const { deps, events, cancelActions } = setup();
+		const error = await firstAttempt(deps);
+		const noTokenCancel: PayKeyCancelActions = {
+			ordinal: cancelActions.ordinal,
+		};
+		const offer = listingCancelOffer(error, noTokenCancel);
+		assert.ok(offer);
+		assert.deepEqual(
+			offer.plan.cancel.map((l) => l.outpoint),
+			[op(2)],
+		);
+		assert.deepEqual(
+			offer.plan.stay.map((s) => s.listing.outpoint),
+			[op(3)],
+		);
+		assert.match(offer.message, /These stay listed/);
+		assert.ok(offer.message.includes(op(3)));
+		assert.match(offer.message, /can't cancel token listings/);
+
+		const before = events.length;
+		await assert.rejects(
+			runFirstRunMigration({
+				...deps,
+				listings: [],
+				payKeyCancels: offer.plan,
+				payKeyCancelActions: noTokenCancel,
+			}),
+			(retry: unknown) => {
+				assert.ok(retry instanceof PayKeyTransferIncompleteError);
+				assert.deepEqual(
+					retry.left.map((l) => l.outpoint),
+					[op(3)],
+				);
+				assert.match(retry.message, /Still listed, not cancelled here/);
+				assert.ok(retry.message.includes(op(3)));
+				assert.deepEqual(retry.cancelTxids, ["cancel-ord"]);
+				return true;
+			},
+		);
+		const retry = events.slice(before);
+		assert.equal(retry[0], "cancel ordinal ord-2");
+		assert.ok(!retry.some((e) => e.startsWith("cancel token")));
+	});
+
+	it("runs unchanged when nothing is listed", async () => {
+		const w = setup();
+		w.remove([op(2), op(3)]);
+		const run = await runFirstRunMigration(w.deps);
+		assert.deepEqual(run.cancelTxids, []);
+		assert.ok(!w.events.some((e) => e.startsWith("cancel")));
+		assert.deepEqual(w.log, ["persist", "destroy", "init", "sweep"]);
+	});
+
+	it("offers nothing when something other than a listing is left", async () => {
+		const { deps } = setup({ lock: [output(5, { satoshis: 1000 })] });
+		const error = await firstAttempt(deps);
+		assert.ok(error instanceof PayKeyTransferIncompleteError);
+		assert.equal(listingCancelOffer(error), null);
+		assert.equal(listingCancelOffer(new Error("other")), null);
+	});
+
+	it("leaves listings outside the ordinals basket in place, named", () => {
+		const plan = planPayKeyCancels([
+			{ basket: "bsv21", outpoint: op(7), id: "x", token: true },
+			{ basket: "1sat", outpoint: op(8), id: "y", token: false },
+		]);
+		assert.deepEqual(
+			plan.cancel.map((l) => l.outpoint),
+			[op(8)],
+		);
+		assert.match(plan.stay[0]?.reason ?? "", /"bsv21" basket/);
+		assert.deepEqual(offeredCancels(plan), [
+			{ outpoint: op(8), id: "y", source: "wallet" },
+		]);
+	});
+});

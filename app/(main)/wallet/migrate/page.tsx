@@ -23,7 +23,11 @@ import {
 } from "@/lib/sweep-migration";
 import {
 	ListingCancelError,
+	type ListingCancelOffer,
+	listingCancelOffer,
 	type MigrationTarget,
+	offeredCancels,
+	type PayKeyCancelPlan,
 	partialRunResult,
 	requireMigrationTarget,
 	runFirstRunMigration,
@@ -94,6 +98,9 @@ export default function MigratePage() {
 	const [scanDetail, setScanDetail] = useState<string | null>(null);
 	const [sweepResult, setSweepResult] = useState<SweepResult | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [listingOffer, setListingOffer] = useState<ListingCancelOffer | null>(
+		null,
+	);
 
 	const [selectedTypes, setSelectedTypes] = useState<Set<AssetType>>(() =>
 		defaultAssetTypes(),
@@ -357,6 +364,7 @@ export default function MigratePage() {
 	}, [toolbox.oneSatContext, plan.cancel]);
 
 	const runDelistOnly = useCallback(async () => {
+		setListingOffer(null);
 		if (!toolbox.oneSatContext) {
 			setError("Unlock your wallet to cancel listings.");
 			setPhase("error");
@@ -466,152 +474,162 @@ export default function MigratePage() {
 	]);
 
 	// Run migration (or sweep-only re-entry for already-migrated wallets)
-	const runMigration = useCallback(async () => {
-		if (!walletKeys || !legacy) return;
+	// `offered`: the person accepted the offer to cancel the listings
+	// that stopped the last run. Step 1's listings were cancelled then.
+	const runMigration = useCallback(
+		async (offered?: PayKeyCancelPlan) => {
+			if (!walletKeys || !legacy) return;
 
-		setPhase("migrate");
-		setError(null);
-		setProgressPercent(0);
-		setSweepProgress(null);
-		const trail = beginAudit(plan);
+			setPhase("migrate");
+			setError(null);
+			setListingOffer(null);
+			setProgressPercent(0);
+			setSweepProgress(null);
+			const trail = beginAudit(
+				offered ? { ...plan, cancel: offeredCancels(offered) } : plan,
+			);
 
-		try {
-			const sweepInto = (
-				target: MigrationTarget,
-				identityWif: string | undefined,
-			) => {
-				const totalSweepable =
-					plan.sweepFunding.length +
-					sweepOrdinals.length +
-					tokenOutputCount(plan.sweepBsv21) +
-					tokenOutputCount(plan.sweepBsv20);
-				if (totalSweepable === 0) return Promise.resolve(null);
-				setProgress(
-					`Sweeping ${totalSweepable} asset${totalSweepable !== 1 ? "s" : ""}...`,
-				);
-				// Pre-sweep stages (key derivation, re-encryption, re-init) span
-				// 0-60%; the sweep's own unit-based percent fills the rest. For a
-				// sweep-only re-entry the sweep owns the whole bar.
-				const base = legacy.sweepOnly ? 0 : 60;
-				const span = 100 - base;
-				setProgressPercent(base);
-				return executeMigrationSweep({
-					wallet: target.wallet,
-					services: target.services,
-					chain: toolbox.chain,
-					legacyPayWif: legacy.payWif,
-					legacyOrdWif: legacy.ordWif,
-					legacyIdentityWif: identityWif,
-					onProgress: (p) => {
-						trail.progress(p);
-						setProgress(p.message);
-						setProgressPercent(base + Math.round((p.percent / 100) * span));
-						setSweepProgress(p);
-					},
-					funding: plan.sweepFunding,
-					ordinals: sweepOrdinals,
-					bsv21Tokens: plan.sweepBsv21,
-					bsv20Tokens: plan.sweepBsv20,
-				});
-			};
-			const onStage = (stage: string) => {
-				trail.stage(stage);
-				if (stage === "cancel") setProgress("Cancelling listings...");
-				else if (stage === "transfer") {
-					setProgress("Moving this wallet's assets to your identity key...");
-					setProgressPercent(20);
-				} else if (stage === "persist") {
-					setProgress("Updating encrypted wallet...");
-					setProgressPercent(25);
-				} else if (stage === "reroot") {
-					setProgress("Reinitializing BRC-100 wallet...");
-					setProgressPercent(40);
-				}
-			};
-
-			let run: Awaited<ReturnType<typeof runMigrationOnTarget>>;
-			if (legacy.sweepOnly) {
-				run = await runMigrationOnTarget(requireMigrationTarget(toolbox), {
-					listings: plan.cancel,
-					sweep: (target) => sweepInto(target, legacy.identityWif),
-					onStage,
-				});
-			} else {
-				setProgress("Deriving identity key...");
-				setProgressPercent(10);
-				const identityWif = deriveIdentityKey(
-					legacy.payWif,
-					legacy.ordWif,
-				).toWif();
-				const updatedKeys = {
-					...walletKeys,
-					identityPk: identityWif,
-					identityAddressPath: "derived" as string | number | undefined,
+			try {
+				const sweepInto = (
+					target: MigrationTarget,
+					identityWif: string | undefined,
+				) => {
+					const totalSweepable =
+						plan.sweepFunding.length +
+						sweepOrdinals.length +
+						tokenOutputCount(plan.sweepBsv21) +
+						tokenOutputCount(plan.sweepBsv20);
+					if (totalSweepable === 0) return Promise.resolve(null);
+					setProgress(
+						`Sweeping ${totalSweepable} asset${totalSweepable !== 1 ? "s" : ""}...`,
+					);
+					// Pre-sweep stages (key derivation, re-encryption, re-init) span
+					// 0-60%; the sweep's own unit-based percent fills the rest. For a
+					// sweep-only re-entry the sweep owns the whole bar.
+					const base = legacy.sweepOnly ? 0 : 60;
+					const span = 100 - base;
+					setProgressPercent(base);
+					return executeMigrationSweep({
+						wallet: target.wallet,
+						services: target.services,
+						chain: toolbox.chain,
+						legacyPayWif: legacy.payWif,
+						legacyOrdWif: legacy.ordWif,
+						legacyIdentityWif: identityWif,
+						onProgress: (p) => {
+							trail.progress(p);
+							setProgress(p.message);
+							setProgressPercent(base + Math.round((p.percent / 100) * span));
+							setSweepProgress(p);
+						},
+						funding: plan.sweepFunding,
+						ordinals: sweepOrdinals,
+						bsv21Tokens: plan.sweepBsv21,
+						bsv20Tokens: plan.sweepBsv20,
+					});
 				};
-				// `toolbox` is this render's snapshot: after the re-root it still
-				// points at the destroyed pay-key wallet, so the sweep uses the
-				// wallet runFirstRunMigration hands back.
-				run = await runFirstRunMigration({
-					current: toolbox,
-					listings: plan.cancel,
-					identityWif,
-					isInitialized: toolbox.isInitialized,
-					destroyWallet: toolbox.destroyWallet,
-					initializeWallet: toolbox.initializeWallet,
-					persistIdentity: async () => {
-						if (!(await reencryptWallet(updatedKeys))) {
-							throw new Error(
-								"Failed to re-encrypt wallet. Try unlocking your wallet again first.",
-							);
-						}
-					},
-					sweep: (target) => sweepInto(target, identityWif),
-					onStage,
-				});
-			}
+				const onStage = (stage: string) => {
+					trail.stage(stage);
+					if (stage === "cancel") setProgress("Cancelling listings...");
+					else if (stage === "transfer") {
+						setProgress("Moving this wallet's assets to your identity key...");
+						setProgressPercent(20);
+					} else if (stage === "persist") {
+						setProgress("Updating encrypted wallet...");
+						setProgressPercent(25);
+					} else if (stage === "reroot") {
+						setProgress("Reinitializing BRC-100 wallet...");
+						setProgressPercent(40);
+					}
+				};
 
-			if (run.sweep && run.sweep.errors.length > 0) {
-				console.error(
-					"[migration] sweep finished with errors",
-					run.sweep.errors,
-				);
-			}
-			const finalResult: SweepResult = {
-				...(run.sweep ?? emptySweepResult()),
-				cancelTxids: run.cancelTxids,
-				transferTxids: run.transferTxids,
-			};
-			trail.finish(finalResult);
-			setSweepResult(finalResult);
-			if (run.sweep || run.transferTxids.length > 0) {
-				// Refresh so the banner and any re-entry reflect what's left
-				assets.rescan();
-				toolbox.refreshBalance();
-			}
+				let run: Awaited<ReturnType<typeof runMigrationOnTarget>>;
+				if (legacy.sweepOnly) {
+					run = await runMigrationOnTarget(requireMigrationTarget(toolbox), {
+						listings: plan.cancel,
+						sweep: (target) => sweepInto(target, legacy.identityWif),
+						onStage,
+					});
+				} else {
+					setProgress("Deriving identity key...");
+					setProgressPercent(10);
+					const identityWif = deriveIdentityKey(
+						legacy.payWif,
+						legacy.ordWif,
+					).toWif();
+					const updatedKeys = {
+						...walletKeys,
+						identityPk: identityWif,
+						identityAddressPath: "derived" as string | number | undefined,
+					};
+					// `toolbox` is this render's snapshot: after the re-root it still
+					// points at the destroyed pay-key wallet, so the sweep uses the
+					// wallet runFirstRunMigration hands back.
+					run = await runFirstRunMigration({
+						current: toolbox,
+						listings: offered ? [] : plan.cancel,
+						payKeyCancels: offered,
+						identityWif,
+						isInitialized: toolbox.isInitialized,
+						destroyWallet: toolbox.destroyWallet,
+						initializeWallet: toolbox.initializeWallet,
+						persistIdentity: async () => {
+							if (!(await reencryptWallet(updatedKeys))) {
+								throw new Error(
+									"Failed to re-encrypt wallet. Try unlocking your wallet again first.",
+								);
+							}
+						},
+						sweep: (target) => sweepInto(target, identityWif),
+						onStage,
+					});
+				}
 
-			setProgressPercent(100);
-			setPhase("complete");
-		} catch (err) {
-			reportMigrationFailure("wallet.migration.run", err);
-			const partial = partialRunResult(err);
-			trail.fail(err, partial);
-			if (partial) setSweepResult(emptySweepResult(partial));
-			setError(err instanceof Error ? err.message : String(err));
-			setPhase("error");
-		}
-	}, [
-		walletKeys,
-		legacy,
-		toolbox,
-		assets,
-		sweepOrdinals,
-		plan.cancel,
-		plan.sweepFunding,
-		plan.sweepBsv21,
-		plan.sweepBsv20,
-		plan,
-		beginAudit,
-	]);
+				if (run.sweep && run.sweep.errors.length > 0) {
+					console.error(
+						"[migration] sweep finished with errors",
+						run.sweep.errors,
+					);
+				}
+				const finalResult: SweepResult = {
+					...(run.sweep ?? emptySweepResult()),
+					cancelTxids: run.cancelTxids,
+					transferTxids: run.transferTxids,
+				};
+				trail.finish(finalResult);
+				setSweepResult(finalResult);
+				if (run.sweep || run.transferTxids.length > 0) {
+					// Refresh so the banner and any re-entry reflect what's left
+					assets.rescan();
+					toolbox.refreshBalance();
+				}
+
+				setProgressPercent(100);
+				setPhase("complete");
+			} catch (err) {
+				reportMigrationFailure("wallet.migration.run", err);
+				const partial = partialRunResult(err);
+				trail.fail(err, partial);
+				if (partial) setSweepResult(emptySweepResult(partial));
+				setListingOffer(listingCancelOffer(err));
+				setError(err instanceof Error ? err.message : String(err));
+				setPhase("error");
+			}
+		},
+		[
+			walletKeys,
+			legacy,
+			toolbox,
+			assets,
+			sweepOrdinals,
+			plan.cancel,
+			plan.sweepFunding,
+			plan.sweepBsv21,
+			plan.sweepBsv20,
+			plan,
+			beginAudit,
+		],
+	);
 
 	// What the wizard shows. Display only: the plan above decides what moves.
 	const summary = useMemo(
@@ -680,6 +698,7 @@ export default function MigratePage() {
 
 	const retryScan = () => {
 		audit.clear();
+		setListingOffer(null);
 		setSweepResult(null);
 		setSweepProgress(null);
 		setScanDetail(null);
@@ -720,6 +739,14 @@ export default function MigratePage() {
 			}}
 			error={error}
 			onTryAgain={() => setPhase("preview")}
+			listingOffer={
+				listingOffer
+					? {
+							message: listingOffer.message,
+							onAccept: () => void runMigration(listingOffer.plan),
+						}
+					: null
+			}
 			errorSecondary={{
 				label: "Back to wallet",
 				onClick: () => router.push("/wallet"),

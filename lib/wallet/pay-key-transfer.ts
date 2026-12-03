@@ -29,6 +29,7 @@ import {
 	type WalletOutput,
 } from "@bsv/sdk";
 import { HOSTING_BASKET, legacyBasketsFor } from "@/lib/wallet/legacy-baskets";
+import { walletAssetId } from "@/lib/wallet/outpoint-asset-id";
 
 /**
  * Moving what the pay-key-rooted BRC-100 wallet holds to the identity root.
@@ -96,11 +97,23 @@ export interface Holding {
 	beef?: number[];
 }
 
+/** A listed output in the pay-key wallet. */
+export interface PayKeyListing {
+	basket: string;
+	outpoint: string;
+	/** The tracking id the SDK's cancel loads it by. */
+	id: string;
+	/** A BSV-20 or BSV-21 listing, which only cancelTokenListing cancels. */
+	token: boolean;
+}
+
 /** An output still in the pay-key wallet after the transfer. */
 export interface LeftOutput {
 	basket: string;
 	outpoint: string;
 	reason: string;
+	/** Set when the output is still listed. */
+	listing?: PayKeyListing;
 }
 
 /** Thrown when anything is left: the wallet must not be re-rooted. */
@@ -203,6 +216,19 @@ const LISTING_TAGS = new Set(["ordlock", ORDLOCK_V2_TAG]);
 
 function isListed(output: WalletOutput): boolean {
 	return (output.tags ?? []).some((tag) => LISTING_TAGS.has(tag));
+}
+
+function payKeyListing(h: Holding): PayKeyListing {
+	return {
+		basket: h.basket,
+		outpoint: h.output.outpoint,
+		id: walletAssetId(h.output),
+		token:
+			h.kind === "bsv21" ||
+			h.kind === "bsv20" ||
+			isBsv21Ordinal(h.output) ||
+			isBsv20Ordinal(h.output),
+	};
 }
 
 function tagValue(output: WalletOutput, prefix: string): string | undefined {
@@ -518,11 +544,14 @@ export async function transferPayKeyWallet(
 
 	const remaining = await readHoldings(ctx.wallet, false);
 	if (remaining.length > 0) {
-		const left = remaining.map((h) => ({
-			basket: h.basket,
-			outpoint: h.output.outpoint,
-			reason: leftReason(h, failedReason, errors),
-		}));
+		const left = remaining.map(
+			(h): LeftOutput => ({
+				basket: h.basket,
+				outpoint: h.output.outpoint,
+				reason: leftReason(h, failedReason, errors),
+				...(isListed(h.output) ? { listing: payKeyListing(h) } : {}),
+			}),
+		);
 		console.error("[migration] pay-key wallet still holds outputs", left);
 		throw new PayKeyTransferIncompleteError(left, txids, errors);
 	}

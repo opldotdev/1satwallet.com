@@ -89,6 +89,11 @@ export interface MigrationSweepFlowProps {
 	error: string | null;
 	onTryAgain: () => void;
 	errorSecondary?: FooterAction;
+	/**
+	 * The upgrade stopped on listed outputs: offer to cancel them and carry
+	 * on. An offer only; the person can still go back.
+	 */
+	listingOffer?: { message: string; onAccept: () => void } | null;
 
 	addresses: SweepAddress[];
 	destination: string;
@@ -359,6 +364,18 @@ export function MigrationSweepFlow(props: MigrationSweepFlowProps) {
 							Details
 						</button>
 					</Notice>
+					{props.listingOffer && (
+						<Notice tone="warning">
+							<div className="space-y-3">
+								<p className="[overflow-wrap:anywhere]">
+									{props.listingOffer.message}
+								</p>
+								<Button size="sm" onClick={props.listingOffer.onAccept}>
+									Cancel listings and continue
+								</Button>
+							</div>
+						</Notice>
+					)}
 					{props.sweepResult && outcome.rows.length > 0 && (
 						<SweepOutcome outcome={{ ...outcome, notes: [], remaining: 0 }} />
 					)}

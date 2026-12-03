@@ -1,5 +1,10 @@
-import type { OneSatContext } from "@1sat/actions";
+import {
+	cancelOrdinalListing,
+	cancelTokenListing,
+	type OneSatContext,
+} from "@1sat/actions";
 import type { OneSatServices } from "@1sat/client";
+import { ORDINALS_BASKET } from "@1sat/types";
 import { wifToHex } from "@1sat/utils";
 import { PrivateKey, type WalletInterface } from "@bsv/sdk";
 import type { SweepResult } from "@/lib/sweep-migration";
@@ -7,7 +12,9 @@ import {
 	cancelListedAssets,
 	type ListedAsset,
 } from "@/lib/wallet/migration-listings";
+import { isUserDeclinedError } from "@/lib/wallet/ordinal-actions";
 import {
+	type PayKeyListing,
 	PayKeyTransferIncompleteError,
 	type PayKeyTransferResult,
 	transferPayKeyWallet,
@@ -84,6 +91,164 @@ export async function cancelWalletListings(
 		);
 	}
 	return cancelled.txids;
+}
+
+type CancelAction = (
+	ctx: OneSatContext,
+	input: { id: string },
+) => Promise<{ txid?: string; error?: string }>;
+
+/** The SDK cancels used on the pay-key wallet's listings. */
+export interface PayKeyCancelActions {
+	ordinal: CancelAction;
+	/** Absent when the installed @1sat/actions has no cancelTokenListing. */
+	token?: CancelAction;
+}
+
+export const canonicalPayKeyCancelActions: PayKeyCancelActions = {
+	ordinal: cancelOrdinalListing.execute,
+	token: cancelTokenListing.execute,
+};
+
+/** A listing that stays listed, and why. */
+export interface StaysListed {
+	listing: PayKeyListing;
+	reason: string;
+}
+
+/** Which pay-key listings this wallet can cancel, and which stay. */
+export interface PayKeyCancelPlan {
+	cancel: PayKeyListing[];
+	stay: StaysListed[];
+}
+
+/**
+ * Split listings into the ones the SDK can cancel here and the ones that
+ * stay. Both SDK cancels load the listing from the ordinals basket only.
+ */
+export function planPayKeyCancels(
+	listings: readonly PayKeyListing[],
+	actions: PayKeyCancelActions = canonicalPayKeyCancelActions,
+): PayKeyCancelPlan {
+	const plan: PayKeyCancelPlan = { cancel: [], stay: [] };
+	for (const listing of listings) {
+		if (listing.basket !== ORDINALS_BASKET) {
+			plan.stay.push({
+				listing,
+				reason: `listed from the "${listing.basket}" basket, and a listing is cancelled here only from the "${ORDINALS_BASKET}" basket`,
+			});
+		} else if (listing.token && !actions.token) {
+			plan.stay.push({
+				listing,
+				reason: "a token listing, and this version can't cancel token listings",
+			});
+		} else {
+			plan.cancel.push(listing);
+		}
+	}
+	return plan;
+}
+
+function describeStays(stay: readonly StaysListed[]): string {
+	return stay.map((s) => `${s.listing.outpoint} (${s.reason})`).join("; ");
+}
+
+/** What the error screen offers when listings stop the move. */
+export interface ListingCancelOffer {
+	plan: PayKeyCancelPlan;
+	message: string;
+}
+
+/**
+ * The "Cancel listings and continue" offer for a first run that stopped on
+ * listed outputs, or null. Only offered when every output left behind is a
+ * listing and at least one of them can be cancelled here.
+ */
+export function listingCancelOffer(
+	error: unknown,
+	actions: PayKeyCancelActions = canonicalPayKeyCancelActions,
+): ListingCancelOffer | null {
+	if (!(error instanceof PayKeyTransferIncompleteError)) return null;
+	const listings: PayKeyListing[] = [];
+	for (const left of error.left) {
+		if (!left.listing) return null;
+		listings.push(left.listing);
+	}
+	const plan = planPayKeyCancels(listings, actions);
+	if (plan.cancel.length === 0) return null;
+	const n = plan.cancel.length;
+	const parts = [
+		`${n} listing${n !== 1 ? "s" : ""} stopped the upgrade: ${plan.cancel.map((l) => l.outpoint).join(", ")}.`,
+		`Cancel ${n !== 1 ? "them" : "it"} and continue? Each item comes back to this wallet and moves with the rest.`,
+	];
+	if (plan.stay.length > 0) {
+		parts.push(
+			`These stay listed: ${describeStays(plan.stay)}. The upgrade can't finish until they're cancelled.`,
+		);
+	}
+	return { plan, message: parts.join(" ") };
+}
+
+/** The offered listings as the audit plan's cancel list. */
+export function offeredCancels(plan: PayKeyCancelPlan): ListedAsset[] {
+	return plan.cancel.map((l) => ({
+		outpoint: l.outpoint,
+		id: l.id,
+		source: "wallet",
+	}));
+}
+
+function cancelFailureReason(error: unknown): string {
+	if (isUserDeclinedError(error)) return "the wallet declined the cancel";
+	if (error instanceof Error && error.message) return error.message;
+	return "the cancel failed";
+}
+
+/**
+ * Cancel each listing with the SDK, one at a time. Stops at the first
+ * failure and names it; the txids of cancels before it are kept.
+ */
+export async function cancelPayKeyListings(
+	ctx: OneSatContext,
+	listings: readonly PayKeyListing[],
+	actions: PayKeyCancelActions = canonicalPayKeyCancelActions,
+): Promise<{ txids: string[]; errors: string[] }> {
+	const txids: string[] = [];
+	for (const [i, listing] of listings.entries()) {
+		const cancel = listing.token ? actions.token : actions.ordinal;
+		let failure: string | null = null;
+		if (!cancel) {
+			failure = "this version can't cancel token listings";
+		} else {
+			try {
+				const result = await cancel(ctx, { id: listing.id });
+				if (result.error) failure = result.error;
+				else if (result.txid) txids.push(result.txid);
+				else failure = "cancel returned no transaction id";
+			} catch (error) {
+				console.error(
+					`[migration] cancel of listing ${listing.outpoint} failed`,
+					error,
+				);
+				failure = cancelFailureReason(error);
+			}
+		}
+		if (failure) {
+			return {
+				txids,
+				errors: [
+					`Listing ${listing.outpoint}: ${failure}`,
+					...listings
+						.slice(i + 1)
+						.map(
+							(l) =>
+								`Listing ${l.outpoint}: not tried, an earlier cancel failed`,
+						),
+				],
+			};
+		}
+	}
+	return { txids, errors: [] };
 }
 
 /** What a failed run already did on chain, for the result rows. */
@@ -163,6 +328,12 @@ export interface FirstRunMigrationDeps extends ReRootDeps {
 	current: Parameters<typeof requireMigrationTarget>[0];
 	listings: ListedAsset[];
 	cancelListings?: CancelListings;
+	/**
+	 * The person chose "Cancel listings and continue": these pay-key listings
+	 * are cancelled right before the transfer. Unset on a normal run.
+	 */
+	payKeyCancels?: PayKeyCancelPlan;
+	payKeyCancelActions?: PayKeyCancelActions;
 	/** Move everything the pay-key wallet holds to the identity root. */
 	transferPayKeyWallet?: TransferPayKeyWallet;
 	/** Save the keys with the identity key added; throws on failure. */
@@ -182,7 +353,9 @@ export interface MigrationRun {
 /**
  * First migration of an original 1Sat wallet:
  * 1. cancel the wallet's own listings on the wallet that holds them (the
- *    running pay-key wallet), before anything changes;
+ *    running pay-key wallet), before anything changes, and the pay-key
+ *    listings the person chose to cancel after a run stopped on them. A
+ *    failed cancel throws ListingCancelError and nothing else moves;
  * 2. move everything that wallet holds (BSV, ordinals, BSV-21, BSV-20, the
  *    items step 1 returned) to the identity root's deposit address, which the
  *    identity wallet syncs. Wallet storage is per identity key, so anything
@@ -215,6 +388,24 @@ export async function runFirstRunMigration(
 	});
 	// A wallet already rooted at the identity key holds nothing to move.
 	if (currentRoot !== identityPubKey) {
+		const payKeyCancels = deps.payKeyCancels;
+		if (payKeyCancels && payKeyCancels.cancel.length > 0) {
+			deps.onStage?.("cancel");
+			const cancelled = await cancelPayKeyListings(
+				current.oneSatContext,
+				payKeyCancels.cancel,
+				deps.payKeyCancelActions,
+			);
+			cancelTxids = [...cancelTxids, ...cancelled.txids];
+			if (cancelled.errors.length > 0) {
+				console.error("[migration] listing cancel failed", cancelled.errors);
+				throw new ListingCancelError(
+					payKeyCancels.cancel.length,
+					cancelTxids,
+					cancelled.errors,
+				);
+			}
+		}
 		deps.onStage?.("transfer");
 		const transfer = deps.transferPayKeyWallet ?? transferPayKeyWallet;
 		try {
@@ -224,6 +415,9 @@ export async function runFirstRunMigration(
 			if (error instanceof PayKeyTransferIncompleteError) {
 				// Cancels that went through still count in the result.
 				error.cancelTxids = cancelTxids;
+				if (payKeyCancels && payKeyCancels.stay.length > 0) {
+					error.message = `${error.message} Still listed, not cancelled here: ${describeStays(payKeyCancels.stay)}.`;
+				}
 			}
 			throw error;
 		}
