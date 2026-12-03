@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { renderToStaticMarkup } from "react-dom/server";
 import {
 	loadPendingTokenReturns,
 	pendingTokenReturnsKey,
 	savePendingTokenReturns,
+	usePendingTokenReturns,
 } from "@/lib/hooks/use-pending-token-returns";
 import type { ReturnedToken } from "@/lib/wallet/first-run-migration";
 
@@ -31,6 +33,12 @@ const returned: ReturnedToken = {
 		tokenId: `${"cc".repeat(32)}_0`,
 	},
 };
+
+let probed: ReturnType<typeof usePendingTokenReturns> | null = null;
+function Probe() {
+	probed = usePendingTokenReturns("k");
+	return null;
+}
 
 describe("pending token returns", () => {
 	const originalError = console.error;
@@ -68,5 +76,16 @@ describe("pending token returns", () => {
 			JSON.stringify([returned, { txid: 1 }, { txid: "x", listing: {} }]),
 		);
 		assert.deepEqual(loadPendingTokenReturns(storage, "k"), [returned]);
+	});
+
+	it("keep a copy on the page when the browser can't save them", () => {
+		renderToStaticMarkup(<Probe />);
+		assert.ok(probed);
+		const pending = probed as ReturnType<typeof usePendingTokenReturns>;
+		// No browser storage here, so the write fails.
+		assert.equal(pending.save([returned]), false);
+		assert.deepEqual(pending.read(), [returned]);
+		pending.save([]);
+		assert.deepEqual(pending.read(), []);
 	});
 });

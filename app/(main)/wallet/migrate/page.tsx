@@ -350,8 +350,11 @@ export default function MigratePage() {
 	// Starts this run's support record: what the scan found, what this run
 	// sends, and every output it leaves out. Addresses only, never keys.
 	const beginAudit = useCallback(
-		(runPlan: AuditPlan, skippedReason?: string) =>
-			audit.begin(
+		(runPlan: AuditPlan, skippedReason?: string) => {
+			// Listings the offer cancels that the cached inventory missed
+			// still count as found.
+			const found = mergeListed(listings, [...runPlan.cancel]);
+			return audit.begin(
 				{
 					kind: "migration",
 					chain: toolbox.chain,
@@ -362,10 +365,14 @@ export default function MigratePage() {
 						identityAddress: legacy?.identityAddress,
 					}),
 					destination: "This wallet (its identity key)",
-					...auditPlanFromScan(assets, runPlan, { listings, skippedReason }),
+					...auditPlanFromScan(assets, runPlan, {
+						listings: found,
+						skippedReason,
+					}),
 				},
 				auditIdentity,
-			),
+			);
+		},
 		[audit.begin, toolbox.chain, legacy, assets, listings, auditIdentity],
 	);
 
@@ -637,9 +644,10 @@ export default function MigratePage() {
 				setListingOffer(listingCancelOffer(err));
 				const pending = unconfirmedTokenReturns(err);
 				if (pending) pendingTokens.save(pending);
-				// Cancels went through: the cached listings are stale now.
+				// Cancels went through: the wallet's cached listings are stale now.
+				// Only the wallet inventory: a legacy rescan could change the
+				// ordinal selection the person approved.
 				if (partial && partial.cancelTxids.length > 0) {
-					assets.rescan();
 					toolbox.refreshBalance();
 				}
 				setError(err instanceof Error ? err.message : String(err));

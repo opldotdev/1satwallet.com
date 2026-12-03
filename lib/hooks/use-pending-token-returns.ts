@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import type { ReturnedToken } from "@/lib/wallet/first-run-migration";
 
 /**
@@ -71,20 +71,37 @@ function browserStorage(): Storage | null {
 	}
 }
 
+function mergeReturns(
+	a: readonly ReturnedToken[],
+	b: readonly ReturnedToken[],
+): ReturnedToken[] {
+	const byTxid = new Map<string, ReturnedToken>();
+	for (const item of [...a, ...b]) byTxid.set(item.txid, item);
+	return [...byTxid.values()];
+}
+
 /**
  * `read` gives the saved list as it is now, so a run started in one tab sees
- * what another tab saved; `save` replaces it.
+ * what another tab saved; `save` replaces it. This page also keeps its own
+ * copy, so a failed browser write still protects the next run here.
  */
 export function usePendingTokenReturns(key: string | null): {
 	read: () => ReturnedToken[];
 	save: (next: ReturnedToken[]) => boolean;
 } {
+	const memory = useRef<{ key: string | null; returns: ReturnedToken[] }>({
+		key: null,
+		returns: [],
+	});
 	const read = useCallback(() => {
+		const kept = memory.current.key === key ? memory.current.returns : [];
 		const storage = browserStorage();
-		return key && storage ? loadPendingTokenReturns(storage, key) : [];
+		const stored = key && storage ? loadPendingTokenReturns(storage, key) : [];
+		return mergeReturns(stored, kept);
 	}, [key]);
 	const save = useCallback(
 		(next: ReturnedToken[]) => {
+			memory.current = { key, returns: [...next] };
 			const storage = browserStorage();
 			return key && storage
 				? savePendingTokenReturns(storage, key, next)
