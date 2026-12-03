@@ -93,7 +93,7 @@ export const chapters: Chapter[] = [
 		points: [
 			"PeerPay to an identity key or a PeerPay link",
 			"Receive by handle, address or PeerPay QR code",
-			"Incoming payments wait in an inbox until you accept",
+			"Incoming PeerPay and paymail payments wait in an inbox until you accept",
 			"Contacts and a QR scanner built in",
 		],
 		accent: "#0a84ff",
@@ -217,7 +217,7 @@ export const chapters: Chapter[] = [
 			"Payment sheet on iPhone that shows which site is asking",
 			"Approve with Face ID",
 			"Optional monthly allowance per app",
-			"On Mac, web apps connect locally and each request gets a prompt",
+			"On Mac, web apps connect locally. They prompt when they need a new permission.",
 			"Review and revoke connected apps any time",
 		],
 		accent: "#34c759",

@@ -65,25 +65,38 @@ export function FeatureShowcase() {
 			},
 			{ root, threshold: 0, rootMargin: "0px 0px -15% 0px" },
 		);
-		// The chapter crossing the middle line is the current one.
-		const current = new IntersectionObserver(
-			(entries) => {
-				for (const entry of entries) {
-					if (!entry.isIntersecting) continue;
-					const id = (entry.target as HTMLElement).dataset.chapter ?? "cover";
+		for (const section of sections) reveal.observe(section);
+
+		let current: IntersectionObserver | undefined;
+		let height = -1;
+		const resize = new ResizeObserver(() => {
+			if (height === root.clientHeight) return;
+			height = root.clientHeight;
+			current?.disconnect();
+			// Leave a two-pixel band at the vertical midpoint.
+			const inset = Math.max(0, (height - 2) / 2);
+			const inBand = new Set<HTMLElement>();
+			current = new IntersectionObserver(
+				(entries) => {
+					for (const entry of entries) {
+						const section = entry.target as HTMLElement;
+						if (entry.isIntersecting) inBand.add(section);
+						else inBand.delete(section);
+					}
+					const id = inBand.values().next().value?.dataset.chapter;
+					if (!id) return;
 					target.current = Math.max(0, stops.indexOf(id));
 					setActive(id);
-				}
-			},
-			{ root, threshold: 0, rootMargin: "-50% 0px -50% 0px" },
-		);
-		for (const section of sections) {
-			reveal.observe(section);
-			current.observe(section);
-		}
+				},
+				{ root, rootMargin: `-${inset}px 0px -${inset}px 0px` },
+			);
+			for (const section of sections) current.observe(section);
+		});
+		resize.observe(root);
 		return () => {
 			reveal.disconnect();
-			current.disconnect();
+			resize.disconnect();
+			current?.disconnect();
 		};
 	}, []);
 
@@ -139,6 +152,21 @@ export function FeatureShowcase() {
 					}}
 				>
 					<div ref={observe} className={styles.scroller} tabIndex={-1}>
+						<Dialog.Close className={styles.close} aria-label="Close features">
+							<X size={20} />
+						</Dialog.Close>
+						<nav className={styles.rail} aria-label="Feature chapters">
+							{chapters.map((chapter) => (
+								<button
+									key={chapter.id}
+									type="button"
+									aria-label={chapter.eyebrow}
+									aria-current={active === chapter.id || undefined}
+									onClick={() => jump(chapter.id)}
+									style={{ "--accent": chapter.accent } as React.CSSProperties}
+								/>
+							))}
+						</nav>
 						<ShowcaseChapters
 							title={
 								<Dialog.Title className={styles.coverTitle}>
@@ -170,21 +198,6 @@ export function FeatureShowcase() {
 						/>
 					</div>
 					<div className={styles.progress} aria-hidden="true" />
-					<nav className={styles.rail} aria-label="Feature chapters">
-						{chapters.map((chapter) => (
-							<button
-								key={chapter.id}
-								type="button"
-								aria-label={chapter.eyebrow}
-								aria-current={active === chapter.id || undefined}
-								onClick={() => jump(chapter.id)}
-								style={{ "--accent": chapter.accent } as React.CSSProperties}
-							/>
-						))}
-					</nav>
-					<Dialog.Close className={styles.close} aria-label="Close features">
-						<X size={20} />
-					</Dialog.Close>
 				</Dialog.Content>
 			</Dialog.Portal>
 		</Dialog.Root>

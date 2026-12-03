@@ -15,13 +15,6 @@
 .trigger:hover {
 	color: #fff;
 }
-.trigger svg {
-	transition: transform 200ms ease;
-}
-.trigger:hover svg {
-	transform: translate(2px, 2px);
-}
-
 .showcase {
 	position: fixed;
 	inset: 0;
@@ -565,6 +558,13 @@
 /* Reveal once in view */
 
 @media (prefers-reduced-motion: no-preference) {
+	.trigger svg {
+		transition: transform 200ms ease;
+	}
+	.trigger:hover svg {
+		transform: translate(2px, 2px);
+	}
+
 	[data-chapter] .copy > *,
 	[data-chapter] .coverCopy > * {
 		opacity: 0;
@@ -647,10 +647,7 @@
 
 /* Tablet and phone */
 
-@media (max-width: 1023px) {
-	.rail {
-		display: none;
-	}
+@media (max-width: 1023px) and (prefers-reduced-motion: no-preference) {
 	@supports (animation-timeline: scroll()) {
 		.progress {
 			display: block;
@@ -665,6 +662,12 @@
 			animation: progress linear both;
 			animation-timeline: --showcase;
 		}
+	}
+}
+
+@media (max-width: 1023px) {
+	.rail {
+		display: none;
 	}
 	.scroller {
 		scroll-snap-type: none;
