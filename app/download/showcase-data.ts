@@ -195,12 +195,12 @@ export const chapters: Chapter[] = [
 	{
 		id: "market",
 		eyebrow: "Market and locks",
-		title: "Buy a listing. Lock for later.",
-		body: "Buy open-market OrdLock listings by outpoint. Lock bitcoin until a block height you choose.",
+		title: "Buy from the market. Lock your BSV.",
+		body: "Buy open-market OrdLock listings by outpoint. Separately, lock BSV until a block height you choose. It can’t be spent until then.",
 		points: [
 			"Buy OrdLock v2 listings",
 			"Manage and delist your own listings",
-			"Lock sats to a block height",
+			"Lock BSV until a block height",
 			"See the total locked and the next unlock",
 			"Unlock when a lock matures",
 		],
