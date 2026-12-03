@@ -972,4 +972,35 @@ describe("cancel listings and continue (first run)", () => {
 			!w.events.some((e) => e.startsWith("move") || e.startsWith("send")),
 		);
 	});
+
+	it("reads pending returns again after each wait", async () => {
+		const w = setup();
+		w.remove([op(2), op(3)]);
+		const ret = (txid: string) => ({
+			txid,
+			listing: {
+				basket: "1sat",
+				outpoint: op(60),
+				id: txid,
+				token: "bsv21" as const,
+				tokenId,
+			},
+		});
+		let reads = 0;
+		const checked: string[] = [];
+		await runFirstRunMigration({
+			...w.deps,
+			// A second return shows up while the first is being waited for.
+			readPendingTokens: () =>
+				++reads === 1 ? [ret("t1")] : [ret("t1"), ret("t2")],
+			payKeyCancelActions: {
+				...w.cancelActions,
+				tokenStatus: async (_ctx, _id, outpoints) => {
+					checked.push(...outpoints);
+					return outpoints.map((outpoint) => ({ outpoint, state: "valid" }));
+				},
+			},
+		});
+		assert.deepEqual(checked, ["t1.0", "t2.0"]);
+	});
 });

@@ -815,11 +815,14 @@ async function firstRunSteps(
 			);
 		}
 		// Another tab may have cancelled a token listing meanwhile: wait for
-		// any return it saved, too, before anything moves.
-		done.unconfirmedTokens = (deps.readPendingTokens?.() ?? []).filter(
-			(t) => !confirmed.has(t.txid),
-		);
-		await waitForTokens();
+		// any return it saved, too, until a read finds none unchecked.
+		for (;;) {
+			done.unconfirmedTokens = (deps.readPendingTokens?.() ?? []).filter(
+				(t) => !confirmed.has(t.txid),
+			);
+			if (done.unconfirmedTokens.length === 0) break;
+			await waitForTokens();
+		}
 		deps.onStage?.("transfer");
 		const transfer = deps.transferPayKeyWallet ?? transferPayKeyWallet;
 		try {
