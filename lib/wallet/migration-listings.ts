@@ -309,7 +309,8 @@ export async function cancelListedAssets(
 	ctx: OneSatContext,
 	listings: ListedAsset[],
 	actions: OrdinalActionSet = canonicalOrdinalActions,
-	onCancelled?: (txid: string) => void,
+	onCancelled?: (txid: string, outpoint: string) => void,
+	onCancelStarted?: (outpoint: string) => void,
 ): Promise<{
 	ok: boolean;
 	txids: string[];
@@ -329,6 +330,7 @@ export async function cancelListedAssets(
 		}
 		let txid: string | undefined;
 		try {
+			onCancelStarted?.(item.outpoint);
 			const result = await executeOrdinalOperation(
 				ctx,
 				{ kind: "cancel", id: item.id },
@@ -355,7 +357,7 @@ export async function cancelListedAssets(
 		if (txid) {
 			txids.push(txid);
 			cancelled.push(item.outpoint);
-			onCancelled?.(txid);
+			onCancelled?.(txid, item.outpoint);
 		}
 	}
 	return { ok: errors.length === 0, txids, errors, cancelled };

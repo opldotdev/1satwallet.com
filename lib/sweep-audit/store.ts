@@ -1,4 +1,7 @@
-import type { SweepAuditRecord } from "@/lib/sweep-audit/record";
+import type {
+	ListingCancelCheckpoint,
+	SweepAuditRecord,
+} from "@/lib/sweep-audit/record";
 
 /**
  * Where sweep audit records live: one IndexedDB database in this browser,
@@ -6,7 +9,7 @@ import type { SweepAuditRecord } from "@/lib/sweep-audit/record";
  * browser; the user exports a record to share it.
  */
 export interface SweepAuditStore {
-	/** Save a broadcast cancel before the asynchronous put can run. */
+	/** Save a cancel checkpoint before the asynchronous put can run. */
 	checkpointCancel?(record: SweepAuditRecord): void;
 	put(record: SweepAuditRecord): Promise<void>;
 	/** The run, when it belongs to this wallet. */
@@ -127,7 +130,7 @@ let browserStore: SweepAuditStore | null = null;
 const checkpointPrefix = (identityKey: string) =>
 	`1sat-sweep-audit:cancel:${identityKey}:`;
 
-/** Keep broadcast cancels across a tab close during an IndexedDB write. */
+/** Keep cancel checkpoints across a tab close during an IndexedDB write. */
 export function checkpointedSweepAuditStore(
 	store: SweepAuditStore,
 	getStorage: () => Pick<
@@ -148,25 +151,46 @@ export function checkpointedSweepAuditStore(
 	const merge = (
 		saved: SweepAuditRecord,
 		checkpoint: SweepAuditRecord,
-	): SweepAuditRecord => ({
-		...saved,
-		txids: {
-			...saved.txids,
-			cancel: [...new Set([...saved.txids.cancel, ...checkpoint.txids.cancel])],
-		},
-	});
+	): SweepAuditRecord => {
+		const cancels = new Map<string, ListingCancelCheckpoint>(
+			saved.listingCancels?.map((cancel) => [cancel.outpoint, cancel]),
+		);
+		for (const cancel of checkpoint.listingCancels ?? []) {
+			const savedCancel = cancels.get(cancel.outpoint);
+			if (savedCancel?.txid === undefined || cancel.txid) {
+				cancels.set(cancel.outpoint, cancel);
+			}
+		}
+		return {
+			...saved,
+			cancelWalletKey: saved.cancelWalletKey ?? checkpoint.cancelWalletKey,
+			listingCancels: [...cancels.values()],
+			txids: {
+				...saved.txids,
+				cancel: [
+					...new Set([...saved.txids.cancel, ...checkpoint.txids.cancel]),
+				],
+			},
+		};
+	};
 	return {
 		checkpointCancel(record) {
 			getStorage().setItem(keyFor(record), JSON.stringify(record));
 		},
 		async put(record) {
 			await store.put(record);
-			if (record.txids.cancel.length === 0) return;
 			const key = keyFor(record);
 			const checkpoint = read(key);
 			if (
 				checkpoint?.txids.cancel.every((txid) =>
 					record.txids.cancel.includes(txid),
+				) &&
+				(checkpoint.listingCancels ?? []).every((pending) =>
+					record.listingCancels?.some(
+						(saved) =>
+							saved.outpoint === pending.outpoint &&
+							(pending.txid === undefined || saved.txid === pending.txid),
+					),
 				)
 			) {
 				getStorage().removeItem(key);

@@ -78,6 +78,12 @@ export interface SweepAuditTxids {
 	bsv21: string[];
 }
 
+export interface ListingCancelCheckpoint {
+	outpoint: string;
+	/** Absent while pending, null when spent but the txid is unknown. */
+	txid?: string | null;
+}
+
 export interface SweepAuditRecord {
 	format: typeof SWEEP_AUDIT_FORMAT;
 	version: typeof SWEEP_AUDIT_VERSION;
@@ -106,6 +112,8 @@ export interface SweepAuditRecord {
 	 * any split. Absent on records saved before it existed.
 	 */
 	requests?: SweepRequest[];
+	listingCancels?: ListingCancelCheckpoint[];
+	cancelWalletKey?: string;
 	/** Listed legacy outputs whose listing was cancelled inside a sweep spend */
 	cancelledListings: string[];
 	/** Why the run stopped, when it threw */
@@ -471,6 +479,19 @@ export function sweepAuditReportText(
 	const txs = sweepAuditTransactions(record);
 	if (txs.length === 0) lines.push("- none");
 	for (const tx of txs) lines.push(`- ${tx.label}: ${tx.txid}`);
+
+	const pendingOrUnknown =
+		record.listingCancels?.filter((cancel) => !cancel.txid) ?? [];
+	if (pendingOrUnknown.length > 0) {
+		section("Listing cancels");
+		for (const { outpoint, txid } of pendingOrUnknown) {
+			lines.push(
+				txid === null
+					? `- ${outpoint}: cancelled, txid unknown`
+					: `- cancel started for ${outpoint}`,
+			);
+		}
+	}
 
 	if (record.cancelledListings.length > 0) {
 		section("Listings cancelled inside a sweep");

@@ -1,3 +1,4 @@
+import { normalizeOutpoint } from "@1sat/types";
 import {
 	createSweepAuditRecord,
 	finishSweepAudit,
@@ -29,8 +30,11 @@ export interface SweepAuditRun {
 	record(): SweepAuditRecord;
 	/** A run stage before the sweep (cancel, transfer, persist, reroot...) */
 	stage(stage: string): void;
+	cancelStarted(outpoint: string): void;
 	/** A listing cancel just broadcast. */
-	cancelled(txid: string): void;
+	cancelled(txid: string, outpoint?: string): void;
+	/** Resolve a cancel whose wallet response never arrived. */
+	reconcileCancels(): Promise<string[]>;
 	/** The sweep's progress; saved when steps, txids or errors change */
 	progress(progress: SweepProgress): void;
 	finish(result: SweepResult | null, progress?: SweepProgress | null): void;
@@ -42,12 +46,91 @@ export interface SweepAuditRun {
 
 export interface SweepAuditDeps {
 	store: SweepAuditStore;
+	cancelWalletKey?: string;
+	lookupCancel?: CancelSpendLookup;
 	now?: () => Date;
 	newId?: () => string;
 	/** Every new state of the record, saved or not */
 	onChange?: (record: SweepAuditRecord) => void;
 	/** A save failed; it was logged with console.error */
 	onSaveError?: (message: string, error: unknown) => void;
+}
+
+/** undefined means a spend was not established, null means spent with no txid. */
+export type CancelSpendLookup = (
+	outpoint: string,
+	cancelWalletKey?: string,
+) => Promise<string | null | undefined>;
+
+function withCancel(
+	record: SweepAuditRecord,
+	outpoint: string | undefined,
+	txid?: string | null,
+): SweepAuditRecord {
+	const checkpoints = record.listingCancels ?? [];
+	const existing = checkpoints.find((cancel) => cancel.outpoint === outpoint);
+	if (
+		outpoint &&
+		(!existing || (txid !== undefined && existing.txid !== txid))
+	) {
+		const cancel = txid === undefined ? { outpoint } : { outpoint, txid };
+		record = {
+			...record,
+			listingCancels: existing
+				? checkpoints.map((item) => (item === existing ? cancel : item))
+				: [...checkpoints, cancel],
+		};
+	}
+	return txid && !record.txids.cancel.includes(txid)
+		? {
+				...record,
+				txids: { ...record.txids, cancel: [...record.txids.cancel, txid] },
+			}
+		: record;
+}
+
+async function resolveCancels(
+	record: SweepAuditRecord,
+	lookup: CancelSpendLookup,
+) {
+	let resolved = record;
+	for (const { outpoint, txid } of record.listingCancels ?? []) {
+		if (txid !== undefined) continue;
+		const spend = await lookup(outpoint, record.cancelWalletKey);
+		if (spend !== undefined) resolved = withCancel(resolved, outpoint, spend);
+	}
+	return resolved;
+}
+
+export async function recoverSweepAuditCancels(
+	store: SweepAuditStore,
+	identityKey: string,
+	chain: SweepAuditInit["chain"],
+	lookup: CancelSpendLookup,
+): Promise<void> {
+	const records = (await store.list(identityKey)).filter(
+		(record) => record.chain === chain,
+	);
+	const completed = new Set(
+		records.flatMap((record) =>
+			(record.listingCancels ?? [])
+				.filter(({ txid }) => txid !== undefined)
+				.map(({ outpoint }) => outpoint),
+		),
+	);
+	for (const record of records) {
+		if (runningHere.has(record.id)) continue;
+		const resolved = await resolveCancels(
+			record,
+			async (outpoint, walletKey) => {
+				if (completed.has(outpoint)) return;
+				const spend = await lookup(outpoint, walletKey);
+				if (spend !== undefined) completed.add(outpoint);
+				return spend;
+			},
+		);
+		if (resolved !== record) await store.put(resolved);
+	}
 }
 
 /**
@@ -63,6 +146,7 @@ export function startSweepAudit(
 	const now = deps.now ?? (() => new Date());
 	const id = deps.newId?.() ?? crypto.randomUUID();
 	let current = createSweepAuditRecord(init, id, now());
+	if (deps.cancelWalletKey) current.cancelWalletKey = deps.cancelWalletKey;
 	let lastSaved = "";
 	let lastProgress: SweepProgress | null = null;
 	let queue: Promise<void> = Promise.resolve();
@@ -87,6 +171,18 @@ export function startSweepAudit(
 		);
 	};
 
+	const saveCancel = (record: SweepAuditRecord) => {
+		if (record === current) return;
+		current = record;
+		try {
+			deps.store.checkpointCancel?.(current);
+		} catch (error) {
+			console.error("[sweep-audit] could not checkpoint the cancel", error);
+			deps.onSaveError?.(SWEEP_AUDIT_SAVE_ERROR, error);
+		}
+		save();
+	};
+
 	save();
 
 	return {
@@ -96,19 +192,21 @@ export function startSweepAudit(
 			current = withSweepStage(current, stage, now());
 			save();
 		},
-		cancelled(txid) {
-			if (current.txids.cancel.includes(txid)) return;
-			current = {
-				...current,
-				txids: { ...current.txids, cancel: [...current.txids.cancel, txid] },
-			};
-			try {
-				deps.store.checkpointCancel?.(current);
-			} catch (error) {
-				console.error("[sweep-audit] could not checkpoint the cancel", error);
-				deps.onSaveError?.(SWEEP_AUDIT_SAVE_ERROR, error);
+		cancelStarted(outpoint) {
+			saveCancel(withCancel(current, normalizeOutpoint(outpoint)));
+		},
+		cancelled(txid, outpoint) {
+			saveCancel(
+				withCancel(current, outpoint && normalizeOutpoint(outpoint), txid),
+			);
+		},
+		async reconcileCancels() {
+			if (deps.lookupCancel) {
+				saveCancel(await resolveCancels(current, deps.lookupCancel));
 			}
-			save();
+			return (current.listingCancels ?? [])
+				.filter((cancel) => cancel.txid !== undefined)
+				.map((cancel) => cancel.outpoint);
 		},
 		progress(progress) {
 			lastProgress = progress;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { TokenBalance } from "@1sat/actions";
+import type { OneSatContext, TokenBalance } from "@1sat/actions";
 import type { IndexedOutput } from "@1sat/types";
 import { PrivateKey, type WalletInterface } from "@bsv/sdk";
 import { IDBFactory } from "fake-indexeddb";
@@ -23,6 +23,7 @@ import {
 	withSweepStage,
 } from "../lib/sweep-audit/record";
 import {
+	recoverSweepAuditCancels,
 	startSweepAudit,
 	sweepAuditRunsHere,
 } from "../lib/sweep-audit/recorder";
@@ -32,6 +33,7 @@ import {
 	memorySweepAuditStore,
 	type SweepAuditStore,
 } from "../lib/sweep-audit/store";
+import { listingCancelLookup } from "../lib/sweep-audit/use-sweep-audit";
 import {
 	executeKeySweep,
 	type SweepActions,
@@ -478,6 +480,111 @@ describe("sweep audit recorder", () => {
 			txid(10),
 			txid(11),
 		]);
+	});
+
+	it("recovers a started cancel after reopening and counts its txid only once", async () => {
+		const memory = memorySweepAuditStore();
+		const entries = new Map<string, string>();
+		const storage = {
+			get length() {
+				return entries.size;
+			},
+			key: (i: number) => [...entries.keys()][i] ?? null,
+			getItem: (key: string) => entries.get(key) ?? null,
+			setItem: (key: string, value: string) => {
+				entries.set(key, value);
+			},
+			removeItem: (key: string) => {
+				entries.delete(key);
+			},
+		};
+		// A browser close discards the queued IndexedDB writes and active run.
+		const original = checkpointedSweepAuditStore(
+			{
+				...memory,
+				put: () => new Promise(() => {}),
+			},
+			() => storage,
+		);
+		const run = startSweepAudit(init(), { store: original });
+		run.cancelStarted(outpoint(10).replace(".", "_"));
+		run.cancelStarted(outpoint(11));
+		run.cancelled(txid(21), outpoint(11));
+		run.fail(new Error("page closed"));
+		const reopened = checkpointedSweepAuditStore(memory, () => storage);
+		const saved = await reopened.get(IDENTITY, run.id);
+		assert.ok(saved);
+		assert.ok(
+			sweepAuditReportText(saved).includes(
+				`cancel started for ${outpoint(10)}`,
+			),
+		);
+
+		const queried: string[] = [];
+		const lookup = listingCancelLookup({
+			services: {
+				txo: {
+					getSpend: async (outpoint: string) => {
+						queried.push(outpoint);
+						return txid(21);
+					},
+				},
+			},
+		} as unknown as OneSatContext);
+		await recoverSweepAuditCancels(reopened, IDENTITY, "main", lookup);
+		await recoverSweepAuditCancels(reopened, IDENTITY, "main", lookup);
+		const recovered = await reopened.get(IDENTITY, run.id);
+		assert.deepEqual(recovered?.txids.cancel, [txid(21)]);
+		assert.deepEqual(recovered?.listingCancels, [
+			{ outpoint: outpoint(10), txid: txid(21) },
+			{ outpoint: outpoint(11), txid: txid(21) },
+		]);
+		assert.deepEqual(queried, [outpoint(10)]);
+		assert.equal(entries.size, 0);
+	});
+
+	it("records a disappeared listing with unknown txid and keeps a live listing pending", async () => {
+		const store = memorySweepAuditStore();
+		const lookup = listingCancelLookup(
+			{
+				services: {
+					txo: {
+						getSpend: async () => {
+							throw new Error("unavailable");
+						},
+						get: async () => ({}),
+					},
+				},
+				wallet: {
+					listOutputs: async ({ basket }: { basket: string }) => ({
+						totalOutputs: basket === "1sat" ? 1 : 0,
+						outputs:
+							basket === "1sat"
+								? [{ outpoint: outpoint(11), spendable: true }]
+								: [],
+					}),
+				},
+			} as unknown as OneSatContext,
+			IDENTITY,
+		);
+		const run = startSweepAudit(init(), {
+			store,
+			cancelWalletKey: IDENTITY,
+			lookupCancel: lookup,
+		});
+		run.cancelStarted(outpoint(10));
+		run.cancelStarted(outpoint(11));
+		assert.deepEqual(await run.reconcileCancels(), [outpoint(10)]);
+		run.fail(new Error("wallet response lost"));
+		await run.flushed();
+
+		const saved = await store.get(IDENTITY, run.id);
+		assert.ok(saved);
+		assert.deepEqual(saved.txids.cancel, []);
+		const report = sweepAuditReportText(saved);
+		assert.ok(report.includes(`${outpoint(10)}: cancelled, txid unknown`));
+		assert.ok(report.includes(`cancel started for ${outpoint(11)}`));
+		assert.equal(await lookup(outpoint(10), "different-root"), undefined);
 	});
 
 	it("saves at start and after each change; a closed tab leaves an interrupted run with its txids", async () => {

@@ -83,10 +83,17 @@ export async function cancelWalletListings(
 	ctx: OneSatContext,
 	listings: ListedAsset[],
 	cancel: CancelListings = cancelListedAssets,
-	onCancelled?: (txid: string) => void,
+	onCancelled?: (txid: string, outpoint: string) => void,
+	onCancelStarted?: (outpoint: string) => void,
 ): Promise<string[]> {
 	if (listings.length === 0) return [];
-	const cancelled = await cancel(ctx, listings, undefined, onCancelled);
+	const cancelled = await cancel(
+		ctx,
+		listings,
+		undefined,
+		onCancelled,
+		onCancelStarted,
+	);
 	if (!cancelled.ok) {
 		console.error("[migration] listing cancel failed", cancelled.errors);
 		const error = new ListingCancelError(
@@ -344,6 +351,7 @@ export async function cancelPayKeyListings(
 	listings: readonly PayKeyListing[],
 	actions: PayKeyCancelActions = canonicalPayKeyCancelActions,
 	onCancelled?: (done: { listing: PayKeyListing; txid: string }) => boolean,
+	onCancelStarted?: (outpoint: string) => void,
 ): Promise<{
 	txids: string[];
 	errors: string[];
@@ -360,6 +368,7 @@ export async function cancelPayKeyListings(
 			failure = "this version can't cancel token listings";
 		} else {
 			try {
+				onCancelStarted?.(listing.outpoint);
 				const result = await cancel(ctx, { id: listing.id });
 				// The SDK returns a thrown error's text, so a decline arrives here too.
 				if (result.error) failure = cancelFailureReason(result.error);
@@ -606,7 +615,8 @@ export interface FirstRunMigrationDeps extends ReRootDeps {
 	current: Parameters<typeof requireMigrationTarget>[0];
 	listings: ListedAsset[];
 	cancelListings?: CancelListings;
-	onCancelled?: (txid: string) => void;
+	onCancelled?: (txid: string, outpoint: string) => void;
+	onCancelStarted?: (outpoint: string) => void;
 	/**
 	 * The person chose "Cancel listings and continue": these pay-key listings
 	 * are cancelled right before the transfer. Unset on a normal run.
@@ -725,6 +735,7 @@ async function firstRunSteps(
 				ordinals,
 				deps.cancelListings,
 				deps.onCancelled,
+				deps.onCancelStarted,
 			);
 		} catch (error) {
 			if (error instanceof ListingCancelError) {
@@ -767,14 +778,15 @@ async function firstRunSteps(
 				deps.payKeyCancelActions,
 				(c) => {
 					done.cancelledOutpoints.push(c.listing.outpoint);
+					deps.onCancelled?.(c.txid, c.listing.outpoint);
 					if (c.listing.token === "bsv21") {
 						done.unconfirmedTokens.push(c);
 						unsaved =
 							deps.savePendingTokens?.([...done.unconfirmedTokens]) === false;
 					}
-					deps.onCancelled?.(c.txid);
 					return !unsaved;
 				},
+				deps.onCancelStarted,
 			);
 			done.cancelTxids = [...done.cancelTxids, ...cancelled.txids];
 			if (cancelled.errors.length > 0) {
@@ -889,7 +901,8 @@ export async function runMigrationOnTarget(
 	deps: {
 		listings: ListedAsset[];
 		cancelListings?: CancelListings;
-		onCancelled?: (txid: string) => void;
+		onCancelled?: (txid: string, outpoint: string) => void;
+		onCancelStarted?: (outpoint: string) => void;
 		sweep: (target: MigrationTarget) => Promise<SweepResult | null>;
 		onStage?: (stage: "cancel" | "sweep") => void;
 	},
@@ -902,6 +915,7 @@ export async function runMigrationOnTarget(
 			deps.listings,
 			deps.cancelListings,
 			deps.onCancelled,
+			deps.onCancelStarted,
 		);
 	}
 	deps.onStage?.("sweep");

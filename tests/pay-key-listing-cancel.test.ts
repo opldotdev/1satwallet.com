@@ -281,6 +281,20 @@ describe("cancel listings and continue (first run)", () => {
 			payKeyCancels: offer.plan,
 			payKeyCancelActions: {
 				...cancelActions,
+				ordinal: async (ctx, input) => {
+					assert.deepEqual(trail.record().listingCancels, [
+						{ outpoint: op(2) },
+					]);
+					return cancelActions.ordinal(ctx, input);
+				},
+				token: async (ctx, input) => {
+					assert.deepEqual(trail.record().listingCancels, [
+						{ outpoint: op(2), txid: "cancel-ord" },
+						{ outpoint: op(3) },
+					]);
+					assert.ok(cancelActions.token);
+					return cancelActions.token(ctx, input);
+				},
 				tokenStatus: async (ctx, id, outpoints) => {
 					assert.deepEqual(trail.record().txids.cancel, [
 						"cancel-ord",
@@ -292,6 +306,7 @@ describe("cancel listings and continue (first run)", () => {
 			},
 			onStage: (stage) => trail.stage(stage),
 			onCancelled: trail.cancelled,
+			onCancelStarted: trail.cancelStarted,
 		});
 
 		const retry = events.slice(before);

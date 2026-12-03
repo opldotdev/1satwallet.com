@@ -279,7 +279,7 @@ describe("pay-key wallet transfer", () => {
 			"1sat": [output(1)],
 			default: [output(2, { satoshis: 5000 })],
 		});
-		const { actions } = recordingActions(
+		const { actions, calls } = recordingActions(
 			remove,
 			store,
 			() => "insufficient funds",
@@ -295,6 +295,89 @@ describe("pay-key wallet transfer", () => {
 				return true;
 			},
 		);
+		assert.deepEqual(
+			calls.map((call) => call.kind),
+			["move"],
+		);
+		assert.deepEqual(store.get("default"), [output(2, { satoshis: 5000 })]);
+	});
+
+	it("keeps both outputs of a BSV-21 group when one amount is unreadable", async () => {
+		const returned = output(1, { tags: [`bsv21:${tokenId}`, "amt:5"] });
+		const unreadable = output(2, { tags: [`bsv21:${tokenId}`] });
+		const fees = output(3, { satoshis: 5000 });
+		const { ctx, store, remove } = fakeWallet({
+			bsv21: [returned, unreadable],
+			default: [fees],
+		});
+		const { actions, calls } = recordingActions(remove, store);
+
+		await assert.rejects(
+			transferPayKeyWallet(ctx, identityWif, actions),
+			(error) => {
+				assert.ok(error instanceof PayKeyTransferIncompleteError);
+				assert.deepEqual(
+					error.left.map((item) => item.outpoint),
+					[op(1), op(2)],
+				);
+				assert.ok(error.message.includes(tokenId));
+				assert.match(error.message, /amount is unknown/);
+				return true;
+			},
+		);
+		assert.deepEqual(calls, []);
+		assert.deepEqual(store.get("bsv21"), [returned, unreadable]);
+		assert.deepEqual(store.get("default"), [fees]);
+	});
+
+	it("keeps BSV when a token send returns a txid but leaves an output behind", async () => {
+		const token = output(1, { tags: [`bsv21:${tokenId}`, "amt:5"] });
+		const fees = output(2, { satoshis: 5000 });
+		const { ctx, store, remove } = fakeWallet({
+			bsv21: [token],
+			default: [fees],
+		});
+		const { actions, calls } = recordingActions(remove, store);
+
+		await assert.rejects(
+			transferPayKeyWallet(ctx, identityWif, {
+				...actions,
+				sendBsv21: async () => ({ txid: "token-send" }),
+			}),
+			(error) => {
+				assert.ok(error instanceof PayKeyTransferIncompleteError);
+				assert.deepEqual(error.transferTxids, ["token-send"]);
+				assert.deepEqual(
+					error.left.map((item) => item.outpoint),
+					[op(1)],
+				);
+				return true;
+			},
+		);
+		assert.deepEqual(calls, []);
+		assert.deepEqual(store.get("default"), [fees]);
+	});
+
+	it("names a BSV-20 output whose transfer inscription cannot be built", async () => {
+		const token = output(1, { tags: [`bsv20:${"A".repeat(33)}`, "amt:5"] });
+		const fees = output(2, { satoshis: 5000 });
+		const { ctx, store, remove } = fakeWallet({
+			bsv20: [token],
+			default: [fees],
+		});
+		const { actions, calls } = recordingActions(remove, store);
+
+		await assert.rejects(
+			transferPayKeyWallet(ctx, identityWif, actions),
+			(error) => {
+				assert.ok(error instanceof PayKeyTransferIncompleteError);
+				assert.equal(error.left[0]?.outpoint, token.outpoint);
+				assert.match(error.message, /Ticker cannot exceed 32 characters/);
+				return true;
+			},
+		);
+		assert.deepEqual(calls, []);
+		assert.deepEqual(store.get("default"), [fees]);
 	});
 
 	for (const version of ["BSV-20", "BSV-21"]) {

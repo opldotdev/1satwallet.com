@@ -372,7 +372,7 @@ export default function MigratePage() {
 				runPlan.cancel,
 				offered ?? [],
 			);
-			return audit.begin(
+			return audit.beginMigration(
 				{
 					kind: "migration",
 					chain: toolbox.chain,
@@ -389,9 +389,18 @@ export default function MigratePage() {
 					}),
 				},
 				auditIdentity,
+				toolbox.oneSatContext,
 			);
 		},
-		[audit.begin, toolbox.chain, legacy, assets, listings, auditIdentity],
+		[
+			audit.beginMigration,
+			toolbox.chain,
+			toolbox.oneSatContext,
+			legacy,
+			assets,
+			listings,
+			auditIdentity,
+		],
 	);
 
 	const runDelistOnly = useCallback(async () => {
@@ -412,6 +421,11 @@ export default function MigratePage() {
 		setError(null);
 		setProgressPercent(20);
 		setSweepProgress(null);
+		const walletListings = withoutOffered(
+			plan.cancel,
+			{ cancel: [], stay: [] },
+			cancelledEarlier.current,
+		);
 		const listedBsv21 = onlyListedTokens(assets.bsv21Tokens);
 		const listedBsv20 = onlyListedTokens(assets.bsv20Balances);
 		const returnsListed =
@@ -420,9 +434,9 @@ export default function MigratePage() {
 				tokenOutputCount(listedBsv21) +
 				tokenOutputCount(listedBsv20) >
 				0;
-		const trail = beginAudit(
+		const trail = await beginAudit(
 			{
-				cancel: plan.cancel,
+				cancel: walletListings,
 				sweepListed: returnsListed ? plan.sweepListed : [],
 				sweepOrdinals: [],
 				sweepFunding: [],
@@ -436,11 +450,18 @@ export default function MigratePage() {
 			setProgress("Cancelling listings...");
 			const cancelled = await cancelListedAssets(
 				toolbox.oneSatContext,
-				plan.cancel,
+				walletListings,
 				undefined,
 				trail.cancelled,
+				trail.cancelStarted,
 			);
+			cancelledEarlier.current.push(...(cancelled.cancelled ?? []));
 			if (!cancelled.ok) {
+				const auditedCancels = await trail.reconcileCancels();
+				cancelledEarlier.current.push(...auditedCancels);
+				if (auditedCancels.length || cancelled.txids.length) {
+					toolbox.refreshBalance();
+				}
 				console.error("[migration] listing cancel failed", cancelled.errors);
 				setSweepResult(
 					emptySweepResult({
@@ -449,7 +470,7 @@ export default function MigratePage() {
 					}),
 				);
 				const cancelError = new ListingCancelError(
-					plan.cancel.length,
+					walletListings.length,
 					cancelled.txids,
 					cancelled.errors,
 				);
@@ -502,6 +523,9 @@ export default function MigratePage() {
 			setProgressPercent(100);
 			setPhase("complete");
 		} catch (err) {
+			const auditedCancels = await trail.reconcileCancels();
+			cancelledEarlier.current.push(...auditedCancels);
+			if (auditedCancels.length) toolbox.refreshBalance();
 			trail.fail(err, partialRunResult(err));
 			reportMigrationFailure("wallet.migration.delist", err);
 			setError(err instanceof Error ? err.message : String(err));
@@ -563,7 +587,7 @@ export default function MigratePage() {
 			// Returned tokens this run waits for, and the ones it adds.
 			const owned = new Set(awaited.map((t) => t.txid));
 			const ownedTxids = () => [...owned];
-			const trail = beginAudit(
+			const trail = await beginAudit(
 				// Listings an earlier attempt cancelled aren't left open.
 				{
 					...runPlan,
@@ -643,6 +667,7 @@ export default function MigratePage() {
 					run = await runMigrationOnTarget(requireMigrationTarget(toolbox), {
 						listings: runPlan.cancel,
 						onCancelled: trail.cancelled,
+						onCancelStarted: trail.cancelStarted,
 						sweep: (target) => sweepInto(target, legacy.identityWif),
 						onStage,
 					});
@@ -665,6 +690,7 @@ export default function MigratePage() {
 						current: toolbox,
 						listings: offered ? [] : runPlan.cancel,
 						onCancelled: trail.cancelled,
+						onCancelStarted: trail.cancelStarted,
 						payKeyCancels: offered,
 						awaitTokens: awaited,
 						readPendingTokens: () => {
@@ -722,12 +748,14 @@ export default function MigratePage() {
 			} catch (err) {
 				reportMigrationFailure("wallet.migration.run", err);
 				const partial = partialRunResult(err);
+				const auditedCancels = await trail.reconcileCancels();
 				trail.fail(err, partial);
 				if (partial) setSweepResult(emptySweepResult(partial));
 				setListingOffer(listingCancelOffer(err));
 				cancelledEarlier.current = [
 					...cancelledEarlier.current,
 					...cancelledListingOutpoints(err),
+					...auditedCancels,
 				];
 				const pending = unconfirmedTokenReturns(err);
 				if (pending) pendingTokens.update(ownedTxids(), pending);

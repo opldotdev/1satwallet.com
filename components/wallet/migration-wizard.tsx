@@ -314,7 +314,7 @@ export function MigrationWizard() {
 				runPlan.cancel,
 				offered ?? [],
 			);
-			return audit.begin(
+			return audit.beginMigration(
 				{
 					kind: "migration",
 					chain: toolbox.chain,
@@ -330,11 +330,13 @@ export function MigrationWizard() {
 					}),
 				},
 				auditIdentity,
+				toolbox.oneSatContext,
 			);
 		},
 		[
-			audit.begin,
+			audit.beginMigration,
 			toolbox.chain,
+			toolbox.oneSatContext,
 			legacyPayAddress,
 			legacyOrdAddress,
 			assets,
@@ -389,7 +391,7 @@ export function MigrationWizard() {
 			// Returned tokens this run waits for, and the ones it adds.
 			const owned = new Set(awaited.map((t) => t.txid));
 			const ownedTxids = () => [...owned];
-			const trail = beginAudit(
+			const trail = await beginAudit(
 				// Listings an earlier attempt cancelled aren't left open.
 				{
 					...runPlan,
@@ -428,6 +430,7 @@ export function MigrationWizard() {
 					current: toolbox,
 					listings: offered ? [] : runPlan.cancel,
 					onCancelled: trail.cancelled,
+					onCancelStarted: trail.cancelStarted,
 					payKeyCancels: offered,
 					awaitTokens: awaited,
 					readPendingTokens: () => {
@@ -536,12 +539,14 @@ export function MigrationWizard() {
 			} catch (err) {
 				reportMigrationFailure("wallet.migration.run", err);
 				const partial = partialRunResult(err);
+				const auditedCancels = await trail.reconcileCancels();
 				trail.fail(err, partial);
 				if (partial) setSweepResult(emptySweepResult(partial));
 				setListingOffer(listingCancelOffer(err));
 				cancelledEarlier.current = [
 					...cancelledEarlier.current,
 					...cancelledListingOutpoints(err),
+					...auditedCancels,
 				];
 				const pending = unconfirmedTokenReturns(err);
 				if (pending) pendingTokens.update(ownedTxids(), pending);
@@ -592,8 +597,12 @@ export function MigrationWizard() {
 		setError(null);
 		setProgress("Cancelling listings...");
 		setProgressPercent(20);
-		const walletListings = listings.filter((item) => item.source === "wallet");
-		const trail = beginAudit(
+		const walletListings = withoutOffered(
+			listings.filter((item) => item.source === "wallet"),
+			{ cancel: [], stay: [] },
+			cancelledEarlier.current,
+		);
+		const trail = await beginAudit(
 			{
 				cancel: walletListings,
 				sweepListed: [],
@@ -611,6 +620,7 @@ export function MigrationWizard() {
 				walletListings,
 				undefined,
 				trail.cancelled,
+				trail.cancelStarted,
 			);
 			const result = emptySweepResult({ cancelTxids });
 			trail.finish(result);
@@ -622,6 +632,14 @@ export function MigrationWizard() {
 		} catch (err) {
 			reportMigrationFailure("wallet.migration.delist", err);
 			const partial = partialRunResult(err);
+			const auditedCancels = await trail.reconcileCancels();
+			cancelledEarlier.current.push(
+				...cancelledListingOutpoints(err),
+				...auditedCancels,
+			);
+			if (auditedCancels.length || partial?.cancelTxids.length) {
+				toolbox.refreshBalance();
+			}
 			trail.fail(err, partial);
 			if (partial) setSweepResult(emptySweepResult(partial));
 			setError(err instanceof Error ? err.message : String(err));
