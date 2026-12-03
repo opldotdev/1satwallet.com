@@ -1,8 +1,9 @@
 "use client";
 
-import type { OneSatContext } from "@1sat/actions";
-import { normalizeOutpoint } from "@1sat/types";
-import { PrivateKey } from "@bsv/sdk";
+import { type OneSatContext, ORDINALS_BASKET } from "@1sat/actions";
+import { BSV21, OrdLockV2 } from "@1sat/templates";
+import { normalizeOutpoint, parseOutpoint } from "@1sat/types";
+import { type LockingScript, OP, PrivateKey, Transaction } from "@bsv/sdk";
 import { useCallback, useState } from "react";
 import { deriveIdentityKey, type Keys } from "@/lib/keys";
 import type {
@@ -21,7 +22,11 @@ import {
 	memorySweepAuditStore,
 	sweepAuditStore,
 } from "@/lib/sweep-audit/store";
-import { readHoldings } from "@/lib/wallet/pay-key-transfer";
+import type { ReturnedToken } from "@/lib/wallet/first-run-migration";
+import {
+	type PayKeyListing,
+	readHoldings,
+} from "@/lib/wallet/pay-key-transfer";
 
 /**
  * The public identity key a wallet's sweep records are kept under: its
@@ -79,18 +84,77 @@ export function migrationAuditSources(addresses: {
 	return sources;
 }
 
+function tokenListing(
+	outpoint: string,
+	script?: LockingScript,
+): PayKeyListing | undefined {
+	const token = script && BSV21.decode(script)?.tokenData;
+	if (token?.op === "transfer") {
+		return {
+			outpoint,
+			basket: ORDINALS_BASKET,
+			id: outpoint,
+			token: "bsv21",
+			tokenId: token.id,
+		};
+	}
+}
+
 export function listingCancelLookup(
 	ctx: OneSatContext,
 	walletKey?: string,
 ): CancelSpendLookup {
-	return async (outpoint, cancelWalletKey) => {
+	const readTx = async (txid: string) => {
+		try {
+			const raw = await ctx.services?.beef?.getRawTx(txid);
+			if (!raw) return;
+			const tx = Transaction.fromBinary(Array.from(raw));
+			if (tx.id("hex") === txid) return tx;
+		} catch {
+			// Retry on the next reconciliation.
+		}
+	};
+	return async (outpoint, cancelWalletKey, tokenReturn) => {
 		const txo = ctx.services?.txo;
-		const spend = txo && (await txo.getSpend(outpoint).catch(() => undefined));
-		if (spend) return spend;
+		const { txid, vout } = parseOutpoint(outpoint);
+		const unknownSpend = async () => {
+			// Check the source inscription for checkpoints saved without listing details.
+			const listing =
+				tokenReturn ??
+				tokenListing(
+					outpoint,
+					(await readTx(txid))?.outputs[vout]?.lockingScript,
+				);
+			return {
+				spendUnknown: true as const,
+				...(listing && { tokenReturn: listing }),
+			};
+		};
+		const spend =
+			(await txo?.getSpend(outpoint).catch(() => null)) ||
+			(await txo?.get(outpoint, { spend: true }).catch(() => null))?.spend;
+		if (spend) {
+			const tx = await readTx(spend);
+			const unlock = tx?.inputs.find(
+				(input) =>
+					input.sourceTXID === txid && input.sourceOutputIndex === vout,
+			)?.unlockingScript;
+			if (!tx || !unlock) return unknownSpend();
+			// A v1 cancel is <signature> <public key> OP_1.
+			const [signature, key, branch] = unlock.chunks;
+			const v1Cancel =
+				unlock.chunks.length === 3 &&
+				signature?.data?.length &&
+				(key?.data?.length === 33 || key?.data?.length === 65) &&
+				branch?.op === OP.OP_1;
+			if (!v1Cancel && !OrdLockV2.isCancel(unlock))
+				return { otherSpendTxid: spend };
 
-		const indexed =
-			txo && (await txo.get(outpoint, { spend: true }).catch(() => null));
-		if (indexed?.spend) return indexed.spend;
+			return {
+				txid: spend,
+				tokenReturn: tokenListing(outpoint, tx.outputs[0]?.lockingScript),
+			};
+		}
 
 		// This outpoint was in the wallet when it was submitted for cancel.
 		// Check the same wallet root so a re-root cannot look like a spend.
@@ -100,7 +164,7 @@ export function listingCancelLookup(
 				holdings &&
 				!holdings.some((h) => normalizeOutpoint(h.output.outpoint) === outpoint)
 			) {
-				return null;
+				return unknownSpend();
 			}
 		}
 	};
@@ -146,21 +210,24 @@ export function useSweepAudit() {
 			init: Omit<SweepAuditInit, "identityKey">,
 			identityKey: string | null,
 			ctx: OneSatContext | null,
+			saveTokenReturn?: (token: ReturnedToken) => boolean,
 		) => {
-			if (!ctx) return begin(init, identityKey);
+			if (!ctx) return { ...begin(init, identityKey), blockedTokenCancels: [] };
 			const root = await ctx.wallet
 				.getPublicKey({ identityKey: true })
 				.catch(() => null);
 			const walletKey = root?.publicKey;
 			const lookup = listingCancelLookup(ctx, walletKey);
 			const run = begin(init, identityKey, { walletKey, lookup });
+			let blockedTokenCancels: string[] = [];
 			if (identityKey) {
 				try {
-					await recoverSweepAuditCancels(
+					blockedTokenCancels = await recoverSweepAuditCancels(
 						sweepAuditStore(),
 						identityKey,
 						init.chain,
 						lookup,
+						saveTokenReturn,
 					);
 				} catch (error) {
 					console.error(
@@ -170,7 +237,7 @@ export function useSweepAudit() {
 					setSaveError(SWEEP_AUDIT_SAVE_ERROR);
 				}
 			}
-			return run;
+			return { ...run, blockedTokenCancels };
 		},
 		[begin],
 	);

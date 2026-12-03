@@ -39,6 +39,7 @@ import {
 	offeredListings,
 	type PayKeyCancelPlan,
 	partialRunResult,
+	type ReturnedToken,
 	runFirstRunMigration,
 	tokenGroupsWithoutOffered,
 	unconfirmedTokenReturns,
@@ -306,6 +307,7 @@ export function MigrationWizard() {
 			runPlan: AuditPlan,
 			skippedReason?: string,
 			offered?: readonly ListedAsset[],
+			saveTokenReturn?: (token: ReturnedToken) => boolean,
 		) => {
 			// Listings the offer names that the cached inventory missed still
 			// count as found.
@@ -331,6 +333,7 @@ export function MigrationWizard() {
 				},
 				auditIdentity,
 				toolbox.oneSatContext,
+				saveTokenReturn,
 			);
 		},
 		[
@@ -373,12 +376,11 @@ export function MigrationWizard() {
 			// Pay-key listings cancelled here or by an earlier attempt move with
 			// the transfer; the legacy sweep skips them in every input.
 			const skip: PayKeyCancelPlan = offered ?? { cancel: [], stay: [] };
-			const awaited = pendingTokens.read();
 			const earlier = [
 				...cancelledEarlier.current,
-				...awaited.map((t) => t.listing.outpoint),
+				...pendingTokens.read().map((t) => t.listing.outpoint),
 			];
-			const runPlan = {
+			const makeRunPlan = () => ({
 				...plan,
 				cancel: offered
 					? offeredCancels(offered)
@@ -386,17 +388,14 @@ export function MigrationWizard() {
 				sweepListed: withoutOffered(plan.sweepListed, skip, earlier),
 				sweepBsv21: tokenGroupsWithoutOffered(plan.sweepBsv21, skip, earlier),
 				sweepBsv20: tokenGroupsWithoutOffered(plan.sweepBsv20, skip, earlier),
-			};
-			const ordinalsToSweep = withoutOffered(sweepOrdinals, skip, earlier);
-			// Returned tokens this run waits for, and the ones it adds.
-			const owned = new Set(awaited.map((t) => t.txid));
-			const ownedTxids = () => [...owned];
+			});
+			const auditPlan = makeRunPlan();
 			const trail = await beginAudit(
 				// Listings an earlier attempt cancelled aren't left open.
 				{
-					...runPlan,
+					...auditPlan,
 					cancel: mergeListingsByOutpoint(
-						runPlan.cancel,
+						auditPlan.cancel,
 						earlier.map((outpoint) => ({
 							outpoint,
 							id: null,
@@ -406,9 +405,24 @@ export function MigrationWizard() {
 				},
 				undefined,
 				offered ? offeredListings(offered) : undefined,
+				(token) => {
+					earlier.push(token.listing.outpoint);
+					return pendingTokens.update([token.txid], [token]);
+				},
 			);
 
+			const runPlan = makeRunPlan();
+			const ordinalsToSweep = withoutOffered(sweepOrdinals, skip, earlier);
+			const awaited = pendingTokens.read();
+			const owned = new Set(awaited.map((t) => t.txid));
+			const ownedTxids = () => [...owned];
+
 			try {
+				if (trail.blockedTokenCancels.length > 0) {
+					throw new Error(
+						`Could not recover the token returns for ${trail.blockedTokenCancels.join(", ")}. Try again before moving assets.`,
+					);
+				}
 				setProgress("Deriving identity key...");
 				setProgressPercent(10);
 				const identityKey = deriveIdentityKey(

@@ -351,7 +351,7 @@ export async function cancelPayKeyListings(
 	listings: readonly PayKeyListing[],
 	actions: PayKeyCancelActions = canonicalPayKeyCancelActions,
 	onCancelled?: (done: { listing: PayKeyListing; txid: string }) => boolean,
-	onCancelStarted?: (outpoint: string) => void,
+	onCancelStarted?: (outpoint: string, listing: PayKeyListing) => void,
 ): Promise<{
 	txids: string[];
 	errors: string[];
@@ -368,7 +368,7 @@ export async function cancelPayKeyListings(
 			failure = "this version can't cancel token listings";
 		} else {
 			try {
-				onCancelStarted?.(listing.outpoint);
+				onCancelStarted?.(listing.outpoint, listing);
 				const result = await cancel(ctx, { id: listing.id });
 				// The SDK returns a thrown error's text, so a decline arrives here too.
 				if (result.error) failure = cancelFailureReason(result.error);
@@ -615,8 +615,12 @@ export interface FirstRunMigrationDeps extends ReRootDeps {
 	current: Parameters<typeof requireMigrationTarget>[0];
 	listings: ListedAsset[];
 	cancelListings?: CancelListings;
-	onCancelled?: (txid: string, outpoint: string) => void;
-	onCancelStarted?: (outpoint: string) => void;
+	onCancelled?: (
+		txid: string,
+		outpoint: string,
+		keepTokenReturn?: boolean,
+	) => void;
+	onCancelStarted?: (outpoint: string, listing?: PayKeyListing) => void;
 	/**
 	 * The person chose "Cancel listings and continue": these pay-key listings
 	 * are cancelled right before the transfer. Unset on a normal run.
@@ -778,12 +782,16 @@ async function firstRunSteps(
 				deps.payKeyCancelActions,
 				(c) => {
 					done.cancelledOutpoints.push(c.listing.outpoint);
-					deps.onCancelled?.(c.txid, c.listing.outpoint);
 					if (c.listing.token === "bsv21") {
 						done.unconfirmedTokens.push(c);
 						unsaved =
 							deps.savePendingTokens?.([...done.unconfirmedTokens]) === false;
 					}
+					deps.onCancelled?.(
+						c.txid,
+						c.listing.outpoint,
+						unsaved || (c.listing.token === "bsv21" && !deps.savePendingTokens),
+					);
 					return !unsaved;
 				},
 				deps.onCancelStarted,

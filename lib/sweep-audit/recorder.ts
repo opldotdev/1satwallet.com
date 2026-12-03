@@ -2,6 +2,7 @@ import { normalizeOutpoint } from "@1sat/types";
 import {
 	createSweepAuditRecord,
 	finishSweepAudit,
+	type ListingCancelCheckpoint,
 	type SweepAuditInit,
 	type SweepAuditRecord,
 	withSweepProgress,
@@ -13,6 +14,8 @@ import {
 	type SweepProgress,
 	type SweepResult,
 } from "@/lib/sweep-migration";
+import type { ReturnedToken } from "@/lib/wallet/first-run-migration";
+import type { PayKeyListing } from "@/lib/wallet/pay-key-transfer";
 
 /** Runs this page is running now; any other "running" record was interrupted. */
 const runningHere = new Set<string>();
@@ -30,9 +33,9 @@ export interface SweepAuditRun {
 	record(): SweepAuditRecord;
 	/** A run stage before the sweep (cancel, transfer, persist, reroot...) */
 	stage(stage: string): void;
-	cancelStarted(outpoint: string): void;
+	cancelStarted(outpoint: string, listing?: PayKeyListing): void;
 	/** A listing cancel just broadcast. */
-	cancelled(txid: string, outpoint?: string): void;
+	cancelled(txid: string, outpoint?: string, keepTokenReturn?: boolean): void;
 	/** Resolve a cancel whose wallet response never arrived. */
 	reconcileCancels(): Promise<string[]>;
 	/** The sweep's progress; saved when steps, txids or errors change */
@@ -56,31 +59,38 @@ export interface SweepAuditDeps {
 	onSaveError?: (message: string, error: unknown) => void;
 }
 
-/** undefined means a spend was not established, null means spent with no txid. */
+/** Undefined means a spend was not established. */
 export type CancelSpendLookup = (
 	outpoint: string,
 	cancelWalletKey?: string,
-) => Promise<string | null | undefined>;
+	tokenReturn?: PayKeyListing,
+) => Promise<
+	| { txid: string; tokenReturn?: PayKeyListing }
+	| { otherSpendTxid: string }
+	| { spendUnknown: true; tokenReturn?: PayKeyListing }
+	| undefined
+>;
 
-function withCancel(
+function withCheckpoint(
 	record: SweepAuditRecord,
-	outpoint: string | undefined,
-	txid?: string | null,
+	checkpoint: ListingCancelCheckpoint,
 ): SweepAuditRecord {
 	const checkpoints = record.listingCancels ?? [];
-	const existing = checkpoints.find((cancel) => cancel.outpoint === outpoint);
-	if (
-		outpoint &&
-		(!existing || (txid !== undefined && existing.txid !== txid))
-	) {
-		const cancel = txid === undefined ? { outpoint } : { outpoint, txid };
-		record = {
-			...record,
-			listingCancels: existing
-				? checkpoints.map((item) => (item === existing ? cancel : item))
-				: [...checkpoints, cancel],
-		};
-	}
+	const existing = checkpoints.find(
+		(item) => item.outpoint === checkpoint.outpoint,
+	);
+	return {
+		...record,
+		listingCancels: existing
+			? checkpoints.map((item) => (item === existing ? checkpoint : item))
+			: [...checkpoints, checkpoint],
+	};
+}
+
+function withCancelTxid(
+	record: SweepAuditRecord,
+	txid: string,
+): SweepAuditRecord {
 	return txid && !record.txids.cancel.includes(txid)
 		? {
 				...record,
@@ -94,10 +104,30 @@ async function resolveCancels(
 	lookup: CancelSpendLookup,
 ) {
 	let resolved = record;
-	for (const { outpoint, txid } of record.listingCancels ?? []) {
-		if (txid !== undefined) continue;
-		const spend = await lookup(outpoint, record.cancelWalletKey);
-		if (spend !== undefined) resolved = withCancel(resolved, outpoint, spend);
+	for (const checkpoint of record.listingCancels ?? []) {
+		const { outpoint, txid, otherSpendTxid, tokenReturn } = checkpoint;
+		if (txid || otherSpendTxid) continue;
+		const spend = await lookup(outpoint, record.cancelWalletKey, tokenReturn);
+		if (!spend) continue;
+		if ("txid" in spend) {
+			const listing = tokenReturn?.tokenId
+				? tokenReturn
+				: (spend.tokenReturn ?? tokenReturn);
+			resolved = withCancelTxid(
+				withCheckpoint(resolved, {
+					outpoint,
+					txid: spend.txid,
+					...(listing && { tokenReturn: listing }),
+				}),
+				spend.txid,
+			);
+		} else if (
+			"otherSpendTxid" in spend ||
+			!checkpoint.spendUnknown ||
+			(!tokenReturn && spend.tokenReturn)
+		) {
+			resolved = withCheckpoint(resolved, { outpoint, ...spend });
+		}
 	}
 	return resolved;
 }
@@ -107,30 +137,52 @@ export async function recoverSweepAuditCancels(
 	identityKey: string,
 	chain: SweepAuditInit["chain"],
 	lookup: CancelSpendLookup,
-): Promise<void> {
+	saveTokenReturn?: (token: ReturnedToken) => boolean,
+): Promise<string[]> {
 	const records = (await store.list(identityKey)).filter(
 		(record) => record.chain === chain,
 	);
 	const completed = new Set(
 		records.flatMap((record) =>
 			(record.listingCancels ?? [])
-				.filter(({ txid }) => txid !== undefined)
+				.filter(({ txid, otherSpendTxid }) => txid || otherSpendTxid)
 				.map(({ outpoint }) => outpoint),
 		),
 	);
+	const blocked = new Set<string>();
 	for (const record of records) {
 		if (runningHere.has(record.id)) continue;
-		const resolved = await resolveCancels(
+		let resolved = await resolveCancels(
 			record,
-			async (outpoint, walletKey) => {
+			async (outpoint, walletKey, tokenReturn) => {
 				if (completed.has(outpoint)) return;
-				const spend = await lookup(outpoint, walletKey);
-				if (spend !== undefined) completed.add(outpoint);
+				const spend = await lookup(outpoint, walletKey, tokenReturn);
+				if (spend && !("spendUnknown" in spend)) completed.add(outpoint);
 				return spend;
 			},
 		);
+		if (saveTokenReturn) {
+			for (const {
+				outpoint,
+				txid,
+				spendUnknown,
+				tokenReturn,
+			} of resolved.listingCancels ?? []) {
+				if (!tokenReturn) continue;
+				if (txid && saveTokenReturn({ listing: tokenReturn, txid })) {
+					// The next run can now find the return in pending token storage.
+					resolved = withCheckpoint(resolved, { outpoint, txid });
+				} else if (
+					txid ||
+					((spendUnknown || txid === null) && !completed.has(outpoint))
+				) {
+					blocked.add(outpoint);
+				}
+			}
+		}
 		if (resolved !== record) await store.put(resolved);
 	}
+	return [...blocked];
 }
 
 /**
@@ -192,20 +244,39 @@ export function startSweepAudit(
 			current = withSweepStage(current, stage, now());
 			save();
 		},
-		cancelStarted(outpoint) {
-			saveCancel(withCancel(current, normalizeOutpoint(outpoint)));
-		},
-		cancelled(txid, outpoint) {
+		cancelStarted(outpoint, listing) {
+			outpoint = normalizeOutpoint(outpoint);
+			if (current.listingCancels?.some((item) => item.outpoint === outpoint))
+				return;
 			saveCancel(
-				withCancel(current, outpoint && normalizeOutpoint(outpoint), txid),
+				withCheckpoint(current, {
+					outpoint,
+					...(listing?.token === "bsv21" && { tokenReturn: listing }),
+				}),
 			);
+		},
+		cancelled(txid, outpoint, keepTokenReturn) {
+			let record = withCancelTxid(current, txid);
+			if (outpoint) {
+				outpoint = normalizeOutpoint(outpoint);
+				const tokenReturn = keepTokenReturn
+					? current.listingCancels?.find((item) => item.outpoint === outpoint)
+							?.tokenReturn
+					: undefined;
+				record = withCheckpoint(record, {
+					outpoint,
+					txid,
+					...(tokenReturn && { tokenReturn }),
+				});
+			}
+			saveCancel(record);
 		},
 		async reconcileCancels() {
 			if (deps.lookupCancel) {
 				saveCancel(await resolveCancels(current, deps.lookupCancel));
 			}
 			return (current.listingCancels ?? [])
-				.filter((cancel) => cancel.txid !== undefined)
+				.filter((cancel) => cancel.txid)
 				.map((cancel) => cancel.outpoint);
 		},
 		progress(progress) {

@@ -6,6 +6,7 @@ import type {
 	SweepResult,
 	SweepStepState,
 } from "@/lib/sweep-migration";
+import type { PayKeyListing } from "@/lib/wallet/pay-key-transfer";
 
 /*
  * The audit record of one sweep run, kept in this browser so the user can
@@ -80,8 +81,11 @@ export interface SweepAuditTxids {
 
 export interface ListingCancelCheckpoint {
 	outpoint: string;
-	/** Absent while pending, null when spent but the txid is unknown. */
+	/** Confirmed cancel txid. Older records used null for an unknown spend. */
 	txid?: string | null;
+	spendUnknown?: true;
+	otherSpendTxid?: string;
+	tokenReturn?: PayKeyListing;
 }
 
 export interface SweepAuditRecord {
@@ -484,11 +488,18 @@ export function sweepAuditReportText(
 		record.listingCancels?.filter((cancel) => !cancel.txid) ?? [];
 	if (pendingOrUnknown.length > 0) {
 		section("Listing cancels");
-		for (const { outpoint, txid } of pendingOrUnknown) {
+		for (const {
+			outpoint,
+			txid,
+			spendUnknown,
+			otherSpendTxid,
+		} of pendingOrUnknown) {
 			lines.push(
-				txid === null
-					? `- ${outpoint}: cancelled, txid unknown`
-					: `- cancel started for ${outpoint}`,
+				otherSpendTxid
+					? `- ${outpoint}: listing spent by ${otherSpendTxid} (not a cancel)`
+					: spendUnknown || txid === null
+						? `- ${outpoint}: listing spent, txid unknown`
+						: `- cancel started for ${outpoint}`,
 			);
 		}
 	}

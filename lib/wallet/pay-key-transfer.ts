@@ -131,12 +131,14 @@ export class PayKeyTransferIncompleteError extends Error {
 		transferTxids: string[],
 		errors: string[],
 		feeBalanceKept = false,
+		inventoryError?: { message: string; cause: unknown },
 	) {
 		super(
-			describeLeft(left, transferTxids) +
+			(inventoryError?.message ?? describeLeft(left, transferTxids)) +
 				(feeBalanceKept
 					? " The BSV fee balance was left in place so you can retry."
 					: ""),
+			{ cause: inventoryError?.cause },
 		);
 		this.name = "PayKeyTransferIncompleteError";
 		this.left = left;
@@ -615,9 +617,19 @@ export async function transferPayKeyWallet(
 
 	// A successful send can still leave outputs in the wallet, for example
 	// when the BSV-21 overlay accepts only some of a group's inputs.
-	const beforeBsv = (await readHoldings(ctx.wallet, false)).filter(
-		(h) => h.kind !== "bsv" || isListed(h.output),
-	);
+	const beforeBsv = (
+		await readHoldings(ctx.wallet, false).catch((cause: unknown) => {
+			const reason = cause instanceof Error ? cause.message : String(cause);
+			const message = `Could not check the wallet before moving BSV: ${reason}`;
+			throw new PayKeyTransferIncompleteError(
+				[],
+				txids,
+				[...errors, message],
+				true,
+				{ message, cause },
+			);
+		})
+	).filter((h) => h.kind !== "bsv" || isListed(h.output));
 	const blocked = new Map(
 		holdings
 			.filter((h) => failedReason.has(h.output.outpoint))

@@ -157,7 +157,7 @@ export function checkpointedSweepAuditStore(
 		);
 		for (const cancel of checkpoint.listingCancels ?? []) {
 			const savedCancel = cancels.get(cancel.outpoint);
-			if (savedCancel?.txid === undefined || cancel.txid) {
+			if (!savedCancel?.txid && !savedCancel?.otherSpendTxid) {
 				cancels.set(cancel.outpoint, cancel);
 			}
 		}
@@ -189,7 +189,13 @@ export function checkpointedSweepAuditStore(
 					record.listingCancels?.some(
 						(saved) =>
 							saved.outpoint === pending.outpoint &&
-							(pending.txid === undefined || saved.txid === pending.txid),
+							(!pending.txid || saved.txid === pending.txid) &&
+							(!pending.otherSpendTxid ||
+								saved.otherSpendTxid === pending.otherSpendTxid) &&
+							(!pending.tokenReturn ||
+								saved.tokenReturn ||
+								saved.txid ||
+								saved.otherSpendTxid),
 					),
 				)
 			) {

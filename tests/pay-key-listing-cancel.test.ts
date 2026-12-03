@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { cancelTokenListing, type OneSatContext } from "@1sat/actions";
 import type { OneSatServices } from "@1sat/client";
+import { BSV21 } from "@1sat/templates";
 import { ORDLOCK_V2_TAG } from "@1sat/types";
 import {
 	PrivateKey,
+	Transaction,
+	UnlockingScript,
 	Utils,
 	type WalletInterface,
 	type WalletOutput,
@@ -13,8 +16,12 @@ import {
 	beginMigrationRun,
 	endMigrationRun,
 } from "@/lib/hooks/use-pending-token-returns";
-import { startSweepAudit } from "@/lib/sweep-audit/recorder";
+import {
+	recoverSweepAuditCancels,
+	startSweepAudit,
+} from "@/lib/sweep-audit/recorder";
 import { memorySweepAuditStore } from "@/lib/sweep-audit/store";
+import { listingCancelLookup } from "@/lib/sweep-audit/use-sweep-audit";
 import { emptySweepResult } from "@/lib/sweep-migration";
 import {
 	cancelledListingOutpoints,
@@ -28,6 +35,7 @@ import {
 	type PayKeyCancelActions,
 	partialRunResult,
 	planPayKeyCancels,
+	type ReturnedToken,
 	runFirstRunMigration,
 	tokenGroupsWithoutOffered,
 	unconfirmedTokenReturns,
@@ -290,7 +298,7 @@ describe("cancel listings and continue (first run)", () => {
 				token: async (ctx, input) => {
 					assert.deepEqual(trail.record().listingCancels, [
 						{ outpoint: op(2), txid: "cancel-ord" },
-						{ outpoint: op(3) },
+						{ outpoint: op(3), tokenReturn: offer.plan.cancel[1] },
 					]);
 					assert.ok(cancelActions.token);
 					return cancelActions.token(ctx, input);
@@ -529,6 +537,147 @@ describe("cancel listings and continue (first run)", () => {
 		);
 		// The token listing is still open, so nothing moves.
 		assert.deepEqual(events.slice(before), ["cancel ordinal ord-2"]);
+	});
+
+	it("recovers an interrupted token cancel and waits for its overlay return", async () => {
+		const source = new Transaction();
+		const tokenScript = BSV21.transfer(tokenId, 5n).lock();
+		source.addOutput({ satoshis: 1, lockingScript: tokenScript });
+		const sourceId = source.id("hex");
+		const listingOutpoint = `${sourceId}.0`;
+		const { deps, ctx, cancelActions, events, remove } = setup({
+			"1sat": [output(1), { ...listedToken(), outpoint: listingOutpoint }],
+		});
+		const offer = listingCancelOffer(await firstAttempt(deps));
+		assert.ok(offer);
+		const store = memorySweepAuditStore();
+		const root = payKey.toPublicKey().toString();
+		const trail = startSweepAudit(
+			{
+				identityKey: IDENTITY,
+				kind: "migration",
+				chain: "test",
+				app: { version: "0.0.1", commit: "test" },
+				sources: [],
+				destination: "This wallet",
+				scan: [],
+				planLeftBehind: [],
+			},
+			{ store, cancelWalletKey: root },
+		);
+		const spend = new Transaction();
+		spend.addInput({
+			sourceTXID: sourceId,
+			sourceOutputIndex: 0,
+			unlockingScript: UnlockingScript.fromASM(
+				`6f6c323a63616e63656c 30 ${root} OP_1`,
+			),
+		});
+		spend.addOutput({ satoshis: 1, lockingScript: tokenScript });
+		const txid = spend.id("hex");
+		const interrupted = await firstAttempt({
+			...deps,
+			payKeyCancels: offer.plan,
+			payKeyCancelActions: {
+				...cancelActions,
+				token: async () => {
+					remove([listingOutpoint]);
+					throw new Error("cancel response lost");
+				},
+			},
+			onCancelStarted: trail.cancelStarted,
+			onCancelled: trail.cancelled,
+		});
+		assert.deepEqual(trail.record().txids.cancel, []);
+		assert.equal(
+			trail.record().listingCancels?.[0].tokenReturn?.tokenId,
+			tokenId,
+		);
+		trail.fail(interrupted);
+		await trail.flushed();
+		// Older checkpoints did not include the token listing details.
+		await store.put({
+			...trail.record(),
+			listingCancels: [{ outpoint: listingOutpoint, txid: null }],
+		});
+
+		let indexed = false;
+		const lookup = listingCancelLookup(
+			{
+				...ctx,
+				services: {
+					txo: {
+						getSpend: async () => (indexed ? txid : null),
+						get: async () => ({}),
+					},
+					beef: {
+						getRawTx: async (id: string) =>
+							Uint8Array.from((id === sourceId ? source : spend).toBinary()),
+					},
+				},
+			} as unknown as OneSatContext,
+			root,
+		);
+		const pending: ReturnedToken[] = [];
+		const recover = () =>
+			recoverSweepAuditCancels(store, IDENTITY, "test", lookup, (token) => {
+				pending.push(token);
+				return true;
+			});
+		assert.deepEqual(await recover(), [listingOutpoint]);
+		indexed = true;
+		assert.deepEqual(await recover(), []);
+		assert.deepEqual(await recover(), []);
+		assert.deepEqual(
+			pending.map((token) => token.txid),
+			[txid],
+		);
+		assert.deepEqual((await store.get(IDENTITY, trail.id))?.txids.cancel, [
+			txid,
+		]);
+
+		let checks = 0;
+		await runFirstRunMigration({
+			...deps,
+			awaitTokens: pending,
+			tokenIndexWait: { tries: 2, delayMs: 0 },
+			payKeyCancelActions: {
+				...cancelActions,
+				tokenStatus: async (_ctx, id, outpoints) => {
+					assert.equal(id, tokenId);
+					assert.deepEqual(outpoints, [`${txid}.0`]);
+					assert.deepEqual(events, []);
+					return [
+						{
+							outpoint: outpoints[0],
+							state: ++checks === 1 ? "queued" : "valid",
+						},
+					];
+				},
+			},
+		});
+		assert.equal(checks, 2);
+		assert.ok(events.some((event) => event.startsWith("move ")));
+	});
+
+	it("keeps broadcast transfer txids in the audit when the pre-BSV read fails", async () => {
+		const { current, deps, events } = setup({ "1sat": [output(1)] });
+		const listOutputs = current.wallet.listOutputs;
+		current.wallet.listOutputs = async (args) => {
+			if (events.some((event) => event.startsWith("move "))) {
+				throw new Error("inventory unavailable");
+			}
+			return listOutputs(args);
+		};
+		const error = await firstAttempt(deps);
+		assert.match(
+			error instanceof Error ? error.message : "",
+			/inventory unavailable/,
+		);
+		assert.deepEqual(partialRunResult(error as Error)?.transferTxids, [
+			"move-1",
+		]);
+		assert.deepEqual(events, [`move ${op(1)}`]);
 	});
 
 	it("waits for the token overlay to index a returned token before moving", async () => {

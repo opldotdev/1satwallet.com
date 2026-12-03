@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { OneSatContext, TokenBalance } from "@1sat/actions";
 import type { IndexedOutput } from "@1sat/types";
-import { PrivateKey, type WalletInterface } from "@bsv/sdk";
+import {
+	LockingScript,
+	PrivateKey,
+	Transaction,
+	UnlockingScript,
+	type WalletInterface,
+} from "@bsv/sdk";
 import { IDBFactory } from "fake-indexeddb";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SweepAuditView } from "../components/wallet/sweep-audit-view";
@@ -46,6 +52,19 @@ const txid = (n: number) => n.toString(16).padStart(64, "0");
 const outpoint = (n: number) => `${txid(n)}.0`;
 const IDENTITY = PrivateKey.fromHex("0a".repeat(32)).toPublicKey().toString();
 const PAY_ADDRESS = "1PayAddressxxxxxxxxxxxxxxxxxxxxxxx";
+
+function listingSpend(n: number, unlock: string) {
+	const tx = new Transaction();
+	tx.addInput({
+		sourceTXID: txid(n),
+		sourceOutputIndex: 0,
+		unlockingScript: UnlockingScript.fromASM(unlock),
+	});
+	tx.addOutput({ satoshis: 1, lockingScript: LockingScript.fromASM("OP_1") });
+	return tx;
+}
+
+const cancelUnlock = `30 ${IDENTITY} OP_1`;
 
 const init = (over: Partial<SweepAuditInit> = {}): SweepAuditInit => ({
 	identityKey: IDENTITY,
@@ -507,9 +526,11 @@ describe("sweep audit recorder", () => {
 			() => storage,
 		);
 		const run = startSweepAudit(init(), { store: original });
+		const spend = listingSpend(10, cancelUnlock);
+		const spendId = spend.id("hex");
 		run.cancelStarted(outpoint(10).replace(".", "_"));
 		run.cancelStarted(outpoint(11));
-		run.cancelled(txid(21), outpoint(11));
+		run.cancelled(spendId, outpoint(11));
 		run.fail(new Error("page closed"));
 		const reopened = checkpointedSweepAuditStore(memory, () => storage);
 		const saved = await reopened.get(IDENTITY, run.id);
@@ -526,25 +547,29 @@ describe("sweep audit recorder", () => {
 				txo: {
 					getSpend: async (outpoint: string) => {
 						queried.push(outpoint);
-						return txid(21);
+						return spendId;
 					},
 				},
+				beef: { getRawTx: async () => Uint8Array.from(spend.toBinary()) },
 			},
 		} as unknown as OneSatContext);
 		await recoverSweepAuditCancels(reopened, IDENTITY, "main", lookup);
 		await recoverSweepAuditCancels(reopened, IDENTITY, "main", lookup);
 		const recovered = await reopened.get(IDENTITY, run.id);
-		assert.deepEqual(recovered?.txids.cancel, [txid(21)]);
+		assert.deepEqual(recovered?.txids.cancel, [spendId]);
 		assert.deepEqual(recovered?.listingCancels, [
-			{ outpoint: outpoint(10), txid: txid(21) },
-			{ outpoint: outpoint(11), txid: txid(21) },
+			{ outpoint: outpoint(10), txid: spendId },
+			{ outpoint: outpoint(11), txid: spendId },
 		]);
 		assert.deepEqual(queried, [outpoint(10)]);
 		assert.equal(entries.size, 0);
 	});
 
-	it("records a disappeared listing with unknown txid and keeps a live listing pending", async () => {
+	it("retries an unknown spend on later reconciliation", async () => {
 		const store = memorySweepAuditStore();
+		const spend = listingSpend(10, cancelUnlock);
+		const spendId = spend.id("hex");
+		let indexed = false;
 		const lookup = listingCancelLookup(
 			{
 				services: {
@@ -552,8 +577,10 @@ describe("sweep audit recorder", () => {
 						getSpend: async () => {
 							throw new Error("unavailable");
 						},
-						get: async () => ({}),
+						get: async (listing: string) =>
+							indexed && listing === outpoint(10) ? { spend: spendId } : {},
 					},
+					beef: { getRawTx: async () => Uint8Array.from(spend.toBinary()) },
 				},
 				wallet: {
 					listOutputs: async ({ basket }: { basket: string }) => ({
@@ -574,17 +601,54 @@ describe("sweep audit recorder", () => {
 		});
 		run.cancelStarted(outpoint(10));
 		run.cancelStarted(outpoint(11));
-		assert.deepEqual(await run.reconcileCancels(), [outpoint(10)]);
+		assert.deepEqual(await run.reconcileCancels(), []);
 		run.fail(new Error("wallet response lost"));
 		await run.flushed();
 
 		const saved = await store.get(IDENTITY, run.id);
 		assert.ok(saved);
 		assert.deepEqual(saved.txids.cancel, []);
+		assert.deepEqual(saved.listingCancels?.[0], {
+			outpoint: outpoint(10),
+			spendUnknown: true,
+		});
 		const report = sweepAuditReportText(saved);
-		assert.ok(report.includes(`${outpoint(10)}: cancelled, txid unknown`));
+		assert.ok(report.includes(`${outpoint(10)}: listing spent, txid unknown`));
 		assert.ok(report.includes(`cancel started for ${outpoint(11)}`));
 		assert.equal(await lookup(outpoint(10), "different-root"), undefined);
+
+		indexed = true;
+		await recoverSweepAuditCancels(store, IDENTITY, "main", lookup);
+		const recovered = await store.get(IDENTITY, run.id);
+		assert.deepEqual(recovered?.txids.cancel, [spendId]);
+		assert.deepEqual(recovered?.listingCancels, [
+			{ outpoint: outpoint(10), txid: spendId },
+			{ outpoint: outpoint(11) },
+		]);
+	});
+
+	it("reports a purchase of the listing without recording a cancel", async () => {
+		const store = memorySweepAuditStore();
+		const spend = listingSpend(10, "deadbeef OP_0");
+		const spendId = spend.id("hex");
+		const lookup = listingCancelLookup({
+			services: {
+				txo: { getSpend: async () => spendId },
+				beef: { getRawTx: async () => Uint8Array.from(spend.toBinary()) },
+			},
+		} as unknown as OneSatContext);
+		const run = startSweepAudit(init(), { store, lookupCancel: lookup });
+		run.cancelStarted(outpoint(10));
+		assert.deepEqual(await run.reconcileCancels(), []);
+		run.fail(new Error("listing already spent"));
+		await run.flushed();
+		const saved = await store.get(IDENTITY, run.id);
+		assert.ok(saved);
+		assert.deepEqual(saved.txids.cancel, []);
+		assert.match(
+			sweepAuditReportText(saved),
+			new RegExp(`listing spent by ${spendId} \\(not a cancel\\)`),
+		);
 	});
 
 	it("saves at start and after each change; a closed tab leaves an interrupted run with its txids", async () => {
