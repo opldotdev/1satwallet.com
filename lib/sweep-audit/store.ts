@@ -157,7 +157,11 @@ export function checkpointedSweepAuditStore(
 		);
 		for (const cancel of checkpoint.listingCancels ?? []) {
 			const savedCancel = cancels.get(cancel.outpoint);
-			if (!savedCancel?.txid && !savedCancel?.otherSpendTxid) {
+			if (
+				!savedCancel?.txid &&
+				!savedCancel?.otherSpendTxid &&
+				!savedCancel?.outsideCancelTxid
+			) {
 				cancels.set(cancel.outpoint, cancel);
 			}
 		}
@@ -192,14 +196,31 @@ export function checkpointedSweepAuditStore(
 							(!pending.txid || saved.txid === pending.txid) &&
 							(!pending.otherSpendTxid ||
 								saved.otherSpendTxid === pending.otherSpendTxid) &&
+							(!pending.outsideCancelTxid ||
+								saved.outsideCancelTxid === pending.outsideCancelTxid) &&
+							(!pending.attemptLabel ||
+								saved.attemptLabel === pending.attemptLabel ||
+								saved.txid ||
+								saved.otherSpendTxid ||
+								saved.outsideCancelTxid) &&
+							(!pending.cancelFailed ||
+								saved.cancelFailed ||
+								saved.txid ||
+								saved.otherSpendTxid ||
+								saved.outsideCancelTxid) &&
 							(!pending.tokenReturn ||
 								saved.tokenReturn ||
 								saved.txid ||
-								saved.otherSpendTxid),
+								saved.otherSpendTxid ||
+								saved.outsideCancelTxid),
 					),
 				)
 			) {
-				getStorage().removeItem(key);
+				try {
+					getStorage().removeItem(key);
+				} catch {
+					// The checkpoint is already committed to IndexedDB.
+				}
 			}
 		},
 		async get(identityKey, id) {

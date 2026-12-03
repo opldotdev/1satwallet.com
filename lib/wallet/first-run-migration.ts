@@ -9,8 +9,10 @@ import { wifToHex } from "@1sat/utils";
 import { PrivateKey, type WalletInterface } from "@bsv/sdk";
 import type { SweepResult } from "@/lib/sweep-migration";
 import {
+	type CancelStarted,
 	cancelListedAssets,
 	type ListedAsset,
+	withCancelAttempt,
 } from "@/lib/wallet/migration-listings";
 import { isUserDeclinedError } from "@/lib/wallet/ordinal-actions";
 import {
@@ -84,7 +86,8 @@ export async function cancelWalletListings(
 	listings: ListedAsset[],
 	cancel: CancelListings = cancelListedAssets,
 	onCancelled?: (txid: string, outpoint: string) => void,
-	onCancelStarted?: (outpoint: string) => void,
+	onCancelStarted?: CancelStarted,
+	onCancelFailed?: (outpoint: string) => Promise<void>,
 ): Promise<string[]> {
 	if (listings.length === 0) return [];
 	const cancelled = await cancel(
@@ -93,6 +96,7 @@ export async function cancelWalletListings(
 		undefined,
 		onCancelled,
 		onCancelStarted,
+		onCancelFailed,
 	);
 	if (!cancelled.ok) {
 		console.error("[migration] listing cancel failed", cancelled.errors);
@@ -351,7 +355,11 @@ export async function cancelPayKeyListings(
 	listings: readonly PayKeyListing[],
 	actions: PayKeyCancelActions = canonicalPayKeyCancelActions,
 	onCancelled?: (done: { listing: PayKeyListing; txid: string }) => boolean,
-	onCancelStarted?: (outpoint: string, listing: PayKeyListing) => void,
+	onCancelStarted?: (
+		outpoint: string,
+		listing: PayKeyListing,
+	) => ReturnType<CancelStarted>,
+	onCancelFailed?: (outpoint: string) => Promise<void>,
 ): Promise<{
 	txids: string[];
 	errors: string[];
@@ -368,8 +376,10 @@ export async function cancelPayKeyListings(
 			failure = "this version can't cancel token listings";
 		} else {
 			try {
-				onCancelStarted?.(listing.outpoint, listing);
-				const result = await cancel(ctx, { id: listing.id });
+				const attempt = await onCancelStarted?.(listing.outpoint, listing);
+				const result = await cancel(withCancelAttempt(ctx, attempt), {
+					id: listing.id,
+				});
 				// The SDK returns a thrown error's text, so a decline arrives here too.
 				if (result.error) failure = cancelFailureReason(result.error);
 				else if (result.txid) {
@@ -394,6 +404,7 @@ export async function cancelPayKeyListings(
 			}
 		}
 		if (failure) {
+			await onCancelFailed?.(listing.outpoint);
 			return {
 				txids,
 				cancelled,
@@ -620,7 +631,11 @@ export interface FirstRunMigrationDeps extends ReRootDeps {
 		outpoint: string,
 		keepTokenReturn?: boolean,
 	) => void;
-	onCancelStarted?: (outpoint: string, listing?: PayKeyListing) => void;
+	onCancelStarted?: (
+		outpoint: string,
+		listing?: PayKeyListing,
+	) => ReturnType<CancelStarted>;
+	onCancelFailed?: (outpoint: string) => Promise<void>;
 	/**
 	 * The person chose "Cancel listings and continue": these pay-key listings
 	 * are cancelled right before the transfer. Unset on a normal run.
@@ -740,6 +755,7 @@ async function firstRunSteps(
 				deps.cancelListings,
 				deps.onCancelled,
 				deps.onCancelStarted,
+				deps.onCancelFailed,
 			);
 		} catch (error) {
 			if (error instanceof ListingCancelError) {
@@ -795,6 +811,7 @@ async function firstRunSteps(
 					return !unsaved;
 				},
 				deps.onCancelStarted,
+				deps.onCancelFailed,
 			);
 			done.cancelTxids = [...done.cancelTxids, ...cancelled.txids];
 			if (cancelled.errors.length > 0) {
@@ -910,7 +927,8 @@ export async function runMigrationOnTarget(
 		listings: ListedAsset[];
 		cancelListings?: CancelListings;
 		onCancelled?: (txid: string, outpoint: string) => void;
-		onCancelStarted?: (outpoint: string) => void;
+		onCancelStarted?: CancelStarted;
+		onCancelFailed?: (outpoint: string) => Promise<void>;
 		sweep: (target: MigrationTarget) => Promise<SweepResult | null>;
 		onStage?: (stage: "cancel" | "sweep") => void;
 	},
@@ -924,6 +942,7 @@ export async function runMigrationOnTarget(
 			deps.cancelListings,
 			deps.onCancelled,
 			deps.onCancelStarted,
+			deps.onCancelFailed,
 		);
 	}
 	deps.onStage?.("sweep");

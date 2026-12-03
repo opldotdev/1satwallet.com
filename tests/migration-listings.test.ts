@@ -163,6 +163,7 @@ describe("migration listing plan", () => {
 			},
 			(outpoint) => {
 				events.push(`started ${outpoint}`);
+				return undefined;
 			},
 		);
 		assert.equal(partial.ok, false);

@@ -12,6 +12,7 @@ import type {
 	SweepAuditSource,
 } from "@/lib/sweep-audit/record";
 import {
+	CANCEL_CHECKPOINT_SAVE_ERROR,
 	type CancelSpendLookup,
 	recoverSweepAuditCancels,
 	SWEEP_AUDIT_SAVE_ERROR,
@@ -114,7 +115,7 @@ export function listingCancelLookup(
 			// Retry on the next reconciliation.
 		}
 	};
-	return async (outpoint, cancelWalletKey, tokenReturn) => {
+	return async (outpoint, cancelWalletKey, tokenReturn, attemptLabel) => {
 		const txo = ctx.services?.txo;
 		const { txid, vout } = parseOutpoint(outpoint);
 		const unknownSpend = async () => {
@@ -150,9 +151,21 @@ export function listingCancelLookup(
 			if (!v1Cancel && !OrdLockV2.isCancel(unlock))
 				return { otherSpendTxid: spend };
 
+			let matchesAttempt = false;
+			if (attemptLabel && walletKey && walletKey === cancelWalletKey) {
+				try {
+					const { actions } = await ctx.wallet.listActions({
+						labels: [attemptLabel],
+					});
+					matchesAttempt = actions.some((action) => action.txid === spend);
+				} catch {
+					return unknownSpend();
+				}
+			}
 			return {
 				txid: spend,
 				tokenReturn: tokenListing(outpoint, tx.outputs[0]?.lockingScript),
+				matchesAttempt,
 			};
 		}
 
@@ -192,7 +205,7 @@ export function useSweepAudit() {
 				);
 				setSaveError(SWEEP_AUDIT_SAVE_ERROR);
 			}
-			return startSweepAudit(
+			const run = startSweepAudit(
 				{ ...init, identityKey: identityKey ?? "unknown" },
 				{
 					store: identityKey ? sweepAuditStore() : memorySweepAuditStore(),
@@ -202,6 +215,14 @@ export function useSweepAudit() {
 					onSaveError: (message) => setSaveError(message),
 				},
 			);
+			return identityKey
+				? run
+				: {
+						...run,
+						cancelStarted: async () => {
+							throw new Error(CANCEL_CHECKPOINT_SAVE_ERROR);
+						},
+					};
 		},
 		[],
 	);

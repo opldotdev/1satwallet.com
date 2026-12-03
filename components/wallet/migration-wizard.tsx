@@ -445,6 +445,7 @@ export function MigrationWizard() {
 					listings: offered ? [] : runPlan.cancel,
 					onCancelled: trail.cancelled,
 					onCancelStarted: trail.cancelStarted,
+					onCancelFailed: trail.cancelFailed,
 					payKeyCancels: offered,
 					awaitTokens: awaited,
 					readPendingTokens: () => {
@@ -635,6 +636,7 @@ export function MigrationWizard() {
 				undefined,
 				trail.cancelled,
 				trail.cancelStarted,
+				trail.cancelFailed,
 			);
 			const result = emptySweepResult({ cancelTxids });
 			trail.finish(result);

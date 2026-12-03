@@ -12,6 +12,7 @@ import {
 	type WalletInterface,
 	type WalletOutput,
 } from "@bsv/sdk";
+import { IDBFactory } from "fake-indexeddb";
 import {
 	beginMigrationRun,
 	endMigrationRun,
@@ -20,11 +21,16 @@ import {
 	recoverSweepAuditCancels,
 	startSweepAudit,
 } from "@/lib/sweep-audit/recorder";
-import { memorySweepAuditStore } from "@/lib/sweep-audit/store";
+import {
+	checkpointedSweepAuditStore,
+	indexedDbSweepAuditStore,
+	memorySweepAuditStore,
+} from "@/lib/sweep-audit/store";
 import { listingCancelLookup } from "@/lib/sweep-audit/use-sweep-audit";
 import { emptySweepResult } from "@/lib/sweep-migration";
 import {
 	cancelledListingOutpoints,
+	cancelPayKeyListings,
 	canonicalPayKeyCancelActions,
 	ListingCancelError,
 	listingCancelOffer,
@@ -41,6 +47,7 @@ import {
 	unconfirmedTokenReturns,
 	withoutOffered,
 } from "@/lib/wallet/first-run-migration";
+import { withLegacyBasketReads } from "@/lib/wallet/legacy-baskets";
 import { listedFromWallet } from "@/lib/wallet/migration-listings";
 import {
 	type PayKeyTransferActions,
@@ -290,15 +297,23 @@ describe("cancel listings and continue (first run)", () => {
 			payKeyCancelActions: {
 				...cancelActions,
 				ordinal: async (ctx, input) => {
+					const attemptLabel = trail.record().listingCancels?.[0].attemptLabel;
+					assert.ok(attemptLabel);
 					assert.deepEqual(trail.record().listingCancels, [
-						{ outpoint: op(2) },
+						{ outpoint: op(2), attemptLabel },
 					]);
 					return cancelActions.ordinal(ctx, input);
 				},
 				token: async (ctx, input) => {
+					const attemptLabel = trail.record().listingCancels?.[1].attemptLabel;
+					assert.ok(attemptLabel);
 					assert.deepEqual(trail.record().listingCancels, [
 						{ outpoint: op(2), txid: "cancel-ord" },
-						{ outpoint: op(3), tokenReturn: offer.plan.cancel[1] },
+						{
+							outpoint: op(3),
+							tokenReturn: offer.plan.cancel[1],
+							attemptLabel,
+						},
 					]);
 					assert.ok(cancelActions.token);
 					return cancelActions.token(ctx, input);
@@ -575,29 +590,19 @@ describe("cancel listings and continue (first run)", () => {
 		});
 		spend.addOutput({ satoshis: 1, lockingScript: tokenScript });
 		const txid = spend.id("hex");
-		const interrupted = await firstAttempt({
-			...deps,
-			payKeyCancels: offer.plan,
-			payKeyCancelActions: {
-				...cancelActions,
-				token: async () => {
-					remove([listingOutpoint]);
-					throw new Error("cancel response lost");
-				},
-			},
-			onCancelStarted: trail.cancelStarted,
-			onCancelled: trail.cancelled,
-		});
+		await trail.cancelStarted(listingOutpoint, offer.plan.cancel[0]);
+		remove([listingOutpoint]);
 		assert.deepEqual(trail.record().txids.cancel, []);
 		assert.equal(
 			trail.record().listingCancels?.[0].tokenReturn?.tokenId,
 			tokenId,
 		);
-		trail.fail(interrupted);
+		const interrupted = trail.record();
+		trail.fail(new Error("test page closed"));
 		await trail.flushed();
 		// Older checkpoints did not include the token listing details.
 		await store.put({
-			...trail.record(),
+			...interrupted,
 			listingCancels: [{ outpoint: listingOutpoint, txid: null }],
 		});
 
@@ -632,9 +637,12 @@ describe("cancel listings and continue (first run)", () => {
 			pending.map((token) => token.txid),
 			[txid],
 		);
-		assert.deepEqual((await store.get(IDENTITY, trail.id))?.txids.cancel, [
+		assert.deepEqual((await store.get(IDENTITY, trail.id))?.txids.cancel, []);
+		assert.equal(
+			(await store.get(IDENTITY, trail.id))?.listingCancels?.[0]
+				.outsideCancelTxid,
 			txid,
-		]);
+		);
 
 		let checks = 0;
 		await runFirstRunMigration({
@@ -1021,13 +1029,119 @@ describe("cancel listings and continue (first run)", () => {
 	});
 
 	it("runs unchanged when nothing is listed", async () => {
-		const w = setup();
+		const w = setup({
+			"p 1sat bsv20": [output(5, { tags: ["bsv20:PEPE", "amt:2"] })],
+		});
 		w.remove([op(2), op(3)]);
+		w.ctx.wallet = withLegacyBasketReads(w.ctx.wallet);
 		const run = await runFirstRunMigration(w.deps);
 		assert.deepEqual(run.cancelTxids, []);
-		assert.ok(!w.events.some((e) => e.startsWith("cancel")));
+		assert.deepEqual(w.events, [
+			`move ${op(1)}`,
+			`move ${op(5)}`,
+			"send all bsv",
+		]);
 		assert.deepEqual(w.log, ["persist", "destroy", "init", "sweep"]);
 	});
+
+	it("names every BSV-20 listing in the error and any cancel offer", async () => {
+		const blockers = [10, 11, 12, 13].map((n) =>
+			output(n, { tags: ["ordlock", "bsv20:PEPE", "amt:2"] }),
+		);
+		const { deps, add } = setup({ "1sat": blockers });
+		const error = await firstAttempt(deps);
+		assert.ok(error instanceof PayKeyTransferIncompleteError);
+		assert.equal(listingCancelOffer(error), null);
+		for (const blocker of blockers)
+			assert.ok(error.message.includes(blocker.outpoint));
+
+		add("1sat", listedOrdinal());
+		const mixed = await firstAttempt(deps);
+		const offer = listingCancelOffer(mixed);
+		assert.ok(offer);
+		for (const blocker of blockers)
+			assert.ok(offer.message.includes(blocker.outpoint));
+	});
+
+	for (const indexedDbWorks of [true, false]) {
+		it(`requires a committed checkpoint before cancel (IndexedDB works: ${indexedDbWorks})`, async () => {
+			const { ctx } = setup();
+			let labels: string[] | undefined;
+			ctx.wallet.createAction = async (args) => {
+				labels = args.labels;
+				return { txid: "cancelled" };
+			};
+			const listing = (await readPayKeyListings(ctx.wallet))[0];
+			const indexedDb = indexedDbSweepAuditStore(new IDBFactory());
+			const started = Promise.withResolvers<void>();
+			const commit = Promise.withResolvers<void>();
+			const store = checkpointedSweepAuditStore(
+				{
+					...indexedDb,
+					async put(record) {
+						if (record.listingCancels?.length) {
+							started.resolve();
+							await commit.promise;
+							if (!indexedDbWorks) throw new Error("IndexedDB unavailable");
+						}
+						await indexedDb.put(record);
+					},
+				},
+				() => {
+					throw new Error("localStorage unavailable");
+				},
+			);
+			const trail = startSweepAudit(
+				{
+					identityKey: IDENTITY,
+					kind: "migration",
+					chain: "test",
+					app: { version: "0.0.1", commit: "test" },
+					sources: [],
+					destination: "This wallet",
+					scan: [],
+					planLeftBehind: [],
+				},
+				{ store },
+			);
+			let sent = false;
+			const cancelling = cancelPayKeyListings(
+				ctx,
+				[listing],
+				{
+					ordinal: async (cancelCtx) => {
+						sent = true;
+						const saved = await indexedDb.get(IDENTITY, trail.id);
+						assert.equal(saved?.listingCancels?.[0].outpoint, listing.outpoint);
+						const label = saved?.listingCancels?.[0].attemptLabel;
+						assert.ok(label);
+						await cancelCtx.wallet.createAction({
+							description: "Cancel listing",
+							labels: ["existing"],
+						});
+						assert.deepEqual(labels, ["existing", label]);
+						return { txid: "cancelled" };
+					},
+				},
+				undefined,
+				trail.cancelStarted,
+				trail.cancelFailed,
+			);
+			await started.promise;
+			assert.equal(sent, false);
+			commit.resolve();
+			const result = await cancelling;
+			assert.equal(sent, indexedDbWorks);
+			if (indexedDbWorks) assert.deepEqual(result.txids, ["cancelled"]);
+			else
+				assert.match(
+					result.errors.join(" "),
+					/Couldn't save the listing cancel checkpoint/,
+				);
+			trail.finish(null);
+			await trail.flushed();
+		});
+	}
 
 	it("offers nothing when something other than a listing is left", async () => {
 		const { deps, remove } = setup({ lock: [output(5, { satoshis: 1000 })] });

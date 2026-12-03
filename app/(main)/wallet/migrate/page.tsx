@@ -457,6 +457,7 @@ export default function MigratePage() {
 				undefined,
 				trail.cancelled,
 				trail.cancelStarted,
+				trail.cancelFailed,
 			);
 			cancelledEarlier.current.push(...(cancelled.cancelled ?? []));
 			if (!cancelled.ok) {
@@ -684,6 +685,7 @@ export default function MigratePage() {
 						listings: runPlan.cancel,
 						onCancelled: trail.cancelled,
 						onCancelStarted: trail.cancelStarted,
+						onCancelFailed: trail.cancelFailed,
 						sweep: (target) => sweepInto(target, legacy.identityWif),
 						onStage,
 					});
@@ -707,6 +709,7 @@ export default function MigratePage() {
 						listings: offered ? [] : runPlan.cancel,
 						onCancelled: trail.cancelled,
 						onCancelStarted: trail.cancelStarted,
+						onCancelFailed: trail.cancelFailed,
 						payKeyCancels: offered,
 						awaitTokens: awaited,
 						readPendingTokens: () => {

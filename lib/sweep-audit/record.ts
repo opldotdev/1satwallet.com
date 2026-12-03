@@ -85,6 +85,9 @@ export interface ListingCancelCheckpoint {
 	txid?: string | null;
 	spendUnknown?: true;
 	otherSpendTxid?: string;
+	outsideCancelTxid?: string;
+	cancelFailed?: true;
+	attemptLabel?: string;
 	tokenReturn?: PayKeyListing;
 }
 
@@ -493,13 +496,16 @@ export function sweepAuditReportText(
 			txid,
 			spendUnknown,
 			otherSpendTxid,
+			outsideCancelTxid,
 		} of pendingOrUnknown) {
 			lines.push(
-				otherSpendTxid
-					? `- ${outpoint}: listing spent by ${otherSpendTxid} (not a cancel)`
-					: spendUnknown || txid === null
-						? `- ${outpoint}: listing spent, txid unknown`
-						: `- cancel started for ${outpoint}`,
+				outsideCancelTxid
+					? `- ${outpoint}: listing cancelled outside this run (${outsideCancelTxid})`
+					: otherSpendTxid
+						? `- ${outpoint}: listing spent by ${otherSpendTxid} (not a cancel)`
+						: spendUnknown || txid === null
+							? `- ${outpoint}: listing spent, txid unknown`
+							: `- cancel started for ${outpoint}`,
 			);
 		}
 	}

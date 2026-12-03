@@ -16,6 +16,7 @@ import {
 	BSV21_BASKET,
 	DEPOSIT_BASKET,
 	LOCK_BASKET,
+	normalizeOutpoint,
 	ONESAT_BASKET,
 	OPNS_BASKET,
 	ORDLOCK_V2_TAG,
@@ -156,11 +157,15 @@ function describeLeft(left: LeftOutput[], txids: string[]): string {
 	}
 	const parts = [...byBasket].map(([basket, items]) => {
 		const reasons = [...new Set(items.map((i) => i.reason))].join("; ");
-		const shown = items
-			.slice(0, 3)
-			.map((i) => i.outpoint)
-			.join(", ");
-		const more = items.length > 3 ? ` and ${items.length - 3} more` : "";
+		const shownItems = items.filter(
+			(item, index) =>
+				index < 3 ||
+				item.listing?.token === "bsv20" ||
+				item.reason.includes("BSV-20"),
+		);
+		const shown = shownItems.map((i) => i.outpoint).join(", ");
+		const omitted = items.length - shownItems.length;
+		const more = omitted ? ` and ${omitted} more` : "";
 		return `${items.length} in "${basket}" (${shown}${more}): ${reasons}`;
 	});
 	const moved =
@@ -234,6 +239,18 @@ const LISTING_TAGS = new Set(["ordlock", ORDLOCK_V2_TAG]);
 
 function isListed(output: WalletOutput): boolean {
 	return (output.tags ?? []).some((tag) => LISTING_TAGS.has(tag));
+}
+
+function uniqueHoldings(holdings: Holding[]): Holding[] {
+	const byOutpoint = new Map<string, Holding>();
+	for (const holding of holdings) {
+		const outpoint = normalizeOutpoint(holding.output.outpoint);
+		const existing = byOutpoint.get(outpoint);
+		if (!existing || (!isListed(existing.output) && isListed(holding.output))) {
+			byOutpoint.set(outpoint, holding);
+		}
+	}
+	return [...byOutpoint.values()];
 }
 
 function payKeyListing(h: Holding): PayKeyListing {
@@ -528,7 +545,26 @@ export async function transferPayKeyWallet(
 		);
 	};
 
-	const holdings = await readHoldings(ctx.wallet);
+	const readRemaining = async (beforeBsv: boolean) => {
+		try {
+			return uniqueHoldings(await readHoldings(ctx.wallet, false));
+		} catch (cause) {
+			const reason = cause instanceof Error ? cause.message : String(cause);
+			const when = beforeBsv ? "before moving BSV" : "after the transfer";
+			const message = `Could not check the wallet ${when}: ${reason}`;
+			throw new PayKeyTransferIncompleteError(
+				[],
+				txids,
+				[...errors, message],
+				beforeBsv,
+				{ message, cause },
+			);
+		}
+	};
+
+	const holdings = uniqueHoldings(await readHoldings(ctx.wallet));
+	const listed = holdings.filter((h) => isListed(h.output));
+	if (listed.length > 0) throw incomplete(listed);
 	const ordinals: Holding[] = [];
 	const bsv20: Holding[] = [];
 	const plainBsv: Holding[] = [];
@@ -536,7 +572,6 @@ export async function transferPayKeyWallet(
 	let hasChange = false;
 
 	for (const h of holdings) {
-		if (isListed(h.output)) continue;
 		if (h.kind === "bsv") {
 			if (h.basket === CHANGE_BASKET) hasChange = true;
 			else plainBsv.push(h);
@@ -617,26 +652,10 @@ export async function transferPayKeyWallet(
 
 	// A successful send can still leave outputs in the wallet, for example
 	// when the BSV-21 overlay accepts only some of a group's inputs.
-	const beforeBsv = (
-		await readHoldings(ctx.wallet, false).catch((cause: unknown) => {
-			const reason = cause instanceof Error ? cause.message : String(cause);
-			const message = `Could not check the wallet before moving BSV: ${reason}`;
-			throw new PayKeyTransferIncompleteError(
-				[],
-				txids,
-				[...errors, message],
-				true,
-				{ message, cause },
-			);
-		})
-	).filter((h) => h.kind !== "bsv" || isListed(h.output));
-	const blocked = new Map(
-		holdings
-			.filter((h) => failedReason.has(h.output.outpoint))
-			.map((h) => [h.output.outpoint, h]),
+	const beforeBsv = (await readRemaining(true)).filter(
+		(h) => h.kind !== "bsv" || isListed(h.output),
 	);
-	for (const h of beforeBsv) blocked.set(h.output.outpoint, h);
-	if (blocked.size > 0) throw incomplete([...blocked.values()], true);
+	if (beforeBsv.length > 0) throw incomplete(beforeBsv, true);
 
 	// Funding and deposit BSV is first gathered into wallet change (the way
 	// sweepDeposit does), since only change funds a send; it pays its own fee.
@@ -668,7 +687,7 @@ export async function transferPayKeyWallet(
 		}
 	}
 
-	const remaining = await readHoldings(ctx.wallet, false);
+	const remaining = await readRemaining(false);
 	if (remaining.length > 0) throw incomplete(remaining);
 	return { address, txids };
 }
