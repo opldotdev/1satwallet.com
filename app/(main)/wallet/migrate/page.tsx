@@ -409,6 +409,13 @@ export default function MigratePage() {
 			setPhase("error");
 			return;
 		}
+		if (!beginMigrationRun(runKey)) {
+			setError(
+				"A migration for this wallet is already running. Wait for it to finish, then try again.",
+			);
+			setPhase("error");
+			return;
+		}
 		setPhase("migrate");
 		setError(null);
 		setProgressPercent(20);
@@ -501,8 +508,11 @@ export default function MigratePage() {
 			reportMigrationFailure("wallet.migration.delist", err);
 			setError(err instanceof Error ? err.message : String(err));
 			setPhase("error");
+		} finally {
+			endMigrationRun(runKey);
 		}
 	}, [
+		runKey,
 		assets,
 		legacy,
 		plan.cancel,

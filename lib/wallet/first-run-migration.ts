@@ -59,6 +59,8 @@ export function requireMigrationTarget(current: {
 export class ListingCancelError extends Error {
 	readonly cancelTxids: string[];
 	readonly errors: string[];
+	/** Outpoints of the listings that were cancelled, when known. */
+	cancelledOutpoints: string[] = [];
 	constructor(total: number, cancelTxids: string[], errors: string[]) {
 		const done =
 			cancelTxids.length > 0
@@ -86,11 +88,13 @@ export async function cancelWalletListings(
 	const cancelled = await cancel(ctx, listings);
 	if (!cancelled.ok) {
 		console.error("[migration] listing cancel failed", cancelled.errors);
-		throw new ListingCancelError(
+		const error = new ListingCancelError(
 			listings.length,
 			cancelled.txids,
 			cancelled.errors,
 		);
+		error.cancelledOutpoints = [...(cancelled.cancelled ?? [])];
+		throw error;
 	}
 	return cancelled.txids;
 }
@@ -698,11 +702,19 @@ async function firstRunSteps(
 ): Promise<MigrationRun> {
 	if (deps.listings.length > 0) {
 		deps.onStage?.("cancel");
-		done.cancelTxids = await cancelWalletListings(
-			current.oneSatContext,
-			deps.listings,
-			deps.cancelListings,
-		);
+		try {
+			done.cancelTxids = await cancelWalletListings(
+				current.oneSatContext,
+				deps.listings,
+				deps.cancelListings,
+			);
+		} catch (error) {
+			if (error instanceof ListingCancelError) {
+				done.cancelledOutpoints.push(...error.cancelledOutpoints);
+			}
+			throw error;
+		}
+		done.cancelledOutpoints.push(...deps.listings.map((l) => l.outpoint));
 	}
 
 	const identityPubKey = PrivateKey.fromWif(deps.identityWif)

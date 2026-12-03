@@ -548,6 +548,13 @@ export function MigrationWizard() {
 			setStep("error");
 			return;
 		}
+		if (!beginMigrationRun(runKey)) {
+			setError(
+				"A migration for this wallet is already running. Wait for it to finish, then try again.",
+			);
+			setStep("error");
+			return;
+		}
 		setStep("migrate");
 		setError(null);
 		setProgress("Cancelling listings...");
@@ -584,8 +591,10 @@ export function MigrationWizard() {
 			if (partial) setSweepResult(emptySweepResult(partial));
 			setError(err instanceof Error ? err.message : String(err));
 			setStep("error");
+		} finally {
+			endMigrationRun(runKey);
 		}
-	}, [assets.rescan, listings, toolbox, beginAudit]);
+	}, [runKey, assets.rescan, listings, toolbox, beginAudit]);
 
 	const totalAssets = plannedCount(plan);
 

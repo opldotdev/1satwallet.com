@@ -904,4 +904,37 @@ describe("cancel listings and continue (first run)", () => {
 		assert.equal(beginMigrationRun("k1"), true);
 		endMigrationRun("k1");
 	});
+
+	it("remembers the step-1 listings it cancelled, also when one fails", async () => {
+		const a = { outpoint: op(40), id: "a", source: "wallet" as const };
+		const b = { outpoint: op(41), id: "b", source: "wallet" as const };
+		const { deps } = setup();
+		// Step 1 succeeds, then the open pay-key listings stop the run.
+		const stopped = await firstAttempt({
+			...deps,
+			listings: [a],
+			cancelListings: async () => ({
+				ok: true,
+				txids: ["c-a"],
+				errors: [],
+				cancelled: [a.outpoint],
+			}),
+		});
+		assert.ok(stopped instanceof PayKeyTransferIncompleteError);
+		assert.deepEqual(cancelledListingOutpoints(stopped), [a.outpoint]);
+		assert.deepEqual(stopped.cancelTxids, ["c-a"]);
+
+		const failed = await firstAttempt({
+			...deps,
+			listings: [a, b],
+			cancelListings: async () => ({
+				ok: false,
+				txids: ["c-a"],
+				errors: [`Listing ${b.outpoint}: declined`],
+				cancelled: [a.outpoint],
+			}),
+		});
+		assert.ok(failed instanceof ListingCancelError);
+		assert.deepEqual(cancelledListingOutpoints(failed), [a.outpoint]);
+	});
 });
