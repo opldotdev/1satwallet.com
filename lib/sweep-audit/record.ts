@@ -6,6 +6,7 @@ import type {
 	SweepResult,
 	SweepStepState,
 } from "@/lib/sweep-migration";
+import type { PayKeyListing } from "@/lib/wallet/pay-key-transfer";
 
 /*
  * The audit record of one sweep run, kept in this browser so the user can
@@ -78,6 +79,18 @@ export interface SweepAuditTxids {
 	bsv21: string[];
 }
 
+export interface ListingCancelCheckpoint {
+	outpoint: string;
+	/** Confirmed cancel txid. Older records used null for an unknown spend. */
+	txid?: string | null;
+	spendUnknown?: true;
+	otherSpendTxid?: string;
+	outsideCancelTxid?: string;
+	cancelFailed?: true;
+	attemptLabel?: string;
+	tokenReturn?: PayKeyListing;
+}
+
 export interface SweepAuditRecord {
 	format: typeof SWEEP_AUDIT_FORMAT;
 	version: typeof SWEEP_AUDIT_VERSION;
@@ -106,6 +119,8 @@ export interface SweepAuditRecord {
 	 * any split. Absent on records saved before it existed.
 	 */
 	requests?: SweepRequest[];
+	listingCancels?: ListingCancelCheckpoint[];
+	cancelWalletKey?: string;
 	/** Listed legacy outputs whose listing was cancelled inside a sweep spend */
 	cancelledListings: string[];
 	/** Why the run stopped, when it threw */
@@ -280,7 +295,9 @@ export function finishSweepAudit(
 		steps: outcome.steps ? auditSteps(outcome.steps) : record.steps,
 		txids: result
 			? {
-					cancel: [...(result.cancelTxids ?? [])],
+					cancel: [
+						...new Set([...record.txids.cancel, ...(result.cancelTxids ?? [])]),
+					],
 					transfer: [...(result.transferTxids ?? [])],
 					bsv: [...result.bsvTxids],
 					ordinals: [...result.ordinalTxids],
@@ -469,6 +486,29 @@ export function sweepAuditReportText(
 	const txs = sweepAuditTransactions(record);
 	if (txs.length === 0) lines.push("- none");
 	for (const tx of txs) lines.push(`- ${tx.label}: ${tx.txid}`);
+
+	const pendingOrUnknown =
+		record.listingCancels?.filter((cancel) => !cancel.txid) ?? [];
+	if (pendingOrUnknown.length > 0) {
+		section("Listing cancels");
+		for (const {
+			outpoint,
+			txid,
+			spendUnknown,
+			otherSpendTxid,
+			outsideCancelTxid,
+		} of pendingOrUnknown) {
+			lines.push(
+				outsideCancelTxid
+					? `- ${outpoint}: listing cancelled outside this run (${outsideCancelTxid})`
+					: otherSpendTxid
+						? `- ${outpoint}: listing spent by ${otherSpendTxid} (not a cancel)`
+						: spendUnknown || txid === null
+							? `- ${outpoint}: listing spent, txid unknown`
+							: `- cancel started for ${outpoint}`,
+			);
+		}
+	}
 
 	if (record.cancelledListings.length > 0) {
 		section("Listings cancelled inside a sweep");

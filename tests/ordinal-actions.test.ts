@@ -7,6 +7,7 @@ import { PrivateKey } from "@bsv/sdk";
 import {
 	executeOrdinalOperation,
 	isOrdinalListed,
+	isUserDeclinedError,
 	type OrdinalActionSet,
 	ordinalActionFailureMessage,
 	ordinalAssetId,
@@ -149,6 +150,32 @@ describe("canonical ordinal action dispatch", () => {
 		const opaque = ordinalActionFailureMessage({ seed: "never display" });
 		assert.match(opaque, /failed/);
 		assert.doesNotMatch(opaque, /seed|never display/);
+	});
+
+	it("maps only a real user decline to declined, not every error that says cancel", () => {
+		const declined = [
+			"1Sat permission module: user rejected the transaction.",
+			"Permission module (1sat): user denied spending from 1sat (1sat).",
+			"[ColorConsentDeclinedError] BRC-207: the user declined the issue request",
+			Object.assign(new Error("User rejected the request"), {
+				name: "UserRejectedError",
+				code: 4001,
+			}),
+		];
+		for (const error of declined) {
+			assert.equal(isUserDeclinedError(error), true, String(error));
+			assert.match(ordinalActionFailureMessage(error), /declined/);
+		}
+		const real = [
+			new Error("cancel failed: broadcast returned no txid"),
+			new Error("Could not cancel the listing"),
+			"cancelOrdinalListing: transaction rejected by the network",
+			"Access denied by the overlay",
+		];
+		for (const error of real) {
+			assert.equal(isUserDeclinedError(error), false, String(error));
+			assert.doesNotMatch(ordinalActionFailureMessage(error), /declined/);
+		}
 	});
 
 	it("keeps the UI on the active OneSatContext and invalidates wallet and market data", () => {

@@ -7,6 +7,7 @@ import {
 	type WalletOutput,
 } from "@1sat/actions";
 import type { IndexedOutput } from "@1sat/types";
+import type { WalletInterface } from "@bsv/sdk";
 import {
 	canonicalOrdinalActions,
 	executeOrdinalOperation,
@@ -305,13 +306,48 @@ export function plannedCount(plan: MigrationPlan): number {
 	);
 }
 
+export type CancelStarted = (
+	outpoint: string,
+) => string | undefined | Promise<string | undefined>;
+
+/** Tie a wallet action to its checkpoint even if the SDK never returns. */
+export function withCancelAttempt(
+	ctx: OneSatContext,
+	label?: string,
+): OneSatContext {
+	if (!label) return ctx;
+	const createAction: WalletInterface["createAction"] = (args, originator) =>
+		ctx.wallet.createAction(
+			{ ...args, labels: [...(args.labels ?? []), label] },
+			originator,
+		);
+	const wallet = new Proxy(ctx.wallet, {
+		get(target, property) {
+			if (property === "createAction") return createAction;
+			const value = Reflect.get(target, property, target);
+			return typeof value === "function" ? value.bind(target) : value;
+		},
+	});
+	return { ...ctx, wallet };
+}
+
 export async function cancelListedAssets(
 	ctx: OneSatContext,
 	listings: ListedAsset[],
 	actions: OrdinalActionSet = canonicalOrdinalActions,
-): Promise<{ ok: boolean; txids: string[]; errors: string[] }> {
+	onCancelled?: (txid: string, outpoint: string) => void,
+	onCancelStarted?: CancelStarted,
+	onCancelFailed?: (outpoint: string) => Promise<void>,
+): Promise<{
+	ok: boolean;
+	txids: string[];
+	errors: string[];
+	/** Outpoints of the listings that were cancelled. */
+	cancelled?: string[];
+}> {
 	const txids: string[] = [];
 	const errors: string[] = [];
+	const cancelled: string[] = [];
 	for (const item of listings) {
 		if (!item.id) {
 			errors.push(
@@ -319,16 +355,25 @@ export async function cancelListedAssets(
 			);
 			continue;
 		}
+		let txid: string | undefined;
+		let attempt: string | undefined;
+		try {
+			attempt = await onCancelStarted?.(item.outpoint);
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			errors.push(`Listing ${item.outpoint}: ${reason}`);
+			break;
+		}
 		try {
 			const result = await executeOrdinalOperation(
-				ctx,
+				withCancelAttempt(ctx, attempt),
 				{ kind: "cancel", id: item.id },
 				actions,
 			);
 			if (result.error) {
 				errors.push(`Listing ${item.outpoint}: ${result.error}`);
 			} else if (result.txid) {
-				txids.push(result.txid);
+				txid = result.txid;
 			} else {
 				errors.push(
 					`Listing ${item.outpoint}: cancel returned no transaction id`,
@@ -343,6 +388,13 @@ export async function cancelListedAssets(
 				`Listing ${item.outpoint}: ${ordinalActionFailureMessage(error)}`,
 			);
 		}
+		if (txid) {
+			txids.push(txid);
+			cancelled.push(item.outpoint);
+			onCancelled?.(txid, item.outpoint);
+		} else {
+			await onCancelFailed?.(item.outpoint);
+		}
 	}
-	return { ok: errors.length === 0, txids, errors };
+	return { ok: errors.length === 0, txids, errors, cancelled };
 }

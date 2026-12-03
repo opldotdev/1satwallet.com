@@ -116,6 +116,27 @@ describe("sweep wizard screens", () => {
 		assert.match(html, /Try again/);
 	});
 
+	it("offers to cancel the listings that stopped the upgrade, and still lets the person go back", () => {
+		const html = render({
+			screen: "error",
+			error:
+				"Your wallet was not switched to the identity key, because 1 output could not be moved.",
+			listingOffer: {
+				message:
+					"1 listing stopped the upgrade: abc.0. Cancel it and continue?",
+				onAccept: () => undefined,
+			},
+		});
+		assert.match(html, /Cancel listings and continue/);
+		assert.match(html, /1 listing stopped the upgrade/);
+		assert.match(html, /Try again/);
+	});
+
+	it("shows no listing offer on an ordinary error", () => {
+		const html = render({ screen: "error", error: "network down" });
+		assert.doesNotMatch(html, /Cancel listings and continue/);
+	});
+
 	it("checks the old addresses first", () => {
 		const html = render({ screen: "scan", scanDetail: "Scanning pay address" });
 		assert.match(html, /Checking your old addresses/);
