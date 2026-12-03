@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { after, afterEach, before, beforeEach, describe, it } from "node:test";
+import {
+	after,
+	afterEach,
+	before,
+	beforeEach,
+	describe,
+	it,
+	mock,
+} from "node:test";
 import type { OneSatContext } from "@1sat/actions";
 import type { Bsv21OutputState } from "@1sat/types";
 import {
@@ -11,14 +19,17 @@ import {
 } from "@bsv/sdk";
 import { sdk } from "@bsv/wallet-toolbox-client";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { IDBFactory } from "fake-indexeddb";
+import { IDBDatabase, IDBFactory } from "fake-indexeddb";
 import { act, createElement, useState } from "react";
 import type { Root } from "react-dom/client";
 import { toast } from "sonner";
 import type { SweepTokenIndexingProps } from "@/components/wallet/sweep/sweep-token-indexing";
 import type { SweepIndexingPayment } from "@/lib/sweep-audit/record";
 import { sweepAuditStore } from "@/lib/sweep-audit/store";
-import type { ReturnedToken } from "@/lib/wallet/first-run-migration";
+import {
+	type ReturnedToken,
+	runFirstRunMigration,
+} from "@/lib/wallet/first-run-migration";
 import {
 	payTokenIndexing,
 	quoteTokenIndexing,
@@ -528,7 +539,9 @@ describe("sweep indexing payment decisions at createAction", () => {
 		assert.equal(pending?.status, "unfiled");
 		assert.equal(pending.txid, txid);
 		await click("Check again");
-		await until(() => f.filings.length === 2);
+		await until(
+			() => f.filings.length === 2 && !buttons("Check again")[0]?.disabled,
+		);
 		assert.equal(paymentInStorage()?.status, "unfiled");
 		f.states.set(returnOutpoint, "queued");
 		f.outputs = [];
@@ -576,7 +589,7 @@ describe("sweep indexing payment decisions at createAction", () => {
 		);
 	});
 
-	it("shows Check again after reopening with no scan rows for the paying account and chain", async () => {
+	it("shows Check again with no scan rows and hides payments for unrelated accounts and chains", async () => {
 		const { context, f } = fixture();
 		f.filingFails = true;
 		await mount(context);
@@ -590,15 +603,18 @@ describe("sweep indexing payment decisions at createAction", () => {
 		await mount(fixture("test").context, []);
 		assert.equal(buttons("Check again").length, 0);
 		const other = fixture();
-		other.f.account = identity.toString();
+		other.f.account = PrivateKey.fromHex("03").toPublicKey().toString();
 		await mount(other.context, []);
 		assert.equal(buttons("Check again").length, 0);
 
 		await mount(context, []);
 		assert.match(text(), /could not be filed with the token index/);
 		await click("Check again");
-		await until(() => paymentInStorage()?.status === "sent");
-		assert.equal(buttons("Check again").length, 0);
+		await until(
+			() =>
+				paymentInStorage()?.status === "sent" &&
+				buttons("Check again").length === 0,
+		);
 		assert.equal(f.calls.length, 2);
 		assert.deepEqual(
 			f.filings,
@@ -642,38 +658,76 @@ describe("sweep indexing payment decisions at createAction", () => {
 		);
 	}
 
-	it("files the checkpoint after reload immediately following wallet acceptance", async () => {
+	it("releases legacy inputs before transfer and files a legacy payment after migration", async () => {
 		const { context, f } = fixture();
 		const [token] = tokensNeedingIndex([balance]);
 		const decision = await quoteTokenIndexing(context, token);
 		assert.equal(decision.kind, "quote");
-		const store = sweepAuditStore();
-		const closed = new Error(
-			"Tab closed before the first post-broadcast write",
-		);
+		f.filingFails = true;
 		await assert.rejects(
-			payTokenIndexing(context, decision.quote, audit, approve, {
-				store: {
-					put: async (record) => {
-						if (f.walletStatus === "unproven") throw closed;
-						await store.put(record);
-					},
-				},
-			}),
-			{ cause: closed },
+			payTokenIndexing(context, decision.quote, audit, approve),
+			/could not be filed with the token index/,
 		);
-		assert.equal(paymentInStorage()?.status, "uncertain");
-		assert.deepEqual(paymentInStorage()?.filing?.tx, signedTx);
-		assert.equal(f.filings.length, 0);
-		const reloaded = fixture();
-		reloaded.f.walletStatus = f.walletStatus;
-		reloaded.f.outputs = [];
-		await mount(reloaded.context);
-		assert.match(text(), /Payment may have been sent/);
+		assert.equal(paymentInStorage()?.status, "unfiled");
+
+		const otherToken = { ...token, tokenId: `${"dd".repeat(32)}_0` };
+		f.outputs = [output(50_000)];
+		const other = await quoteTokenIndexing(context, otherToken);
+		assert.equal(other.kind, "quote");
+		f.onPrepare = () => {
+			throw new Error("Preparation response lost");
+		};
+		await assert.rejects(
+			payTokenIndexing(context, other.quote, audit, approve),
+			/Couldn't prepare the indexing payment/,
+		);
+		const stagedTxid = f.prepared.txid;
+		assert.notEqual(stagedTxid, txid);
+		const identityWallet = fixture();
+		identityWallet.f.account = identity.toString();
+		const target = (ctx: OneSatContext) => ({
+			wallet: ctx.wallet,
+			services: ctx.services ?? assert.fail("Expected wallet services"),
+			oneSatContext: ctx,
+		});
+		const identityTarget = target(identityWallet.context);
+		let destroyed = false;
+		const migration: Parameters<typeof runFirstRunMigration>[0] = {
+			current: target(context),
+			identityWif: PrivateKey.fromHex("02").toWif(),
+			listings: [],
+			isInitialized: true,
+			settleMs: 0,
+			readPayKeyListings: async () => [],
+			transferPayKeyWallet: async () => {
+				assert.deepEqual(f.aborts, [stagedTxid, stagedTxid]);
+				return { address: "identity-deposit", txids: [] };
+			},
+			persistIdentity: async () => {},
+			destroyWallet: async () => {
+				destroyed = true;
+			},
+			initializeWallet: async () => identityTarget,
+			sweep: async () => null,
+		};
+		f.abortFailure = new Error("Wallet did not release inputs");
+		await assert.rejects(
+			runFirstRunMigration(migration),
+			/Releasing the prepared transaction failed/,
+		);
+		assert.equal(destroyed, false);
+		f.abortFailure = null;
+		await runFirstRunMigration(migration);
+		assert.ok(destroyed);
+		await mount(identityWallet.context, []);
+		assert.match(text(), /could not be filed with the token index/);
 		await click("Check again");
 		await until(() => paymentInStorage()?.status === "sent");
-		assert.deepEqual(reloaded.f.filings, [{ token: tokenId, tx: signedTx }]);
-		assert.equal(reloaded.f.calls.length, 0);
+		assert.deepEqual(identityWallet.f.filings, [
+			{ token: tokenId, tx: signedTx },
+		]);
+		assert.equal(identityWallet.f.calls.length, 0);
+		assert.equal(f.calls.filter((call) => call.options?.sendWith).length, 1);
 	});
 
 	it("keeps the signed checkpoint when the first post-broadcast storage write fails", async () => {
@@ -704,6 +758,34 @@ describe("sweep indexing payment decisions at createAction", () => {
 		assert.equal(paymentInStorage()?.status, "sent");
 		assert.equal(f.calls.length, 2);
 		assert.deepEqual(f.filings, [{ token: tokenId, tx: signedTx }]);
+	});
+
+	it("shows a reloaded confirmation as unapproved and releases inputs without broadcasting", async () => {
+		const { context, f } = fixture();
+		await mount(context);
+		await confirm();
+		const checkpoint = localStorage.getItem(key);
+		assert.ok(checkpoint);
+		assert.equal(paymentInStorage()?.filing?.approved, false);
+		await act(async () => root.render(null));
+
+		// Restore the checkpoint and wallet action that survive a hard tab close.
+		localStorage.setItem(key, checkpoint);
+		const reloaded = fixture();
+		await mount(reloaded.context);
+		assert.match(text(), /Payment was never approved/);
+		assert.doesNotMatch(text(), /Payment may have been sent/);
+		await click("Release inputs");
+		await until(
+			() => paymentInStorage() === null && buttons("Fund").length === 1,
+		);
+		assert.deepEqual(reloaded.f.aborts, [txid]);
+		assert.equal(reloaded.f.filings.length, 0);
+		assert.equal(
+			[...f.calls, ...reloaded.f.calls].filter((call) => call.options?.sendWith)
+				.length,
+			0,
+		);
 	});
 
 	it("reports a failed Cancel and releases the unapproved action on Check again", async () => {
@@ -755,7 +837,18 @@ describe("sweep indexing payment decisions at createAction", () => {
 			f.walletStatus = "failed";
 			return { sendWithResults: [{ txid, status: "failed" }] };
 		};
-		await mount(context);
+		let rejectionShownBeforeScan = false;
+		await mount(context, undefined, audit.identityKey, () => {
+			rejectionShownBeforeScan = toast
+				.getToasts()
+				.some(
+					(entry) =>
+						"title" in entry &&
+						String(entry.title).includes(
+							"marked the payment failed and released its inputs",
+						),
+				);
+		});
 		await confirm();
 		await click("Pay");
 		await until(() => text().includes("Payment may have been sent"));
@@ -766,6 +859,7 @@ describe("sweep indexing payment decisions at createAction", () => {
 			record.failure ?? "",
 			/marked the payment failed and released its inputs/,
 		);
+		assert.ok(rejectionShownBeforeScan);
 		assert.equal(buttons("Fund").length, 1);
 		assert.equal(f.calls.length, 2);
 		assert.equal(f.filings.length, 0);
@@ -899,7 +993,60 @@ describe("sweep indexing payment decisions at createAction", () => {
 		assert.equal(f.calls.length, 1);
 	});
 
-	it("reports a post-broadcast audit write failure as a sent payment", async () => {
+	it("files the saved transaction while the first post-broadcast audit write and retries fail", async () => {
+		const { context, f } = fixture();
+		const [token] = tokensNeedingIndex([balance]);
+		const decision = await quoteTokenIndexing(context, token);
+		assert.equal(decision.kind, "quote");
+		const cause = new Error("Audit storage is full");
+		const transaction = IDBDatabase.prototype.transaction;
+		let failedWrites = 0;
+		const auditWrites = mock.method(
+			IDBDatabase.prototype,
+			"transaction",
+			function (this: IDBDatabase, ...args: Parameters<typeof transaction>) {
+				if (args[1] === "readwrite" && f.walletStatus === "unproven") {
+					failedWrites++;
+					throw cause;
+				}
+				return transaction.apply(this, args);
+			},
+		);
+		try {
+			f.filingFails = true;
+			const assertBothFailures = (error: AggregateError) => {
+				assert.ok(error instanceof AggregateError);
+				assert.match(error.message, /could not be filed with the token index/);
+				assert.equal(error.errors[1].cause, cause);
+				return true;
+			};
+			await assert.rejects(
+				payTokenIndexing(context, decision.quote, audit, approve),
+				assertBothFailures,
+			);
+			assert.equal(paymentInStorage()?.status, "unfiled");
+			await assert.rejects(
+				retryTokenIndexingPayment(context, tokenId),
+				assertBothFailures,
+			);
+			f.filingFails = false;
+			await assert.rejects(retryTokenIndexingPayment(context, tokenId), {
+				message: new RegExp(`audit record could not be saved.*${txid}`),
+				cause,
+			});
+			assert.equal(paymentInStorage()?.status, "sent");
+			assert.equal(failedWrites, 3);
+			assert.equal(f.calls.length, 2);
+			assert.deepEqual(
+				f.filings,
+				Array.from({ length: 3 }, () => ({ token: tokenId, tx: signedTx })),
+			);
+		} finally {
+			auditWrites.mock.restore();
+		}
+	});
+
+	it("keeps a successfully filed payment sent when its first post-broadcast audit write fails", async () => {
 		const { context, f } = fixture();
 		const decision = await quoteTokenIndexing(
 			context,
@@ -915,21 +1062,11 @@ describe("sweep indexing payment decisions at createAction", () => {
 					},
 				},
 			}),
-			(error: Error) => {
-				assert.match(
-					error.message,
-					/payment was sent.*record could not be saved/,
-				);
-				assert.ok(error.message.includes(txid));
-				assert.equal(error.cause, cause);
-				return true;
-			},
+			{ message: /audit record could not be saved/, cause },
 		);
-		assert.equal(paymentInStorage()?.status, "unfiled");
-		assert.equal(f.calls.length, 2);
+		assert.equal(paymentInStorage()?.status, "sent");
 		assert.deepEqual(f.filings, [{ token: tokenId, tx: signedTx }]);
 	});
-
 	it("refuses a concurrent payment attempt in the same tab", async () => {
 		const { context, f } = fixture();
 		const started = Promise.withResolvers<void>();

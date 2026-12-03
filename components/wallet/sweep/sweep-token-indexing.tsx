@@ -44,9 +44,15 @@ type RowState =
 
 type PendingPayment = Extract<IndexingDecision, { kind: "pending" }>["payment"];
 
+function canRelease(payment: PendingPayment) {
+	return payment.status === "preparing" || payment.status === "prepared";
+}
+
 function paymentCaption(payment: PendingPayment): string {
 	if (payment.status === "preparing")
-		return "Payment preparation was interrupted.";
+		return "Payment preparation was interrupted. You can release any reserved inputs.";
+	if (payment.status === "prepared")
+		return "Payment was never approved. Release the reserved inputs to try again.";
 	if (payment.status === "sent") return "Payment sent. Waiting for the index.";
 	if (payment.status === "unfiled")
 		return `The payment was sent, but could not be filed with the token index. Transaction ID ${payment.txid}.`;
@@ -111,27 +117,27 @@ export function SweepTokenIndexing(props: SweepTokenIndexingProps) {
 				)
 			: [];
 	if (!tokens.length && !orphanedPayments.length) return null;
-	const checkAgain = async () => {
+	const checkAgain = async (tokenId?: string) => {
 		if (paying.current) return;
 		paying.current = true;
 		setBusy(true);
 		try {
-			const payments = await unresolvedIndexingPayments(context);
+			const ids = tokenId
+				? [tokenId]
+				: (await unresolvedIndexingPayments(context)).map(
+						(payment) => payment.tokenId,
+					);
 			const results = await Promise.allSettled(
-				payments.map(({ tokenId }) =>
-					retryTokenIndexingPayment(context, tokenId),
-				),
+				ids.map((id) => retryTokenIndexingPayment(context, id)),
 			);
-			const failures = results.flatMap((result) =>
-				result.status === "rejected"
-					? [
-							result.reason instanceof Error
-								? result.reason.message
-								: String(result.reason),
-						]
-					: [],
-			);
-			for (const message of failures) toast.error(message);
+			for (const result of results) {
+				if (result.status === "rejected") {
+					const error = result.reason;
+					toast.error(error instanceof Error ? error.message : String(error));
+				} else if (result.value?.kind === "failed") {
+					toast.error(result.value.message);
+				}
+			}
 			setRefresh((n) => n + 1);
 			await onCheckAgain();
 		} catch (error) {
@@ -177,6 +183,12 @@ export function SweepTokenIndexing(props: SweepTokenIndexingProps) {
 							{paymentCaption(payment)} Payment account was{" "}
 							{payerCaption(payment, payment.payer)}.
 						</p>
+						{canRelease(payment) && (
+							<ReleaseInputs
+								busy={busy}
+								onRelease={() => void checkAgain(payment.tokenId)}
+							/>
+						)}
 					</div>
 				))}
 				{tokens.map((token) => (
@@ -187,6 +199,7 @@ export function SweepTokenIndexing(props: SweepTokenIndexingProps) {
 						identityKey={identityKey}
 						busy={busy}
 						refresh={refresh}
+						onRelease={() => void checkAgain(token.tokenId)}
 						onVisibility={(visible) =>
 							setHidden((rows) =>
 								!!rows[token.tokenId] === !visible
@@ -229,12 +242,27 @@ export function SweepTokenIndexing(props: SweepTokenIndexingProps) {
 	);
 }
 
+function ReleaseInputs({
+	busy,
+	onRelease,
+}: {
+	busy: boolean;
+	onRelease: () => void;
+}) {
+	return (
+		<Button variant="outline" size="sm" disabled={busy} onClick={onRelease}>
+			Release inputs
+		</Button>
+	);
+}
+
 function IndexingRow({
 	token,
 	context,
 	identityKey,
 	busy,
 	refresh,
+	onRelease,
 	onVisibility,
 	onPay,
 }: {
@@ -243,6 +271,7 @@ function IndexingRow({
 	identityKey: string;
 	busy: boolean;
 	refresh: number;
+	onRelease: () => void;
 	onVisibility: (visible: boolean) => void;
 	onPay: (
 		quote: IndexingQuote,
@@ -350,6 +379,9 @@ function IndexingRow({
 				>
 					Retry quote
 				</Button>
+			)}
+			{state.kind === "pending" && canRelease(state.payment) && (
+				<ReleaseInputs busy={busy} onRelease={onRelease} />
 			)}
 			{state.kind === "quote" && state.quote.satoshis > 0 && (
 				<Button size="sm" disabled={busy} onClick={() => void pay(state.quote)}>
