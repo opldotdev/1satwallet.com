@@ -143,7 +143,7 @@ function AgentVignette() {
 		<div
 			className={styles.vignette}
 			role="img"
-			aria-label="A message to the agent asking to send 5,000 sats to a handle, above the Send BSV approval with Approve and Cancel buttons"
+			aria-label="A message to Ordi asking to send 5,000 sats to a handle, above the Send BSV approval with Approve and Cancel buttons"
 		>
 			<p className={styles.bubble} aria-hidden="true">
 				Send 5,000 sats to @dave@1sat.app
