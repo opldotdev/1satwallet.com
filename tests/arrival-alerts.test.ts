@@ -9,12 +9,17 @@ import { announceInboxReceipt } from "@/lib/wallet/announce-arrival";
 import {
 	alertPermission,
 	arrivalAlertOf,
+	dedupeReceiptOutpoints,
 	type InboxReceipt,
 	refreshAlertPermission,
 	showSystemAlert,
 	subscribeAlertPermission,
 	withReceiptOutpoints,
 } from "@/lib/wallet/arrival-alerts";
+import {
+	loadIncomingPayments,
+	saveInboxSync,
+} from "@/lib/wallet/incoming-payments";
 
 const empty: InboxReceipt = { peerPay: [], paymail: [], tokens: [] };
 const alertOf = (receipt: InboxReceipt) =>
@@ -83,6 +88,41 @@ describe("arrival alerts", () => {
 		);
 	});
 
+	it("deduplicates paymail and cosign outpoints across different batches per chain and account", () => {
+		const data = new Map<string, string>();
+		const storage = {
+			getItem: (key: string) => data.get(key) ?? null,
+			setItem: (key: string, value: string) => data.set(key, value),
+		};
+		const first = { ...empty, paymail: ["tx.0"], tokens: ["tx.1"] };
+		assert.deepEqual(
+			dedupeReceiptOutpoints(first, "main", "a", storage),
+			first,
+		);
+		assert.deepEqual(
+			dedupeReceiptOutpoints(first, "main", "a", storage),
+			empty,
+		);
+		const batch = {
+			...empty,
+			paymail: ["tx.0", "new.0"],
+			tokens: ["tx.1", "new.1", "new.1"],
+		};
+		assert.deepEqual(dedupeReceiptOutpoints(batch, "main", "a", storage), {
+			...empty,
+			paymail: ["new.0"],
+			tokens: ["new.1"],
+		});
+		assert.deepEqual(
+			dedupeReceiptOutpoints(first, "test", "a", storage),
+			first,
+		);
+		assert.deepEqual(
+			dedupeReceiptOutpoints(first, "main", "b", storage),
+			first,
+		);
+	});
+
 	it("records only wallet-accepted outpoints and distinguishes outputs of the same transaction", async () => {
 		const outpoints: string[] = [];
 		const wallet = withReceiptOutpoints(
@@ -141,7 +181,14 @@ function withBrowser(
 			notification.shown += 1;
 		}
 	}
-	Object.assign(win, { Notification: TestNotification });
+	const data = new Map<string, string>();
+	Object.assign(win, {
+		Notification: TestNotification,
+		localStorage: {
+			getItem: (key: string) => data.get(key) ?? null,
+			setItem: (key: string, value: string) => data.set(key, value),
+		},
+	});
 	const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
 	const previousDocument = Object.getOwnPropertyDescriptor(
 		globalThis,
@@ -216,6 +263,47 @@ describe("browser payment alerts", () => {
 			await showSystemAlert({ title: "Payment", body: "", tag: "payment" });
 			assert.deepEqual(tags, ["payment"]);
 			assert.equal(notification.shown, 0);
+		}));
+
+	it("clears a pending PeerPay alert only after delivery", () =>
+		withBrowser(async ({ notification }) => {
+			const scope = { chain: "main" as const, identityKey: "pending-alert" };
+			const key = "pending-payment";
+			saveInboxSync(scope, {
+				updates: [
+					{
+						key,
+						sender: "sender",
+						messageId: key,
+						host: "host",
+						satoshis: 1000,
+						createdAt: null,
+						status: "received",
+						reason: null,
+						updatedAt: 1,
+					},
+				],
+				listedHosts: [],
+				listedKeys: new Set(),
+				unreachableHosts: [],
+			});
+			const receipt = {
+				...empty,
+				peerPay: loadIncomingPayments(scope).pendingAlerts,
+			};
+			Object.defineProperty(document, "visibilityState", {
+				configurable: true,
+				value: "hidden",
+			});
+			await announceInboxReceipt(receipt, scope.chain, scope.identityKey);
+			assert.equal(notification.requests, 0);
+			assert.equal(loadIncomingPayments(scope).pendingAlerts.length, 1);
+			notification.permission = "granted";
+			await announceInboxReceipt(receipt, scope.chain, scope.identityKey);
+			assert.equal(notification.shown, 1);
+			assert.deepEqual(loadIncomingPayments(scope).pendingAlerts, []);
+			await announceInboxReceipt(receipt, scope.chain, scope.identityKey);
+			assert.equal(notification.shown, 1);
 		}));
 
 	it("publishes permission granted by a toast click and refreshes on focus without prompting", () =>

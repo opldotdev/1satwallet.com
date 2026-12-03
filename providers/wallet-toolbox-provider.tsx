@@ -640,9 +640,9 @@ export function WalletToolboxProvider({
 	}, [queryClient]);
 	// What the inbox took shows up at once: in the activity list and as an alert.
 	const onInboxReceived = useCallback(
-		(receipt: InboxReceipt, chain: Chain, identityKey: string) => {
+		async (receipt: InboxReceipt, chain: Chain, identityKey: string) => {
 			void queryClient.invalidateQueries({ queryKey: ["wallet-actions"] });
-			void announceInboxReceipt(receipt, chain, identityKey);
+			await announceInboxReceipt(receipt, chain, identityKey);
 		},
 		[queryClient],
 	);

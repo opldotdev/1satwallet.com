@@ -52,15 +52,19 @@ interface Scope {
 const RECORD_LIMIT = 100;
 const KEY_PREFIX = "1sat:incoming-payments:";
 const STATUSES = new Set(["received", "failed", "unreadable"]);
+type PendingPaymentAlert = Pick<IncomingPaymentRecord, "key" | "satoshis">;
+
 interface StoredIncomingPayments extends IncomingPaymentsState {
 	/** Received keys are retained independently of the visible history limit. */
 	receivedKeys: ReadonlySet<string>;
+	pendingAlerts: PendingPaymentAlert[];
 }
 
 const EMPTY: StoredIncomingPayments = {
 	records: [],
 	unreachableHosts: [],
 	receivedKeys: new Set(),
+	pendingAlerts: [],
 };
 const listeners = new Set<() => void>();
 const cache = new Map<string, { raw: string; state: StoredIncomingPayments }>();
@@ -85,6 +89,17 @@ const isRecord = (value: unknown): value is IncomingPaymentRecord => {
 	);
 };
 
+function isPendingAlert(value: unknown): value is PendingPaymentAlert {
+	if (value === null || typeof value !== "object") return false;
+	const alert = value as Partial<PendingPaymentAlert>;
+	return (
+		typeof alert.key === "string" &&
+		typeof alert.satoshis === "number" &&
+		Number.isSafeInteger(alert.satoshis) &&
+		alert.satoshis > 0
+	);
+}
+
 function parseState(raw: string, key: string): StoredIncomingPayments {
 	try {
 		const parsed: unknown = JSON.parse(raw);
@@ -108,6 +123,9 @@ function parseState(raw: string, key: string): StoredIncomingPayments {
 		return {
 			records,
 			receivedKeys,
+			pendingAlerts: Array.isArray(source.pendingAlerts)
+				? source.pendingAlerts.filter(isPendingAlert)
+				: [],
 			unreachableHosts: Array.isArray(source.unreachableHosts)
 				? source.unreachableHosts.filter(
 						(host): host is string => typeof host === "string",
@@ -155,6 +173,7 @@ export function saveInboxSync(
 	const byKey = new Map<string, IncomingPaymentRecord>();
 	const before = loadIncomingPayments(scope);
 	const receivedKeys = new Set(before.receivedKeys);
+	const pendingAlerts = [...before.pendingAlerts];
 	for (const record of before.records) {
 		const stale =
 			record.status !== "received" &&
@@ -166,6 +185,10 @@ export function saveInboxSync(
 		if (update.status === "received" && !receivedKeys.has(update.key)) {
 			receivedKeys.add(update.key);
 			newlyReceived.add(update.key);
+			pendingAlerts.push({
+				key: update.key,
+				satoshis: update.satoshis,
+			});
 		}
 		const existing = byKey.get(update.key);
 		if (existing?.status === "received") continue;
@@ -178,16 +201,42 @@ export function saveInboxSync(
 				new Date(update.updatedAt).toISOString(),
 		});
 	}
-	const state = {
+	storeIncomingPayments(scope, {
 		records: [...byKey.values()]
 			.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
 			.slice(0, RECORD_LIMIT),
 		unreachableHosts: outcome.unreachableHosts,
-		receivedKeys: [...receivedKeys],
-	};
-	window.localStorage.setItem(storageKey(scope), JSON.stringify(state));
-	for (const listener of listeners) listener();
+		receivedKeys,
+		pendingAlerts,
+	});
 	return newlyReceived;
+}
+
+function storeIncomingPayments(
+	scope: Scope,
+	state: StoredIncomingPayments,
+): void {
+	window.localStorage.setItem(
+		storageKey(scope),
+		JSON.stringify({
+			...state,
+			receivedKeys: [...state.receivedKeys],
+		}),
+	);
+	for (const listener of listeners) listener();
+}
+
+export function clearDeliveredPaymentAlerts(
+	scope: Scope,
+	keys: ReadonlySet<string>,
+): void {
+	const before = loadIncomingPayments(scope);
+	const pendingAlerts = before.pendingAlerts.filter(
+		({ key }) => !keys.has(key),
+	);
+	if (pendingAlerts.length !== before.pendingAlerts.length) {
+		storeIncomingPayments(scope, { ...before, pendingAlerts });
+	}
 }
 
 /** Calls `listener` on this tab's saves and on other tabs' syncs. */

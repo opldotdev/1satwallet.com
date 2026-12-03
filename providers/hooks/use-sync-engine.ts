@@ -4,8 +4,6 @@ import type { OneSatContext } from "@1sat/actions";
 import {
 	createContext as createActionContext,
 	syncAddresses,
-	syncCosignDeliveries,
-	syncMessages,
 } from "@1sat/actions";
 import type { AddressManager, OneSatServices } from "@1sat/wallet-browser";
 import type { WalletInterface } from "@bsv/sdk";
@@ -13,12 +11,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { endpointsOf, isOneColorAvailable } from "@/lib/chain-endpoints";
 import { RECEIVE_ADDRESS_PREFIX } from "@/lib/receive-address-manager";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
-import {
-	type InboxReceipt,
-	withReceiptOutpoints,
-} from "@/lib/wallet/arrival-alerts";
+import type { InboxReceipt } from "@/lib/wallet/arrival-alerts";
 import type { ColorOverlayResolver } from "@/lib/wallet/color-overlay";
 import { createHandleInboxSync } from "@/lib/wallet/handles";
+import { loadIncomingPayments } from "@/lib/wallet/incoming-payments";
 import {
 	type LiveInbox,
 	type LiveInboxTask,
@@ -26,6 +22,7 @@ import {
 } from "@/lib/wallet/live-inbox";
 import {
 	combineInboxResults,
+	messageBoxClientFor,
 	paymailSyncFailed,
 	syncAccountPeerPayInbox,
 } from "@/lib/wallet/peerpay-inbox";
@@ -33,6 +30,7 @@ import {
 	openReceiveAddressStore,
 	syncReceiveAddresses,
 } from "@/lib/wallet/receive-address-sync";
+import { syncDeliveryInbox } from "@/lib/wallet/sync-delivery-inbox";
 
 export type SyncTaskName =
 	| "addresses"
@@ -88,6 +86,20 @@ const HANDLE_INBOX_ONLY: readonly SyncTaskName[] = ["handleInbox"];
 
 /** How often the handle inboxes are collected while the page is visible (Yours `HANDLE_INBOX_SYNC_INTERVAL_MS`). */
 export const HANDLE_INBOX_SYNC_INTERVAL_MS = 60_000;
+
+const PAYMENT_INBOX_TASKS = ["payments", "cosignDeliveries"] as const;
+export const PAYMENT_INBOX_SYNC_INTERVAL_MS = 60_000;
+
+/** Paid messages and pushes routed to another server process require polling. */
+export function startPaymentInboxPolling(
+	run: (tasks: typeof PAYMENT_INBOX_TASKS) => void,
+): () => void {
+	const timer = setInterval(
+		() => run(PAYMENT_INBOX_TASKS),
+		PAYMENT_INBOX_SYNC_INTERVAL_MS,
+	);
+	return () => clearInterval(timer);
+}
 
 export function createSyncTasksState(
 	status: SyncTaskStatus = "idle",
@@ -296,7 +308,7 @@ interface UseSyncEngineOptions {
 		receipt: InboxReceipt,
 		chain: "main" | "test",
 		identityKey: string,
-	) => void;
+	) => Promise<void>;
 }
 
 export interface SyncEngineResult {
@@ -373,7 +385,7 @@ export function useSyncEngine({
 	const runSync = useCallback(
 		(
 			names: readonly SyncTaskName[] = TASK_NAMES,
-			options?: { fresh?: boolean },
+			options?: { fresh?: boolean; silent?: boolean },
 		) => {
 			const addressManager = addressManagerRef.current;
 			if (!ready || !wallet || !services || !identityKey || !addressManager) {
@@ -382,6 +394,8 @@ export function useSyncEngine({
 
 			const ctx = createActionContext(wallet, { chain, services });
 			const { messagebox: messageboxUrl } = endpointsOf(chain);
+			const clientFor = (receiptWallet: WalletInterface) =>
+				messageBoxClientFor(receiptWallet, chain, messageboxUrl);
 			const count = addressManager.getAddresses().length || 5;
 			let inboxReceived = false;
 			let oneColorReceived = false;
@@ -410,24 +424,24 @@ export function useSyncEngine({
 						);
 						let paymail = null;
 						try {
-							paymail = await syncMessages.execute(
-								{
-									...ctx,
-									wallet: withReceiptOutpoints(wallet, receipt.paymail),
-								},
-								{ messageboxUrl },
+							paymail = await syncDeliveryInbox(
+								ctx,
+								messageboxUrl,
+								"paymail",
+								receipt,
+								clientFor,
 							);
 						} catch (error) {
 							paymailSyncFailed(error);
 						}
-						receipt.peerPay = peerPay.received;
+						receipt.peerPay = loadIncomingPayments({
+							chain,
+							identityKey,
+						}).pendingAlerts;
 						return combineInboxResults(peerPay, paymail);
 					},
 					cosignDeliveries: () =>
-						syncCosignDeliveries.execute(
-							{ ...ctx, wallet: withReceiptOutpoints(wallet, receipt.tokens) },
-							{ messageboxUrl },
-						),
+						syncDeliveryInbox(ctx, messageboxUrl, "tokens", receipt, clientFor),
 					handleInbox: async () => {
 						// On a 1Color chain the inbox waits for the color context; the
 						// next run after it is set reads the box.
@@ -439,22 +453,33 @@ export function useSyncEngine({
 					},
 				},
 				names,
-				{ silent: names === HANDLE_INBOX_ONLY, fresh: options?.fresh },
+				{
+					silent: options?.silent || names === HANDLE_INBOX_ONLY,
+					fresh: options?.fresh,
+				},
 			);
 
 			if (started) {
-				void promise.then((isCurrentIdentity) => {
-					if (!isCurrentIdentity) return;
-					const hasReceipt =
-						receipt.peerPay.length > 0 ||
-						receipt.paymail.length > 0 ||
-						receipt.tokens.length > 0;
-					if (names !== HANDLE_INBOX_ONLY || inboxReceived || hasReceipt)
-						refreshBalance();
-					if (oneColorReceived) onOneColorReceived();
-					if (hasReceipt)
-						onInboxReceivedRef.current(receipt, chain, identityKey);
-				});
+				void promise
+					.then(async (isCurrentIdentity) => {
+						if (!isCurrentIdentity) return;
+						const hasReceipt =
+							receipt.peerPay.length > 0 ||
+							receipt.paymail.length > 0 ||
+							receipt.tokens.length > 0;
+						if (
+							(!options?.silent && names !== HANDLE_INBOX_ONLY) ||
+							inboxReceived ||
+							hasReceipt
+						)
+							refreshBalance();
+						if (oneColorReceived) onOneColorReceived();
+						if (hasReceipt)
+							await onInboxReceivedRef.current(receipt, chain, identityKey);
+					})
+					.catch((error) => {
+						console.error("[sync] completing inbox sync failed", error);
+					});
 			}
 		},
 		[
@@ -480,12 +505,13 @@ export function useSyncEngine({
 	}, []);
 
 	useEffect(() => {
+		void chain; // A chain switch can keep the same identity key.
 		coordinator.reset(
 			isInitialized && identityKey && !ownedByWebsite
 				? "provider-managed"
 				: "idle",
 		);
-	}, [coordinator, identityKey, isInitialized, ownedByWebsite]);
+	}, [coordinator, chain, identityKey, isInitialized, ownedByWebsite]);
 
 	useEffect(() => {
 		if (!canRun) return;
@@ -518,10 +544,19 @@ export function useSyncEngine({
 			onConnect: (tasks) => runSyncRef.current(tasks, { fresh: true }),
 			onFailureChange: setLiveInboxFailed,
 		});
-		liveInboxRef.current = live;
+		const stopPolling = startPaymentInboxPolling((tasks) =>
+			runSyncRef.current(tasks, { silent: true }),
+		);
+		const workers = {
+			stop() {
+				stopPolling();
+				return live.stop();
+			},
+		};
+		liveInboxRef.current = workers;
 		return () => {
-			if (liveInboxRef.current === live) liveInboxRef.current = null;
-			void live.stop();
+			if (liveInboxRef.current === workers) liveInboxRef.current = null;
+			void workers.stop();
 		};
 	}, [ready, wallet, identityKey, chain]);
 

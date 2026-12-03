@@ -24,7 +24,7 @@ import {
  * PeerPay receiving. A PeerPay sender (`PeerPayClient.sendPayment`, the iOS
  * app's Send) leaves a BRC-29 payment token in the recipient's
  * `payment_inbox`. The same box also carries paymail messages, which
- * `@1sat/actions` `syncMessages` takes on the own box; this takes only the
+ * `@1sat/actions` the paymail sync takes on the own box; this takes only the
  * PeerPay tokens, on the own box and the chain's further read boxes, as iOS
  * `IncomingPaymentsService` lists them.
  */
@@ -123,10 +123,9 @@ export interface PeerPayInboxResult {
 	/** Payments the wallet could not take, boxes not read, acknowledgements refused. */
 	failed: number;
 	/**
-	 * PeerPay messages still in the own box, which `syncMessages` also counts
-	 * as failed. Exact up to `MAX_WINDOWS` windows; past that `syncMessages`
-	 * reads the whole box and this does not, so PeerPay messages beyond it read
-	 * as paymail failures until the box drains.
+	 * PeerPay messages still in the own box, which the paymail sync also counts
+	 * as failed. Exact up to `MAX_WINDOWS` windows; past that the paymail sync
+	 * can list messages beyond this reader’s limit.
 	 */
 	leftOnOwnHost: number;
 	/** Boxes that could not be read this time. */
@@ -632,6 +631,8 @@ export async function syncPeerPayInbox(
 		received = accepted.filter(({ key }) => newKeys.has(key));
 	} catch (error) {
 		logFailure("record", { count: updates.length }, error);
+		// Keep the server copies until the receipt and its pending alert are saved.
+		acks.clear();
 		failed += 1;
 	}
 
@@ -700,8 +701,7 @@ export function paymailSyncFailed(error: unknown): null {
 
 /**
  * The payments task's result: PeerPay plus paymail, each logged on its own.
- * A PeerPay message left in the own box is counted once, though
- * `syncMessages` also fails to read it. A paymail sync that threw is one
+ * A PeerPay message left in the own box is counted once, even if both reads see it. A paymail sync that threw is one
  * failure.
  */
 export function combineInboxResults(

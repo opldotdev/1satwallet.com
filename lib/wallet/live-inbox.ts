@@ -57,6 +57,15 @@ export interface LiveArrival {
 
 /** The part of `MessageBoxClient` the listener uses. */
 export interface LiveClient {
+	init(): Promise<void>;
+	getIdentityKey(): Promise<string>;
+	/** Authenticated application events on the current socket in 2.8.0. */
+	readonly testSocket?: {
+		on(
+			event: "joinedRoom" | "joinFailed",
+			listener: (data?: { roomId?: unknown; code?: unknown }) => void,
+		): unknown;
+	};
 	listenForLiveMessages(args: {
 		messageBox: string;
 		onMessage: (message: PeerMessage) => void;
@@ -95,22 +104,19 @@ function logLiveFailure(
 	console.error(`[live-inbox] ${operation} failed`, { ...detail, error });
 }
 
-/** Opens one socket per host and retries subscriptions until the account stops. */
+/** Opens one socket per host and retries terminal failures until teardown. */
 export function startLiveInbox(deps: LiveInboxDeps): LiveInbox {
-	const timers = new Set<ReturnType<typeof setTimeout>>();
-	const attempts = new Set<Promise<void>>();
 	const failures = new Set<LiveRoom | string>();
 	const close: (() => Promise<void>)[] = [];
 	let stopped = false;
 	let stopping: Promise<void> | undefined;
 
 	function setFailed(key: LiveRoom | string, failed: boolean) {
-		const wasFailed = failures.size > 0;
+		const hadFailure = failures.size > 0;
 		if (failed) failures.add(key);
 		else failures.delete(key);
-		if (wasFailed !== failures.size > 0) {
-			deps.onFailureChange?.(failures.size > 0);
-		}
+		const hasFailure = failures.size > 0;
+		if (hadFailure !== hasFailure) deps.onFailureChange?.(hasFailure);
 	}
 
 	for (const host of new Set(deps.rooms.map((room) => room.host))) {
@@ -124,101 +130,175 @@ export function startLiveInbox(deps: LiveInboxDeps): LiveInbox {
 			continue;
 		}
 
-		let previous: LiveStatus["state"] | null = null;
-		let unsettled = rooms.length;
-		let needsCatchUp = false;
-		const catchUp = () => {
-			if (stopped || !needsCatchUp || previous !== "live" || unsettled > 0)
-				return;
-			needsCatchUp = false;
+		let identityKey: string | undefined;
+		let previous: LiveStatus["state"] | undefined;
+		let socket: LiveClient["testSocket"];
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let delay = 500;
+		let resetting = false;
+		const confirmed = new Set<LiveRoom>();
+		const subscriptions = rooms.map((room) => ({
+			messageBox: room.messageBox,
+			overrideHost: host,
+			onMessage(message: PeerMessage) {
+				if (stopped) return;
+				try {
+					deps.onArrival({ room, message });
+				} catch (error) {
+					logLiveFailure(
+						"arrival",
+						{ host, messageBox: room.messageBox },
+						error,
+					);
+				}
+			},
+		}));
+
+		function retry() {
+			if (stopped || timer !== undefined) return;
+			timer = setTimeout(() => {
+				timer = undefined;
+				void listen(true);
+			}, delay);
+			delay = Math.min(delay * 2, 30_000);
+		}
+
+		async function listen(reconnect = false) {
 			try {
-				deps.onConnect?.(rooms.map((room) => room.task));
+				if (identityKey === undefined) {
+					// init only fetches identity. Never hand a pending lookup to
+					// initializeConnection, which would open a socket after stop.
+					await client.init();
+					if (stopped) return;
+					identityKey = await client.getIdentityKey();
+				} else if (reconnect) {
+					resetting = true;
+					try {
+						await client.disconnectWebSocket();
+					} finally {
+						resetting = false;
+					}
+				}
+				if (stopped) return;
+				await Promise.all(
+					subscriptions.map(async (subscription) => {
+						try {
+							await client.listenForLiveMessages(subscription);
+						} catch (error) {
+							if (
+								(stopped || resetting) &&
+								error instanceof Error &&
+								error.message === "[MB CLIENT ERROR] WebSocket disconnected"
+							)
+								return;
+							logLiveFailure(
+								"listen",
+								{ host, messageBox: subscription.messageBox },
+								error,
+							);
+							if (!stopped && !resetting) {
+								setFailed(host, true);
+								retry();
+							}
+						}
+					}),
+				);
 			} catch (error) {
-				logLiveFailure("catch-up", { host }, error);
+				logLiveFailure("connect", { host }, error);
+				if (!stopped) {
+					setFailed(host, true);
+					retry();
+				}
 			}
-		};
+		}
+
 		const unsubscribe = client.onLiveStatus((status) => {
-			if (stopped || status.state === previous) return;
+			if (stopped || resetting) return;
 			const before = previous;
 			previous = status.state;
-			if (status.state === "live") {
-				setFailed(host, false);
-				needsCatchUp = true;
-				catchUp();
-			} else if (
-				before !== null &&
-				(status.state === "closed" || before === "live")
-			) {
-				if (status.state === "closed") setFailed(host, true);
+			if (status.state !== "live") confirmed.clear();
+			if (status.state === "closed" && before !== undefined) {
+				logLiveFailure(
+					"connection",
+					{ host },
+					status.reason ?? "Socket closed",
+				);
+				setFailed(host, true);
+				retry();
+			} else if (status.state === "reconnecting" && before === "live") {
 				console.warn("[live-inbox] connection lost", {
 					host,
-					state: status.state,
-					reason: status.reason ?? null,
+					reason: status.reason,
 				});
 			}
+
+			// 2.8.0 reports requested rooms as joined and may emit no status
+			// change on confirmation. Observe the authenticated server replies.
+			const transport = client.testSocket;
+			if (!transport || transport === socket) return;
+			socket = transport;
+			const getRoom = (data: { roomId?: unknown } | undefined) =>
+				rooms.find(
+					(room) => data?.roomId === `${identityKey}-${room.messageBox}`,
+				);
+			transport.on("joinedRoom", (data) => {
+				if (stopped || previous !== "live" || client.testSocket !== transport)
+					return;
+				const room = getRoom(data);
+				if (!room || confirmed.has(room)) return;
+				confirmed.add(room);
+				setFailed(room, false);
+				if (confirmed.size === rooms.length) {
+					setFailed(host, false);
+					clearTimeout(timer);
+					timer = undefined;
+					delay = 500;
+				}
+				try {
+					deps.onConnect?.([room.task]);
+				} catch (error) {
+					logLiveFailure(
+						"catch-up",
+						{ host, messageBox: room.messageBox },
+						error,
+					);
+				}
+			});
+			transport.on("joinFailed", (data) => {
+				if (stopped || previous !== "live" || client.testSocket !== transport)
+					return;
+				const room = getRoom(data);
+				if (!room) return;
+				confirmed.delete(room);
+				setFailed(room, true);
+				logLiveFailure(
+					"join",
+					{ host, messageBox: room.messageBox },
+					data?.code ?? "Room refused",
+				);
+			});
 		});
+
 		close.push(async () => {
+			clearTimeout(timer);
 			unsubscribe();
+			if (identityKey === undefined) return;
 			try {
 				await client.disconnectWebSocket();
 			} catch (error) {
 				logLiveFailure("disconnect", { host }, error);
 			}
 		});
-
-		for (const room of rooms) {
-			const detail = { host, messageBox: room.messageBox };
-			const onMessage = (message: PeerMessage) => {
-				if (stopped) return;
-				try {
-					deps.onArrival({ room, message });
-				} catch (error) {
-					logLiveFailure("arrival", detail, error);
-				}
-			};
-			const listen = (delay: number, initial: boolean) => {
-				const attempt = (async () => {
-					try {
-						await client.listenForLiveMessages({
-							messageBox: room.messageBox,
-							overrideHost: host,
-							onMessage,
-						});
-						if (stopped) return;
-						if (failures.has(room)) needsCatchUp = true;
-						setFailed(room, false);
-					} catch (error) {
-						logLiveFailure("listen", detail, error);
-						if (stopped) return;
-						setFailed(room, true);
-						const timer = setTimeout(() => {
-							timers.delete(timer);
-							listen(Math.min(delay * 2, 30_000), false);
-						}, delay);
-						timers.add(timer);
-					} finally {
-						if (initial) unsettled -= 1;
-						catchUp();
-					}
-				})();
-				attempts.add(attempt);
-				void attempt.then(() => attempts.delete(attempt));
-			};
-			listen(500, true);
-		}
+		void listen();
 	}
 
 	return {
 		stop() {
 			if (stopping) return stopping;
 			stopped = true;
-			for (const timer of timers) clearTimeout(timer);
-			timers.clear();
-			stopping = (async () => {
-				// A subscription awaiting the wallet's identity can still open a socket.
-				await Promise.all(attempts);
-				await Promise.all(close.map((disconnect) => disconnect()));
-			})();
+			stopping = Promise.all(close.map((disconnect) => disconnect())).then(
+				() => undefined,
+			);
 			return stopping;
 		},
 	};

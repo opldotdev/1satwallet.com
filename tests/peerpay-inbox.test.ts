@@ -916,6 +916,41 @@ describe("incoming payment records", () => {
 		);
 	});
 
+	it("persists the pending alert before a stalled acknowledgment, even if the next listing is empty", async () => {
+		const tx = await paidTx();
+		const msg = message("stalled-ack", tx);
+		const { wallet } = fakeWallet();
+		const ackStarted = Promise.withResolvers<void>();
+		const ackFinished = Promise.withResolvers<string>();
+		const boxes = fakeBoxes({ [OWN]: [msg] });
+		const run = syncPeerPayInbox({
+			hosts: [OWN],
+			wallet,
+			account: scope,
+			record: (outcome) => saveInboxSync(scope, outcome),
+			clientFor: () => ({
+				...boxes.clientFor(OWN),
+				acknowledgeMessage() {
+					ackStarted.resolve();
+					return ackFinished.promise;
+				},
+			}),
+		});
+		await ackStarted.promise;
+		try {
+			const beforeReload = loadIncomingPayments(scope).pendingAlerts;
+			assert.equal(beforeReload.length, 1);
+			const next = await sync({ [OWN]: [] }, wallet, [OWN], scope, (outcome) =>
+				saveInboxSync(scope, outcome),
+			);
+			assert.deepEqual(next.result.received, []);
+			assert.deepEqual(loadIncomingPayments(scope).pendingAlerts, beforeReload);
+		} finally {
+			ackFinished.resolve("success");
+			await run;
+		}
+	});
+
 	it("honors a saved received payment after its history row ages out", async () => {
 		const tx = await paidTx();
 		const msg = message("saved-receipt", tx);

@@ -150,7 +150,11 @@ describe("testnet surfaces", () => {
 		assert.match(engine, /endpointsOf\(chain\)/);
 		assert.match(
 			engine,
-			/syncMessages\.execute\(\s*\{[\s\S]*?wallet: withReceiptOutpoints\(wallet, receipt\.paymail\),\s*\},\s*\{ messageboxUrl \}/,
+			/messageBoxClientFor\(receiptWallet, chain, messageboxUrl\)/,
+		);
+		assert.match(
+			engine,
+			/syncDeliveryInbox\(\s*ctx,\s*messageboxUrl,\s*"paymail",/,
 		);
 	});
 

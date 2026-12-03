@@ -88,6 +88,8 @@ export function withReceiptOutpoints(
 		if (!txid)
 			throw new Error("Inbox BEEF is missing its subject transaction.");
 		const result = await wallet.internalizeAction(args, originator);
+		if (result?.accepted !== true)
+			throw new Error("Wallet refused the inbox output.");
 		for (const output of args.outputs)
 			outpoints.push(`${txid}.${output.outputIndex}`);
 		return result;
@@ -99,6 +101,37 @@ export function withReceiptOutpoints(
 			return typeof value === "function" ? value.bind(target) : value;
 		},
 	});
+}
+
+/** Keep paymail and cosign retries from announcing any previously accepted output. */
+export function dedupeReceiptOutpoints(
+	receipt: InboxReceipt,
+	chain: Chain,
+	identityKey: string,
+	storage: Pick<Storage, "getItem" | "setItem">,
+): InboxReceipt {
+	if (receipt.paymail.length === 0 && receipt.tokens.length === 0)
+		return receipt;
+	const key = `1sat:arrival-outpoints:${chain}:${identityKey}`;
+	const saved: unknown = JSON.parse(storage.getItem(key) ?? "[]");
+	if (
+		!Array.isArray(saved) ||
+		saved.some((value) => typeof value !== "string")
+	) {
+		throw new Error("Invalid saved arrival outpoints");
+	}
+	const seen = new Set<string>(saved);
+	const isNew = (outpoint: string) => {
+		if (seen.has(outpoint)) return false;
+		seen.add(outpoint);
+		return true;
+	};
+	const paymail = receipt.paymail.filter(isNew);
+	const tokens = receipt.tokens.filter(isNew);
+	if (paymail.length > 0 || tokens.length > 0) {
+		storage.setItem(key, JSON.stringify([...seen]));
+	}
+	return { ...receipt, paymail, tokens };
 }
 
 export type AlertPermission =
@@ -189,11 +222,11 @@ export async function requestAlertPermission(): Promise<AlertPermission> {
 	}
 }
 
-export async function showSystemAlert(alert: ArrivalAlert): Promise<void> {
+export async function showSystemAlert(alert: ArrivalAlert): Promise<boolean> {
 	let delivery: AlertDelivery = null;
 	try {
 		delivery = await alertDelivery();
-		if (!delivery || window.Notification.permission !== "granted") return;
+		if (!delivery || window.Notification.permission !== "granted") return false;
 		const options = {
 			body: alert.body,
 			tag: alert.tag,
@@ -208,6 +241,7 @@ export async function showSystemAlert(alert: ArrivalAlert): Promise<void> {
 		} else {
 			await delivery.showNotification(alert.title, options);
 		}
+		return true;
 	} catch (error) {
 		console.error("[alerts] notification failed", error);
 		if (delivery === "window" && error instanceof TypeError) {
@@ -216,5 +250,6 @@ export async function showSystemAlert(alert: ArrivalAlert): Promise<void> {
 		} else {
 			publishPermission("failed");
 		}
+		return false;
 	}
 }
