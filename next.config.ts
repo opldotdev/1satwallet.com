@@ -60,6 +60,7 @@ const nextConfig: NextConfig = {
 		localPatterns: [
 			{ pathname: "/oneSatLogoDark.png", search: "" },
 			{ pathname: "/download/*.png", search: "" },
+			{ pathname: "/download/features/*.webp", search: "" },
 			{
 				pathname: "/api/image",
 			},
