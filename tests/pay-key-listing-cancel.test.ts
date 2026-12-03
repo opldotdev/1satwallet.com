@@ -531,7 +531,7 @@ describe("cancel listings and continue (first run)", () => {
 			payKeyCancelActions: actions,
 			tokenIndexWait: { tries: 1, delayMs: 0 },
 		});
-		const pending = unconfirmedTokenReturns(timedOut);
+		const pending = unconfirmedTokenReturns(timedOut) ?? [];
 		assert.deepEqual(
 			pending.map((t) => t.txid),
 			["cancel-tok"],
@@ -553,6 +553,8 @@ describe("cancel listings and continue (first run)", () => {
 			"no BSV left the wallet while the token was queued",
 		);
 		assert.deepEqual(unconfirmedTokenReturns(early), pending);
+		// An error from anywhere else says nothing about pending returns.
+		assert.equal(unconfirmedTokenReturns(new Error("other")), null);
 
 		// Once indexed, the run continues and moves the token.
 		state = "valid";
@@ -585,7 +587,7 @@ describe("cancel listings and continue (first run)", () => {
 		});
 		assert.ok(error instanceof ListingCancelError);
 		assert.deepEqual(
-			unconfirmedTokenReturns(error).map((t) => t.txid),
+			(unconfirmedTokenReturns(error) ?? []).map((t) => t.txid),
 			["cancel-tok"],
 		);
 	});

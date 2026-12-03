@@ -644,6 +644,15 @@ export function summarizeOutcome(
 // ---------------------------------------------------------------------------
 
 const KNOWN_ERRORS: [RegExp, string][] = [
+	// Before the listing pattern: these mention a listing but no cancel failed.
+	[
+		/hasn't confirmed the returned tokens|token overlay could not be checked/i,
+		"Listings cancelled. The returned tokens aren't indexed yet, so nothing else moved. Try again in a few minutes.",
+	],
+	[
+		/not switched to the identity key[\s\S]*still listed/i,
+		"Some items are still listed, so the wallet wasn't upgraded.",
+	],
 	[
 		/listing.*(cancel|could not)|cancel.*listing/i,
 		"Some listings couldn't be cancelled.",

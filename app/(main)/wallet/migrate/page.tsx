@@ -8,6 +8,10 @@ import { buildInfo } from "@/lib/build-info";
 import { useBsv20ContentLabels } from "@/lib/hooks/use-bsv20-content";
 import { useDefaultOrdinalSelection } from "@/lib/hooks/use-default-ordinal-selection";
 import { useLegacyAssets } from "@/lib/hooks/use-legacy-assets";
+import {
+	pendingTokenReturnsKey,
+	usePendingTokenReturns,
+} from "@/lib/hooks/use-pending-token-returns";
 import { deriveIdentityKey } from "@/lib/keys";
 import { type AuditPlan, auditPlanFromScan } from "@/lib/sweep-audit/plan";
 import {
@@ -29,7 +33,6 @@ import {
 	offeredCancels,
 	type PayKeyCancelPlan,
 	partialRunResult,
-	type ReturnedToken,
 	requireMigrationTarget,
 	runFirstRunMigration,
 	runMigrationOnTarget,
@@ -103,11 +106,6 @@ export default function MigratePage() {
 	const [listingOffer, setListingOffer] = useState<ListingCancelOffer | null>(
 		null,
 	);
-	// Returned tokens the overlay had not confirmed yet; the next run waits
-	// for them before it moves anything.
-	const [unconfirmedTokens, setUnconfirmedTokens] = useState<ReturnedToken[]>(
-		[],
-	);
 	// An offer belongs to the wallet it was made for: a lock drops it.
 	useEffect(() => {
 		if (isWalletLocked || !walletKeys) setListingOffer(null);
@@ -160,6 +158,11 @@ export default function MigratePage() {
 		}
 		return null;
 	}, [migrationStatus]);
+	// Returned tokens the overlay had not confirmed yet; the next run waits
+	// for them before it moves anything.
+	const [unconfirmedTokens, setUnconfirmedTokens] = usePendingTokenReturns(
+		pendingTokenReturnsKey(toolbox.chain, legacy?.payAddress),
+	);
 
 	const assets = useLegacyAssets(
 		toolbox.connectionMode === "external" ? null : (legacy?.payAddress ?? null),
@@ -631,9 +634,13 @@ export default function MigratePage() {
 				trail.fail(err, partial);
 				if (partial) setSweepResult(emptySweepResult(partial));
 				setListingOffer(listingCancelOffer(err));
-				setUnconfirmedTokens(unconfirmedTokenReturns(err));
+				const pending = unconfirmedTokenReturns(err);
+				if (pending) setUnconfirmedTokens(pending);
 				// Cancels went through: the cached listings are stale now.
-				if (partial && partial.cancelTxids.length > 0) assets.rescan();
+				if (partial && partial.cancelTxids.length > 0) {
+					assets.rescan();
+					toolbox.refreshBalance();
+				}
 				setError(err instanceof Error ? err.message : String(err));
 				setPhase("error");
 			}
@@ -651,6 +658,7 @@ export default function MigratePage() {
 			plan,
 			beginAudit,
 			unconfirmedTokens,
+			setUnconfirmedTokens,
 		],
 	);
 

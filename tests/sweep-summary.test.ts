@@ -547,6 +547,21 @@ describe("shortError", () => {
 		);
 	});
 
+	it("says listings block the upgrade, or tokens are waiting, not that a cancel failed", () => {
+		assert.equal(
+			shortError(
+				'Your wallet was not switched to the identity key, because 1 output could not be moved out of the current wallet: 1 in "1sat" (abc.0): still listed; cancel the listing first. Everything is still in the current wallet.',
+			),
+			"Some items are still listed, so the wallet wasn't upgraded.",
+		);
+		assert.match(
+			shortError(
+				"The token listings were cancelled (t1), but the token overlay hasn't confirmed the returned tokens yet (t1.0: queued). Nothing else was moved. Try again in a few minutes.",
+			),
+			/^Listings cancelled\. The returned tokens aren't indexed yet/,
+		);
+	});
+
 	it("keeps the first sentence of an unknown error, capped", () => {
 		assert.equal(
 			shortError("Bad thing happened. More detail here."),

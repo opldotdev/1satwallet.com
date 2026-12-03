@@ -331,9 +331,13 @@ const UNCONFIRMED_TOKENS = Symbol("migration-unconfirmed-tokens");
 
 /**
  * Returned BSV-21 outputs the token overlay had not confirmed when the run
- * threw. The next run waits for them again before it moves anything.
+ * threw; the next run waits for them again before it moves anything. Null
+ * when the error does not say (it did not come from runFirstRunMigration),
+ * so the caller keeps what it had.
  */
-export function unconfirmedTokenReturns(error: unknown): ReturnedToken[] {
+export function unconfirmedTokenReturns(
+	error: unknown,
+): ReturnedToken[] | null {
 	if (error && typeof error === "object" && UNCONFIRMED_TOKENS in error) {
 		return [
 			...(error as { [UNCONFIRMED_TOKENS]: ReturnedToken[] })[
@@ -341,7 +345,7 @@ export function unconfirmedTokenReturns(error: unknown): ReturnedToken[] {
 			],
 		];
 	}
-	return [];
+	return null;
 }
 
 export interface TokenIndexWait {
@@ -550,14 +554,17 @@ export interface MigrationRun {
 export async function runFirstRunMigration(
 	deps: FirstRunMigrationDeps,
 ): Promise<MigrationRun> {
-	const current = requireMigrationTarget(deps.current);
 	const done: FirstRunDone = {
 		cancelTxids: [],
 		transferTxids: [],
 		unconfirmedTokens: [...(deps.awaitTokens ?? [])],
 	};
 	try {
-		return await firstRunSteps(deps, current, done);
+		return await firstRunSteps(
+			deps,
+			requireMigrationTarget(deps.current),
+			done,
+		);
 	} catch (error) {
 		if (error && typeof error === "object") {
 			Object.defineProperty(error, UNCONFIRMED_TOKENS, {
