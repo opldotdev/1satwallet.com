@@ -360,11 +360,6 @@ interface WalletToolboxContextValue {
 
 	/** The built-in wallet's storage; null for an external wallet or an older SDK. */
 	storageStatus: WalletStorageState | null;
-	/**
-	 * The provider chosen for this wallet that could not be reached when it
-	 * opened. The wallet then opened read-only on the 1Sat storage.
-	 */
-	storageUnreachable: string | null;
 	/** True when the built-in wallet can move to another storage provider. */
 	canChangeWalletStorage: boolean;
 	/**
@@ -422,11 +417,6 @@ export function WalletToolboxProvider({
 	const [providerType, setProviderType] = useState<string | null>(null);
 	const walletResultRef = useRef<WebWalletResult | null>(null);
 	const [storageStatus, setStorageStatus] = useState<WalletStorageState | null>(
-		null,
-	);
-	// The saved provider that could not be reached at open, when the wallet
-	// opened on the 1Sat storage instead.
-	const [storageUnreachable, setStorageUnreachable] = useState<string | null>(
 		null,
 	);
 	// The built-in wallet's manager and overlay, kept beside walletResultRef so
@@ -731,7 +721,6 @@ export function WalletToolboxProvider({
 			setServices(null);
 			setIdentityKey(null);
 			setStorageStatus(null);
-			setStorageUnreachable(null);
 			setConnectionMode("none");
 			setConnectionStatus(status);
 			setProviderType(null);
@@ -1132,54 +1121,12 @@ export function WalletToolboxProvider({
 				const storageIdentityKey =
 					await loadOrCreateWalletStorageIdentity(chain);
 
-				const chosenRemote = walletStorageUrl(chain, newIdentityKey);
-				const defaultRemote = defaultWalletStorageUrl(chain);
-				const open = (activeRemote: string) =>
-					createWebWallet({
-						privateKey: rootKey,
-						chain,
-						activeRemote,
-						storageIdentityKey,
-					});
-				let unreachable: string | null = null;
-				let result: WebWalletResult;
-				try {
-					result = await open(chosenRemote);
-				} catch (error) {
-					// A provider the user chose is down: open on the 1Sat storage
-					// instead of locking them out. Its row names the chosen store,
-					// so the wallet comes up read-only (the move is followed, not
-					// undone) and Settings offers to reconnect. Only a saved choice
-					// falls back; the default failing is still an open failure.
-					if (
-						chosenRemote === defaultRemote ||
-						isRateLimited(error) ||
-						generation !== connectionGenerationRef.current
-					) {
-						throw error;
-					}
-					reportFailure(
-						{
-							category: "provider",
-							code: "provider.failed",
-							operation: "wallet.initialize.storage",
-							recoverable: true,
-							context: {
-								mode: "built-in",
-								provider: storageHostOf(chosenRemote),
-							},
-						},
-						error,
-					);
-					result = await open(defaultRemote);
-					if (storageStatusOf(result)?.movedTo) {
-						unreachable = chosenRemote;
-					} else {
-						// The wallet still lives on the default store, so the saved
-						// choice is stale: forget it rather than offer "Try again".
-						saveStorageChoice(chain, newIdentityKey, null, defaultRemote);
-					}
-				}
+				const result = await createWebWallet({
+					privateKey: rootKey,
+					chain,
+					activeRemote: walletStorageUrl(chain, newIdentityKey),
+					storageIdentityKey,
+				});
 				pendingResult = result;
 				if (generation !== connectionGenerationRef.current) {
 					await result.destroy();
@@ -1262,7 +1209,6 @@ export function WalletToolboxProvider({
 				setColorOverlay(color?.overlay ?? null);
 				setIdentityKey(newIdentityKey);
 				setStorageStatus(storageStatusOf(result));
-				setStorageUnreachable(unreachable);
 				setConnectionMode("built-in");
 				setConnectionStatus("ready");
 				setProviderType("1sat-web");
@@ -1627,7 +1573,6 @@ export function WalletToolboxProvider({
 				url,
 				defaultWalletStorageUrl(chain),
 			);
-			setStorageUnreachable(null);
 			reportDiagnostic({
 				category: "provider",
 				code: "provider.state",
@@ -1688,7 +1633,6 @@ export function WalletToolboxProvider({
 			destroyWallet,
 			refreshBalance: refreshBalance,
 			storageStatus,
-			storageUnreachable,
 			canChangeWalletStorage:
 				connectionMode === "built-in" && storageStatus !== null,
 			changeWalletStorage,
@@ -1739,7 +1683,6 @@ export function WalletToolboxProvider({
 			destroyWallet,
 			refreshBalance,
 			storageStatus,
-			storageUnreachable,
 			changeWalletStorage,
 		],
 	);

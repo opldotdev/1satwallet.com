@@ -48,7 +48,7 @@ describe("wallet storage endpoint", () => {
 		const provider = read("providers/wallet-toolbox-provider.tsx");
 		assert.match(
 			provider,
-			/const chosenRemote = walletStorageUrl\(chain, newIdentityKey\);/,
+			/activeRemote: walletStorageUrl\(chain, newIdentityKey\),/,
 		);
 		assert.doesNotMatch(provider, /https:\/\/wallet\.1sat\.app/);
 		const settings = read("components/wallet/wallet-settings-form.tsx");

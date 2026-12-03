@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { PrivateKey } from "@bsv/sdk";
+import { PrivateKey, ProtoWallet } from "@bsv/sdk";
 import { endpointsOf } from "@/lib/chain-endpoints";
 import { openTestnetBackup } from "./test-network";
 
@@ -95,6 +95,8 @@ export interface TestWallet {
 	identityKey: string;
 	/** The decrypted private keys, as WIF and hex: redacted from all output. */
 	keySecrets: string[];
+	/** Signs as the wallet's identity key, for setup done outside the page. */
+	signer: ProtoWallet;
 }
 
 let walletA: Promise<TestWallet> | undefined;
@@ -112,6 +114,11 @@ export function testWalletA(): Promise<TestWallet> {
 			env.E2E_WALLET_PASSPHRASE,
 			"E2E_WALLET_A_BACKUP",
 		);
+		const rootWif = keys.identityPk ?? keys.payPk;
+		const root = PrivateKey.fromWif(rootWif);
+		if (root.toPublicKey().toString() !== identityKey) {
+			throw new Error("Wallet A's root key does not match its identity key.");
+		}
 		return {
 			backup: env.E2E_WALLET_A_BACKUP,
 			passphrase: env.E2E_WALLET_PASSPHRASE,
@@ -119,6 +126,7 @@ export function testWalletA(): Promise<TestWallet> {
 			keySecrets: [keys.payPk, keys.ordPk, keys.identityPk]
 				.filter((wif): wif is string => typeof wif === "string" && !!wif)
 				.flatMap((wif) => [wif, PrivateKey.fromWif(wif).toHex()]),
+			signer: new ProtoWallet(root),
 		};
 	})();
 	return walletA;
