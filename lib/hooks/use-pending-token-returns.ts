@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useMemo } from "react";
 import type { ReturnedToken } from "@/lib/wallet/first-run-migration";
 
 /**
@@ -68,22 +68,24 @@ function browserStorage(): Storage | null {
 	}
 }
 
-/** The pending returns for `key`, and a setter that also saves them. */
-export function usePendingTokenReturns(
-	key: string | null,
-): [ReturnedToken[], (next: ReturnedToken[]) => void] {
-	const [returns, setReturns] = useState<ReturnedToken[]>([]);
-	useEffect(() => {
+/**
+ * `read` gives the saved list as it is now, so a run started in one tab sees
+ * what another tab saved; `save` replaces it.
+ */
+export function usePendingTokenReturns(key: string | null): {
+	read: () => ReturnedToken[];
+	save: (next: ReturnedToken[]) => void;
+} {
+	const read = useCallback(() => {
 		const storage = browserStorage();
-		setReturns(key && storage ? loadPendingTokenReturns(storage, key) : []);
+		return key && storage ? loadPendingTokenReturns(storage, key) : [];
 	}, [key]);
-	const update = useCallback(
+	const save = useCallback(
 		(next: ReturnedToken[]) => {
-			setReturns(next);
 			const storage = browserStorage();
 			if (key && storage) savePendingTokenReturns(storage, key, next);
 		},
 		[key],
 	);
-	return [returns, update];
+	return useMemo(() => ({ read, save }), [read, save]);
 }

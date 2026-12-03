@@ -398,7 +398,10 @@ export async function waitForReturnedTokens(
 				);
 				for (const outpoint of outpoints) {
 					const state = states.get(outpoint) ?? "unknown";
-					if (state !== "valid") pending.push(`${outpoint}: ${state}`);
+					// Spent: already moved on, so nothing waits on it here.
+					if (state !== "valid" && state !== "spent") {
+						pending.push(`${outpoint}: ${state}`);
+					}
 				}
 			}
 		} catch (error) {

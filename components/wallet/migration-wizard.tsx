@@ -152,7 +152,7 @@ export function MigrationWizard() {
 			: null;
 	// Returned tokens the overlay had not confirmed yet; the next run waits
 	// for them before it moves anything.
-	const [unconfirmedTokens, setUnconfirmedTokens] = usePendingTokenReturns(
+	const pendingTokens = usePendingTokenReturns(
 		pendingTokenReturnsKey(toolbox.chain, legacyPayAddress),
 	);
 	const legacyOrdAddress =
@@ -365,7 +365,7 @@ export function MigrationWizard() {
 					current: toolbox,
 					listings: offered ? [] : plan.cancel,
 					payKeyCancels: offered,
-					awaitTokens: unconfirmedTokens,
+					awaitTokens: pendingTokens.read(),
 					identityWif,
 					isInitialized: toolbox.isInitialized,
 					destroyWallet: toolbox.destroyWallet,
@@ -442,7 +442,7 @@ export function MigrationWizard() {
 					transferTxids: run.transferTxids,
 				};
 				trail.finish(finalResult);
-				setUnconfirmedTokens([]);
+				pendingTokens.save([]);
 				setSweepResult(finalResult);
 				if (run.sweep || run.transferTxids.length > 0) {
 					assets.rescan();
@@ -459,7 +459,7 @@ export function MigrationWizard() {
 				if (partial) setSweepResult(emptySweepResult(partial));
 				setListingOffer(listingCancelOffer(err));
 				const pending = unconfirmedTokenReturns(err);
-				if (pending) setUnconfirmedTokens(pending);
+				if (pending) pendingTokens.save(pending);
 				// Cancels went through: the cached listings are stale now.
 				if (partial && partial.cancelTxids.length > 0) {
 					assets.rescan();
@@ -482,8 +482,7 @@ export function MigrationWizard() {
 			plan.sweepBsv20,
 			plan,
 			beginAudit,
-			unconfirmedTokens,
-			setUnconfirmedTokens,
+			pendingTokens,
 		],
 	);
 

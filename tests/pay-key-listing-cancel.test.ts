@@ -568,6 +568,24 @@ describe("cancel listings and continue (first run)", () => {
 		assert.deepEqual(log, ["persist", "destroy", "init", "sweep"]);
 	});
 
+	it("does not wait on a returned token that was already spent", async () => {
+		const { deps, cancelActions } = setup();
+		const offer = listingCancelOffer(await firstAttempt(deps));
+		assert.ok(offer);
+		const run = await runFirstRunMigration({
+			...deps,
+			listings: [],
+			payKeyCancels: offer.plan,
+			payKeyCancelActions: {
+				...cancelActions,
+				tokenStatus: async (_ctx, _id, outpoints) =>
+					outpoints.map((outpoint) => ({ outpoint, state: "spent" })),
+			},
+			tokenIndexWait: { tries: 1, delayMs: 0 },
+		});
+		assert.deepEqual(run.cancelTxids, ["cancel-ord", "cancel-tok"]);
+	});
+
 	it("keeps a token cancel that went through for the next run when a later cancel fails", async () => {
 		const { deps, cancelActions } = setup();
 		const offer = listingCancelOffer(await firstAttempt(deps));
