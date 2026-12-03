@@ -1171,8 +1171,14 @@ export function WalletToolboxProvider({
 						},
 						error,
 					);
-					unreachable = chosenRemote;
 					result = await open(defaultRemote);
+					if (storageStatusOf(result)?.movedTo) {
+						unreachable = chosenRemote;
+					} else {
+						// The wallet still lives on the default store, so the saved
+						// choice is stale: forget it rather than offer "Try again".
+						saveStorageChoice(chain, newIdentityKey, null, defaultRemote);
+					}
 				}
 				pendingResult = result;
 				if (generation !== connectionGenerationRef.current) {
