@@ -23,6 +23,7 @@ const scanFixture = {
 	listings: [],
 	locked: [],
 	run: [],
+	twetch: [],
 	totalFundingSats: 0,
 };
 
