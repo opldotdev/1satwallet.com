@@ -7,7 +7,7 @@
  * Sound Design Philosophy:
  * - Soft, clean digital tones
  * - Short durations (< 0.5s feel)
- * - Low volume: taps stay quiet (about 0.06 - 0.15)
+ * - Low volume: taps stay quiet (about 0.06 - 0.15 of full level, files at half amplitude)
  * - Premium, subtle feedback
  */
 
@@ -30,16 +30,19 @@ export type SoundName = keyof typeof SOUNDS;
 
 /**
  * Default volume levels for each sound category.
- * Keep these low for subtle, non-intrusive feedback.
+ * Keep these low for subtle, non-intrusive feedback. The files in public/sounds are mastered at
+ * half amplitude, so these levels are double what they would otherwise be: browsers that honour
+ * them play each sound at half of this number, and iPhone Safari, which ignores an audio
+ * element's volume, plays every sound at half of full level instead of full.
  */
 export const SOUND_VOLUMES: Record<SoundName, number> = {
-	click: 0.06, // Very subtle
-	success: 0.1, // Slightly more noticeable
-	payChime: 0.15, // One-second coin chime
-	error: 0.12, // Noticeable but not harsh
-	alert: 0.3, // Needs attention
-	dialog: 0.12, // Open/close and tab changes
-	decline: 0.15, // Moderate
+	click: 0.12, // Very subtle
+	success: 0.2, // Slightly more noticeable
+	payChime: 0.3, // One-second coin chime
+	error: 0.24, // Noticeable but not harsh
+	alert: 0.6, // Needs attention
+	dialog: 0.24, // Open/close and tab changes
+	decline: 0.3, // Moderate
 };
 
 /**
