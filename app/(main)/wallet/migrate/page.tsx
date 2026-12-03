@@ -557,6 +557,10 @@ export default function MigratePage() {
 				sweepBsv20: tokenGroupsWithoutOffered(plan.sweepBsv20, skip, earlier),
 			};
 			const ordinalsToSweep = withoutOffered(sweepOrdinals, skip, earlier);
+			// Returned tokens this run waits for, and the ones it adds.
+			const awaited = pendingTokens.read();
+			const owned = new Set(awaited.map((t) => t.txid));
+			const ownedTxids = () => [...owned];
 			const trail = beginAudit(
 				// Listings an earlier attempt cancelled aren't left open.
 				{
@@ -658,8 +662,14 @@ export default function MigratePage() {
 						current: toolbox,
 						listings: offered ? [] : plan.cancel,
 						payKeyCancels: offered,
-						awaitTokens: pendingTokens.read(),
-						savePendingTokens: pendingTokens.save,
+						awaitTokens: awaited,
+						savePendingTokens: (pending) => {
+							for (const t of pending) owned.add(t.txid);
+							return pendingTokens.update(
+								pending.map((t) => t.txid),
+								pending,
+							);
+						},
 						identityWif,
 						isInitialized: toolbox.isInitialized,
 						destroyWallet: toolbox.destroyWallet,
@@ -688,7 +698,8 @@ export default function MigratePage() {
 					transferTxids: run.transferTxids,
 				};
 				trail.finish(finalResult);
-				pendingTokens.save([]);
+				// Every return this run waited for was confirmed.
+				pendingTokens.update(ownedTxids(), []);
 				cancelledEarlier.current = [];
 				setSweepResult(finalResult);
 				if (run.sweep || run.transferTxids.length > 0) {
@@ -710,7 +721,7 @@ export default function MigratePage() {
 					...cancelledListingOutpoints(err),
 				];
 				const pending = unconfirmedTokenReturns(err);
-				if (pending) pendingTokens.save(pending);
+				if (pending) pendingTokens.update(ownedTxids(), pending);
 				// Cancels went through: the wallet's cached listings are stale now.
 				// Only the wallet inventory: a legacy rescan could change the
 				// ordinal selection the person approved.

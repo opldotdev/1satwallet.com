@@ -85,13 +85,15 @@ function mergeReturns(
 
 /**
  * `read` gives the saved list as it is now, so a run started in one tab sees
- * what another tab saved; `save` replaces it. The tab also keeps its own
- * copy, so a failed browser write still protects the next run in this tab,
- * from either screen.
+ * what another tab saved. `update` changes only one run's entries: it drops
+ * the txids that run handled and adds what it still has pending, leaving
+ * entries another tab saved alone. The tab also keeps its own copy, so a
+ * failed browser write still protects the next run in this tab, from either
+ * screen. `update` returns false when the browser write failed.
  */
 export function usePendingTokenReturns(key: string | null): {
 	read: () => ReturnedToken[];
-	save: (next: ReturnedToken[]) => boolean;
+	update: (handled: readonly string[], pending: ReturnedToken[]) => boolean;
 } {
 	const read = useCallback(() => {
 		const kept = key ? (tabCopy.get(key) ?? []) : [];
@@ -99,17 +101,27 @@ export function usePendingTokenReturns(key: string | null): {
 		const stored = key && storage ? loadPendingTokenReturns(storage, key) : [];
 		return mergeReturns(stored, kept);
 	}, [key]);
-	const save = useCallback(
-		(next: ReturnedToken[]) => {
-			if (key) tabCopy.set(key, [...next]);
+	const update = useCallback(
+		(handled: readonly string[], pending: ReturnedToken[]) => {
+			if (!key) return false;
+			const drop = new Set(handled);
+			const apply = (list: readonly ReturnedToken[]) =>
+				mergeReturns(
+					list.filter((t) => !drop.has(t.txid)),
+					pending,
+				);
+			tabCopy.set(key, apply(tabCopy.get(key) ?? []));
 			const storage = browserStorage();
-			return key && storage
-				? savePendingTokenReturns(storage, key, next)
-				: false;
+			if (!storage) return false;
+			return savePendingTokenReturns(
+				storage,
+				key,
+				apply(loadPendingTokenReturns(storage, key)),
+			);
 		},
 		[key],
 	);
-	return useMemo(() => ({ read, save }), [read, save]);
+	return useMemo(() => ({ read, update }), [read, update]);
 }
 
 /**

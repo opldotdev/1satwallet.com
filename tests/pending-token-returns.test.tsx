@@ -83,7 +83,7 @@ describe("pending token returns", () => {
 		assert.ok(probed);
 		const pending = probed as ReturnType<typeof usePendingTokenReturns>;
 		// No browser storage here, so the write fails.
-		assert.equal(pending.save([returned]), false);
+		assert.equal(pending.update([returned.txid], [returned]), false);
 		assert.deepEqual(pending.read(), [returned]);
 		// A screen opened again in the same tab still sees it.
 		renderToStaticMarkup(<Probe />);
@@ -92,7 +92,15 @@ describe("pending token returns", () => {
 			(probed as ReturnType<typeof usePendingTokenReturns>).read(),
 			[returned],
 		);
-		pending.save([]);
+		// A run changes only its own entries: another run's stay.
+		const other: ReturnedToken = { ...returned, txid: "dd".repeat(32) };
+		pending.update([], [other]);
+		pending.update([returned.txid], []);
+		assert.deepEqual(
+			pending.read().map((t) => t.txid),
+			[other.txid],
+		);
+		pending.update([other.txid], []);
 		assert.deepEqual(pending.read(), []);
 	});
 });
