@@ -110,7 +110,7 @@ export const chapters: Chapter[] = [
 			"Profile with name, avatar, banner, website and paymail",
 			"Use one of your ordinals as your avatar",
 			"Bind an OpNS name, claimed at 1sat.name",
-			"Send BSV and 1Color tokens to a handle",
+			"Send BSV and 1Color tokens to a handle. On mainnet, set up the token's overlay before sending 1Color.",
 		],
 		accent: "#f0bb00",
 		shots: [
@@ -171,7 +171,7 @@ export const chapters: Chapter[] = [
 		body: "Each token sits in the stack with its balance on the front.",
 		points: [
 			"BSV-21 tokens: hold and send",
-			"1Color (BRC-162): hold, receive and send to a handle",
+			"1Color (BRC-162): hold, receive and send to a handle. On mainnet, set up the token's overlay before sending 1Color.",
 			"OpNS names as Name passes",
 			"Theme Tokens with their own art",
 		],
@@ -196,9 +196,9 @@ export const chapters: Chapter[] = [
 		id: "market",
 		eyebrow: "Market and locks",
 		title: "Buy a listing. Lock for later.",
-		body: "Buy any open-market listing by its outpoint. Lock bitcoin until a block height you choose.",
+		body: "Buy open-market OrdLock listings by outpoint. Lock bitcoin until a block height you choose.",
 		points: [
-			"Buy any OrdLock listing",
+			"Buy OrdLock v2 listings",
 			"Manage and delist your own listings",
 			"Lock sats to a block height",
 			"See the total locked and the next unlock",

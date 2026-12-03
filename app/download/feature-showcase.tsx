@@ -123,10 +123,17 @@ export function FeatureShowcase() {
 			`[data-chapter="${stops[target.current]}"]`,
 		);
 		if (root && here) {
-			// Inside a chapter taller than the screen, arrows scroll normally.
 			const box = here.getBoundingClientRect();
-			if (forward && box.bottom > root.clientHeight + 4) return;
-			if (back && box.top < -4) return;
+			const remaining = forward ? box.bottom - root.clientHeight : -box.top;
+			if (remaining > 4) {
+				// Arrows scroll natively. Letter keys stop at the chapter edge.
+				if (event.key === "j" || event.key === "k") {
+					event.preventDefault();
+					const distance = Math.min(root.clientHeight, remaining);
+					root.scrollBy({ top: forward ? distance : -distance });
+				}
+				return;
+			}
 		}
 		event.preventDefault();
 		target.current = Math.min(
