@@ -13,7 +13,6 @@
  */
 
 import {
-	MessageBoxClient,
 	PeerPayClient,
 	STANDARD_PAYMENT_MESSAGEBOX,
 } from "@bsv/message-box-client";
@@ -25,6 +24,8 @@ import {
 	messageBoxClientFor,
 	networkPresetOf,
 } from "@/lib/wallet/peerpay-inbox";
+import { readMessageboxAdvertisements } from "./messagebox-advertisements";
+import { messageboxBaseUrl } from "./messagebox-url";
 
 export interface PeerPayPaymentToken {
 	customInstructions: { derivationPrefix: string; derivationSuffix: string };
@@ -161,6 +162,8 @@ export function peerPayOutbox(
 /** Short messages for a recipient whose MessageBox can't be found. */
 export const RECIPIENT_MESSAGEBOX_MESSAGE = {
 	none: "This recipient hasn't set up a messagebox. Nothing was sent.",
+	ambiguous:
+		"This recipient advertises several different MessageBoxes. Ask them to update wallet discovery. Nothing was sent.",
 	unchecked:
 		"Couldn't look up this recipient's messagebox. Nothing was sent. Try again later.",
 } as const;
@@ -376,9 +379,11 @@ export async function retryPeerPayDelivery(
 		return {
 			ok: false,
 			message:
-				error instanceof RecipientMessageboxError && error.kind === "none"
-					? "This recipient no longer advertises a messagebox. Try again later."
-					: "Couldn't look up this recipient's messagebox. Try again later.",
+				error instanceof RecipientMessageboxError && error.kind === "ambiguous"
+					? "This recipient advertises several different MessageBoxes. Ask them to update wallet discovery."
+					: error instanceof RecipientMessageboxError && error.kind === "none"
+						? "This recipient no longer advertises a messagebox. Try again later."
+						: "Couldn't look up this recipient's messagebox. Try again later.",
 		};
 	}
 	try {
@@ -403,48 +408,21 @@ const recipientHostMessage = (error: unknown): string =>
 		? error.userMessage
 		: RECIPIENT_MESSAGEBOX_MESSAGE.unchecked;
 
-/**
- * The MessageBox a recipient advertises on this chain's overlay. The
- * client's own lookup answers an unreachable overlay with no
- * advertisements, so the overlay is asked first: "none" is said only when a
- * host answered with none.
- */
+/** Accept one verified destination before a payment can be built. */
 export async function advertisedMessagebox(
 	recipient: string,
-	deps: {
-		lookup: (
-			identityKey: string,
-		) => Promise<{ outputs: number; answered: boolean }>;
-		advertisements: (identityKey: string) => Promise<{ host: string }[]>;
-	},
+	read: (identityKey: string) => Promise<{ host: string }[]>,
 ): Promise<string> {
-	let listed: { outputs: number; answered: boolean };
+	let hosts: Set<string>;
 	try {
-		listed = await deps.lookup(recipient);
+		const tokens = await read(recipient);
+		hosts = new Set(tokens.map((token) => messageboxBaseUrl(token.host)));
 	} catch (error) {
 		throw new RecipientMessageboxError("unchecked", { cause: error });
 	}
-	if (listed.outputs === 0) {
-		throw new RecipientMessageboxError(listed.answered ? "none" : "unchecked", {
-			cause: new Error(
-				listed.answered
-					? "No ls_messagebox advertisement for the recipient"
-					: "No overlay host answered the advertisement lookup",
-			),
-		});
-	}
-	const tokens = await deps.advertisements(recipient);
-	const [first] = tokens;
-	if (!first) {
-		// Listed a moment ago, so an empty read is the client's swallowed
-		// lookup failure or advertisements that don't verify.
-		throw new RecipientMessageboxError("unchecked", {
-			cause: new Error(
-				`${listed.outputs} advertisement(s) listed, none could be read`,
-			),
-		});
-	}
-	return first.host;
+	if (hosts.size === 0) throw new RecipientMessageboxError("none");
+	if (hosts.size > 1) throw new RecipientMessageboxError("ambiguous");
+	return [...hosts][0];
 }
 
 /**
@@ -458,27 +436,11 @@ export function livePeerPayDeps(
 ): Pick<PeerPaySendDeps, "recipientHost" | "createToken" | "deliver"> {
 	const networkPreset = networkPresetOf(chain);
 	const resolver = new LookupResolver({ networkPreset });
-	// Only its overlay lookup is used, which reads no MessageBox host.
-	const lookupClient = new MessageBoxClient({
-		walletClient: wallet,
-		networkPreset,
-	});
 	return {
 		recipientHost: (recipient) =>
-			advertisedMessagebox(recipient, {
-				lookup: async (identityKey) => {
-					const { answer, progress } = await resolver.queryDetailed({
-						service: "ls_messagebox",
-						query: { identityKey },
-					});
-					return {
-						outputs: answer.type === "output-list" ? answer.outputs.length : 0,
-						answered: progress.successfulHosts > 0,
-					};
-				},
-				advertisements: (identityKey) =>
-					lookupClient.queryAdvertisements(identityKey),
-			}),
+			advertisedMessagebox(recipient, (key) =>
+				readMessageboxAdvertisements(resolver, key),
+			),
 		createToken: async (recipient, amount, host) => {
 			const token = await new PeerPayClient({
 				walletClient: wallet,

@@ -16,11 +16,22 @@ import {
 	type SyncTransactionInboxResult,
 	syncTransactionInbox,
 } from "@1sat/actions";
-import { type HandleResolution, resolveHandle } from "@1sat/client";
-import { HANDLE_CERT_TYPE } from "@1sat/types";
-import { MasterCertificate, type WalletInterface } from "@bsv/sdk";
+import {
+	type HandleResolution,
+	parseHandle,
+	resolveHandle,
+	TxoClient,
+} from "@1sat/client";
+import { HANDLE_CERT_TYPE, normalizeOutpoint } from "@1sat/types";
+import {
+	Certificate,
+	MasterCertificate,
+	Utils,
+	type WalletInterface,
+} from "@bsv/sdk";
 import { type Chain, endpointsOf } from "@/lib/chain-endpoints";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
+import { messageboxBaseUrl } from "./messagebox-url";
 
 /** A BRC-169 handle certificate held in the wallet, with its fields decrypted. */
 export interface HeldHandle {
@@ -28,6 +39,7 @@ export interface HeldHandle {
 	domain: string;
 	certifier: string;
 	serialNumber: string;
+	certificate?: Certificate;
 }
 
 /** `@handle@domain`, the form senders type and `resolveHandle` takes. */
@@ -66,197 +78,395 @@ function logFailure(
 	console.error(`[handles] ${operation} failed`, { ...detail, error });
 }
 
-/**
- * The BRC-169 handle certificates the wallet holds, with `handle` and
- * `domain` decrypted (BRC-52). `listCertificates` returns the master keyring
- * the certifier encrypted for this wallet, so the wallet decrypts it with the
- * certifier as counterparty. A certificate whose fields can't be decrypted is
- * logged and left out.
- */
-export async function listHandles(
-	wallet: Pick<WalletInterface, "listCertificates" | "decrypt">,
-): Promise<HeldHandle[]> {
-	const { certificates } = await wallet.listCertificates({
-		types: [HANDLE_CERT_TYPE],
-		certifiers: [],
-	});
+const PRIMARY_TYPE = "myjPvkwiyYPEpN5LrLLePQFYA7R6ES8TqTFGOAYg/V0=";
+const DISABLED_REVOCATION = `${"0".repeat(64)}.0`;
+const CERTIFICATE_PAGE_SIZE = 10;
+
+type HandleWallet = Pick<WalletInterface, "listCertificates" | "decrypt">;
+
+function certificateOf(raw: Record<string, unknown>): Certificate {
+	const { type, serialNumber, subject, certifier, signature, fields } = raw;
+	const revocation = raw.revocationOutpoint;
+	const outpoint =
+		typeof revocation === "object" &&
+		revocation !== null &&
+		"txid" in revocation &&
+		"vout" in revocation
+			? `${revocation.txid}.${revocation.vout}`
+			: revocation === "0".repeat(64)
+				? DISABLED_REVOCATION
+				: revocation;
+	if (
+		typeof type !== "string" ||
+		typeof serialNumber !== "string" ||
+		typeof subject !== "string" ||
+		typeof certifier !== "string" ||
+		typeof signature !== "string" ||
+		typeof outpoint !== "string" ||
+		!/^[0-9a-f]{64}\.\d+$/i.test(outpoint) ||
+		!fields ||
+		typeof fields !== "object" ||
+		Object.values(fields).some((field) => typeof field !== "string")
+	)
+		throw new Error("Invalid handle certificate");
+	return new Certificate(
+		type,
+		serialNumber,
+		subject,
+		certifier,
+		outpoint,
+		fields as Record<string, string>,
+		signature,
+	);
+}
+
+async function readHandleCertificates(wallet: HandleWallet, types: string[]) {
 	const handles: HeldHandle[] = [];
-	for (const cert of certificates) {
-		try {
-			const fields = await MasterCertificate.decryptFields(
-				wallet as WalletInterface,
-				cert.keyring ?? {},
-				cert.fields,
-				cert.certifier,
-			);
-			if (!fields.handle || !fields.domain) {
-				throw new Error("The certificate has no handle or domain field");
+	const designations: HeldHandle[] = [];
+	const failures: Error[] = [];
+	for (let offset = 0; ; ) {
+		const { certificates, totalCertificates } = await wallet.listCertificates({
+			types,
+			certifiers: [],
+			offset,
+			limit: CERTIFICATE_PAGE_SIZE,
+		});
+		for (const raw of certificates) {
+			try {
+				const certificate = certificateOf({ ...raw });
+				if (
+					!types.includes(certificate.type) ||
+					!(await certificate.verify())
+				) {
+					throw new Error("The certificate signature or type is invalid");
+				}
+				const fields = await MasterCertificate.decryptFields(
+					wallet as WalletInterface,
+					raw.keyring ?? {},
+					certificate.fields,
+					certificate.certifier,
+				);
+				if (!fields.handle || !fields.domain) {
+					throw new Error("The certificate has no handle or domain field");
+				}
+				const binding = {
+					handle: fields.handle.toLowerCase(),
+					domain: fields.domain.toLowerCase(),
+					certifier: certificate.certifier,
+					serialNumber: certificate.serialNumber,
+					certificate,
+				};
+				(certificate.type === PRIMARY_TYPE ? designations : handles).push(
+					binding,
+				);
+			} catch (error) {
+				logFailure(
+					"read-certificate",
+					{ serialNumber: raw.serialNumber },
+					error,
+				);
+				failures.push(
+					new Error(`Could not read handle certificate ${raw.serialNumber}`, {
+						cause: error,
+					}),
+				);
 			}
-			handles.push({
-				handle: fields.handle,
-				domain: fields.domain,
-				certifier: cert.certifier,
-				serialNumber: cert.serialNumber,
-			});
-		} catch (error) {
-			logFailure(
-				"decrypt-certificate",
-				{ serialNumber: cert.serialNumber, certifier: cert.certifier },
-				error,
-			);
 		}
+		offset += certificates.length;
+		if (certificates.length === 0 && offset < totalCertificates) {
+			throw new Error("The wallet returned an incomplete certificate list");
+		}
+		// Some older storage providers report only the size of a full page.
+		if (
+			certificates.length < CERTIFICATE_PAGE_SIZE &&
+			offset >= totalCertificates
+		)
+			break;
 	}
+	return { handles, designations, failures };
+}
+
+/** Callers that require a complete handle list get an error for a partial read. */
+export async function listHandles(wallet: HandleWallet): Promise<HeldHandle[]> {
+	const { handles, failures } = await readHandleCertificates(wallet, [
+		HANDLE_CERT_TYPE,
+	]);
+	if (failures.length)
+		throw new AggregateError(
+			failures,
+			"Some handle certificates could not be read",
+		);
 	return handles;
 }
 
-/** Resolves one of the account's own handles (BRC-169 §5.7). */
-export type OwnHandleResolver = (handle: string) => Promise<HandleResolution>;
+/** Resolves one of the account's own handles. */
+export type OwnHandleResolver = (
+	handle: string,
+	held?: HeldHandle,
+) => Promise<HandleResolution>;
 
-/**
- * `resolveHandle`, each resolution cached for its `ttl` seconds (BRC-169
- * §5.4; ttl 0 is never cached).
- */
+function assertRequestedHandle(
+	requested: string,
+	resolution: HandleResolution,
+): void {
+	const { handle, domain } = parseHandle(requested);
+	if (
+		resolution.handle?.toLowerCase() !== handle ||
+		resolution.domain?.toLowerCase() !== domain
+	) {
+		throw new Error(
+			`The resolver returned a different handle than ${requested}`,
+		);
+	}
+	if (resolution.revoked !== false)
+		throw new Error(
+			`The handle ${requested} is revoked or its status is unknown`,
+		);
+}
+
+async function hasUnspentRevocationOutput(
+	outpoint: string,
+	chain: Chain,
+): Promise<boolean> {
+	const output = await new TxoClient(endpointsOf(chain).services).get(
+		outpoint,
+		{ spend: true },
+	);
+	if (normalizeOutpoint(output.outpoint) !== normalizeOutpoint(outpoint)) {
+		throw new Error("The certificate revocation output could not be verified");
+	}
+	return !output.spend;
+}
+
+async function checkRevocation(outpoint: string, chain: Chain): Promise<void> {
+	if (!(await hasUnspentRevocationOutput(outpoint, chain))) {
+		throw new Error("The handle certificate is revoked");
+	}
+}
+
+export async function resolveVerifiedHandle(
+	requested: string,
+	chain: Chain,
+	held?: HeldHandle,
+	deps: { fetch?: typeof fetch; checkRevocation?: typeof checkRevocation } = {},
+): Promise<HandleResolution> {
+	const { handle, domain } = parseHandle(requested);
+	if (
+		!/^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(handle) ||
+		domain.length > 253 ||
+		domain
+			.split(".")
+			.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+	)
+		throw new Error("Invalid fully qualified handle");
+	const manifestUrl = `https://${domain}/manifest.json`;
+	let certifier: unknown;
+	const response = await resolveHandle(requested, {
+		fetch: async (input, init) => {
+			const url = new URL(input instanceof Request ? input.url : input);
+			if (url.protocol !== "https:" || url.username || url.password) {
+				throw new Error(
+					"The handle resolver requires HTTPS without credentials",
+				);
+			}
+			const result = await (deps.fetch ?? fetch)(input, {
+				...init,
+				redirect: "error",
+				signal: AbortSignal.timeout(10_000),
+			});
+			if (url.href === manifestUrl && result.ok) {
+				certifier = (await result.clone().json())?.metanet?.trust?.publicKey;
+			}
+			return result;
+		},
+	});
+	assertRequestedHandle(requested, response);
+	const cert = certificateOf(response.certificate);
+	if (
+		cert.type !== HANDLE_CERT_TYPE ||
+		cert.subject.toLowerCase() !== response.identityKey.toLowerCase() ||
+		typeof certifier !== "string" ||
+		certifier.toLowerCase() !== cert.certifier.toLowerCase() ||
+		(held && held.certifier.toLowerCase() !== cert.certifier.toLowerCase()) ||
+		!(await cert.verify())
+	)
+		throw new Error(
+			"The handle certificate could not be verified against the manifest",
+		);
+	// A held certificate can bind encrypted fields. Its verified signature
+	// matches the resolution only when the signed certificate is the same.
+	const heldCert = held?.certificate;
+	const heldMatches =
+		heldCert &&
+		heldCert.signature === cert.signature &&
+		heldCert.serialNumber === cert.serialNumber &&
+		heldCert.subject === cert.subject &&
+		heldCert.revocationOutpoint === cert.revocationOutpoint &&
+		heldCert.fields.handle === cert.fields.handle &&
+		heldCert.fields.domain === cert.fields.domain;
+	const publicMatches =
+		cert.fields.handle === Utils.toBase64(Utils.toArray(handle, "utf8")) &&
+		cert.fields.domain === Utils.toBase64(Utils.toArray(domain, "utf8"));
+	if (!heldMatches && !publicMatches)
+		throw new Error("The certificate names a different or unverifiable handle");
+	const messagebox = messageboxBaseUrl(response.messagebox);
+	await (deps.checkRevocation ?? checkRevocation)(
+		cert.revocationOutpoint,
+		chain,
+	);
+	return { ...response, messagebox };
+}
+
+/** Keep verified lookups for at most their TTL and the 60-second revocation window. */
 export function createOwnHandleResolver(
 	opts: {
-		resolveHandle?: (handle: string) => Promise<HandleResolution>;
+		resolveHandle?: OwnHandleResolver;
 		now?: () => number;
+		chain?: Chain;
 	} = {},
 ): OwnHandleResolver {
-	const resolve = opts.resolveHandle ?? ((handle) => resolveHandle(handle));
+	const resolve: OwnHandleResolver =
+		opts.resolveHandle ??
+		((handle, held) => {
+			if (!opts.chain) throw new Error("Handle resolution requires a chain");
+			return resolveVerifiedHandle(handle, opts.chain, held);
+		});
 	const now = opts.now ?? Date.now;
 	const cache = new Map<
 		string,
 		{ resolution: HandleResolution; expiresAt: number }
 	>();
-	return async (handle) => {
-		const cached = cache.get(handle);
+	return async (handle, held) => {
+		const key = `${handle}:${held?.certificate?.signature ?? ""}`;
+		const cached = cache.get(key);
 		if (cached && now() < cached.expiresAt) return cached.resolution;
-		cache.delete(handle);
-		const resolution = await resolve(handle);
+		cache.delete(key);
+		const resolution = await resolve(handle, held);
 		if (resolution.ttl > 0) {
-			cache.set(handle, {
+			cache.set(key, {
 				resolution,
-				expiresAt: now() + resolution.ttl * 1000,
+				expiresAt: now() + Math.min(resolution.ttl, 60) * 1000,
 			});
 		}
 		return resolution;
 	};
 }
 
-/** One resolver for the page, so every reader shares each handle's ttl. */
-const sharedOwnHandleResolver = createOwnHandleResolver();
+const ownResolvers = {
+	main: createOwnHandleResolver({ chain: "main" }),
+	test: createOwnHandleResolver({ chain: "test" }),
+};
 
-/**
- * The held handles, primary first: the one at the chain's handle domain,
- * then the rest in the wallet's order, each once.
- */
+const excludedDomain = (chain: Chain) =>
+	endpointsOf(chain === "main" ? "test" : "main").handleDomain;
+
 export function primaryFirst(
 	held: readonly Pick<HeldHandle, "handle" | "domain">[],
 	chain: Chain,
+	primary: string | null = null,
 ): string[] {
-	const { handleDomain } = endpointsOf(chain);
-	const primary = held.find((h) => h.domain === handleDomain);
-	return [
-		...new Set([
-			...(primary ? [formatHandle(primary)] : []),
-			...held.map(formatHandle),
-		]),
+	const handles = [
+		...new Set(
+			held
+				.filter((h) => h.domain.toLowerCase() !== excludedDomain(chain))
+				.map((h) => formatHandle(h).toLowerCase()),
+		),
 	];
+	if (!primary || !handles.includes(primary)) return handles;
+	return [primary, ...handles.filter((h) => h !== primary)];
 }
 
-/** Where the account receives, derived from the handles it holds. */
 export interface AccountMessageboxes {
-	/** The held handles, primary first. */
 	handles: string[];
-	/**
-	 * The primary handle's messagebox: the one advertised for the identity
-	 * key, listened on, and where paymail and cosign deliveries are read.
-	 * Null with no handle, or when the primary handle didn't resolve.
-	 */
 	own: string | null;
-	/** Every distinct messagebox the handles resolve to, `own` first. */
 	hosts: string[];
-	/** Handles that didn't resolve to this account (each logged). */
 	unresolved: string[];
+	/** Certificate read failures are distinct from unresolvable handles. */
+	certificateFailures?: Error[];
+	/** Verified handles the holder can choose between in this wallet. */
+	choices?: string[];
+	selectedChoice?: string;
 }
 
-/** A messagebox that is an https URL (BRC-169 §5.2), else null. */
-function httpsMessagebox(value: unknown): string | null {
-	if (typeof value !== "string") return null;
-	try {
-		return new URL(value).protocol === "https:" ? value : null;
-	} catch {
-		return null;
-	}
-}
+export const receivingHandleKey = (chain: Chain, identityKey: string) =>
+	`wallet-receiving-handle:${chain}:${identityKey}`;
 
-/**
- * Resolves each held handle and keeps the messageboxes of those that still
- * name this identity key, unrevoked, at an https messagebox. A handle that
- * doesn't is logged and listed in `unresolved`; the others still count.
- */
 export async function messageboxesOf(
-	held: readonly Pick<HeldHandle, "handle" | "domain">[],
+	held: readonly HeldHandle[],
 	chain: Chain,
 	identityKey: string,
-	resolve: OwnHandleResolver = sharedOwnHandleResolver,
+	resolve: OwnHandleResolver = ownResolvers[chain],
+	options: {
+		designations?: readonly string[];
+		choice?: string | null;
+		certificateFailures?: Error[];
+	} = {},
 ): Promise<AccountMessageboxes> {
 	const handles = primaryFirst(held, chain);
 	const unresolved: string[] = [];
 	const boxes = new Map<string, string>();
 	for (const handle of handles) {
-		let resolution: HandleResolution;
 		try {
-			resolution = await resolve(handle);
+			const binding = held.find(
+				(h) => formatHandle(h).toLowerCase() === handle,
+			);
+			if (
+				binding?.certificate &&
+				binding.certificate.subject.toLowerCase() !== identityKey.toLowerCase()
+			) {
+				throw new Error("The held certificate belongs to another identity key");
+			}
+			const resolution = await resolve(handle, binding);
+			assertRequestedHandle(handle, resolution);
+			if (resolution.identityKey?.toLowerCase() !== identityKey.toLowerCase()) {
+				throw new Error("The handle resolves to another identity key");
+			}
+			boxes.set(handle, messageboxBaseUrl(resolution.messagebox));
 		} catch (error) {
 			logFailure("resolve", { handle }, error);
 			unresolved.push(handle);
-			continue;
 		}
-		const messagebox = httpsMessagebox(resolution.messagebox);
-		const problem = resolution.revoked
-			? "The handle is revoked"
-			: resolution.identityKey?.toLowerCase() !== identityKey.toLowerCase()
-				? "The handle resolves to another identity key"
-				: messagebox === null
-					? "The handle's messagebox isn't an https URL"
-					: null;
-		if (problem || messagebox === null) {
-			logFailure(
-				"resolve",
-				{
-					handle,
-					identityKey,
-					resolvedKey: resolution.identityKey,
-					messagebox: resolution.messagebox,
-					revoked: resolution.revoked,
-				},
-				new Error(problem ?? "The handle has no messagebox"),
-			);
-			unresolved.push(handle);
-			continue;
-		}
-		boxes.set(handle, messagebox);
 	}
-	const own = handles[0] ? (boxes.get(handles[0]) ?? null) : null;
+	const failures = options.certificateFailures ?? [];
+	const designated = [
+		...new Set(
+			options.designations?.filter((handle) => handles.includes(handle)),
+		),
+	];
+	const chosen =
+		options.choice && boxes.has(options.choice) ? options.choice : null;
+	const primary =
+		failures.length > 0
+			? null
+			: designated.length === 1
+				? designated[0]
+				: (chosen ?? (handles.length === 1 ? handles[0] : null));
+	const ordered = primaryFirst(held, chain, primary);
 	return {
-		handles,
-		own,
-		hosts: [...new Set(boxes.values())],
+		handles: ordered,
+		own: primary ? (boxes.get(primary) ?? null) : null,
+		hosts: [
+			...new Set(
+				ordered.flatMap((h) => {
+					const box = boxes.get(h);
+					return box ? [box] : [];
+				}),
+			),
+		],
 		unresolved,
+		...(failures.length > 0 && { certificateFailures: failures }),
+		...(designated.length !== 1 &&
+			!failures.length &&
+			handles.length > 1 &&
+			boxes.size > 0 && {
+				choices: [...boxes.keys()],
+				...(chosen && { selectedChoice: chosen }),
+			}),
 	};
 }
 
-/**
- * The account's messageboxes: its handle certificates listed, then resolved.
- * Throws when the certificates or the identity key can't be read, since then
- * nothing is known.
- */
 export async function accountMessageboxes<
-	W extends Pick<
-		WalletInterface,
-		"listCertificates" | "decrypt" | "getPublicKey"
-	>,
+	W extends HandleWallet & Pick<WalletInterface, "getPublicKey">,
 >(
 	wallet: W,
 	chain: Chain,
@@ -265,19 +475,84 @@ export async function accountMessageboxes<
 		resolve?: OwnHandleResolver;
 	} = {},
 ): Promise<AccountMessageboxes> {
-	let held: HeldHandle[];
-	try {
-		held = await (opts.listHandles ?? listHandles)(wallet);
-	} catch (error) {
-		throw new Error("Listing the wallet's handle certificates failed", {
-			cause: error,
-		});
-	}
-	if (held.length === 0) {
-		return { handles: [], own: null, hosts: [], unresolved: [] };
+	const { handles, designations, failures } = opts.listHandles
+		? {
+				handles: await opts.listHandles(wallet),
+				designations: [],
+				failures: [],
+			}
+		: await readHandleCertificates(wallet, [HANDLE_CERT_TYPE, PRIMARY_TYPE]);
+	if (handles.length === 0) {
+		return {
+			handles: [],
+			own: null,
+			hosts: [],
+			unresolved: [],
+			...(failures.length && { certificateFailures: failures }),
+		};
 	}
 	const { publicKey } = await wallet.getPublicKey({ identityKey: true });
-	return messageboxesOf(held, chain, publicKey, opts.resolve);
+	const eligible = new Set(primaryFirst(handles, chain));
+	const verifiedDesignations: string[] = [];
+	for (const designation of designations) {
+		const handle = formatHandle(designation);
+		if (!eligible.has(handle)) continue;
+		const cert = designation.certificate;
+		if (
+			cert?.subject.toLowerCase() !== publicKey.toLowerCase() ||
+			cert.certifier.toLowerCase() !== publicKey.toLowerCase()
+		) {
+			const error = new Error(
+				"The primary designation is not self-issued by this wallet",
+			);
+			logFailure("primary-designation", { handle }, error);
+			failures.push(error);
+			continue;
+		}
+		try {
+			if (
+				cert.revocationOutpoint !== DISABLED_REVOCATION &&
+				!(await hasUnspentRevocationOutput(cert.revocationOutpoint, chain))
+			)
+				continue;
+			verifiedDesignations.push(handle);
+		} catch (error) {
+			logFailure("primary-designation", { handle }, error);
+			failures.push(
+				new Error("Could not verify the primary designation", { cause: error }),
+			);
+		}
+	}
+	return messageboxesOf(handles, chain, publicKey, opts.resolve, {
+		designations: verifiedDesignations,
+		choice:
+			typeof localStorage === "undefined"
+				? null
+				: localStorage.getItem(receivingHandleKey(chain, publicKey)),
+		certificateFailures: failures,
+	});
+}
+
+/** Read each verified box in receiving order, keeping per-box failures visible. */
+export async function syncResolvedInboxes(
+	boxes: AccountMessageboxes,
+	inbox: "paymail" | "cosign",
+	read: (url: string) => Promise<{ processed: number; failed: number }>,
+) {
+	let processed = 0;
+	let failed =
+		boxes.unresolved.length + (boxes.certificateFailures?.length ?? 0);
+	for (const url of boxes.hosts) {
+		try {
+			const result = await read(url);
+			processed += result.processed;
+			failed += result.failed;
+		} catch (error) {
+			logFailure(`inbox.${inbox}`, { messageboxUrl: url }, error);
+			failed += 1;
+		}
+	}
+	return { processed, failed };
 }
 
 /** What one inbox run did, as the sync coordinator counts it. */
@@ -336,8 +611,9 @@ export function createHandleInboxSync(
 			? createOwnHandleResolver({
 					resolveHandle: opts.resolveHandle,
 					now: opts.now,
+					chain: ctx.chain,
 				})
-			: sharedOwnHandleResolver;
+			: ownResolvers[ctx.chain];
 	let running: Promise<HandleInboxSyncResult> | null = null;
 
 	const run = async (): Promise<HandleInboxSyncResult> => {
@@ -347,7 +623,8 @@ export function createHandleInboxSync(
 		});
 		const result: HandleInboxSyncResult = {
 			processed: 0,
-			failed: boxes.unresolved.length,
+			failed:
+				boxes.unresolved.length + (boxes.certificateFailures?.length ?? 0),
 			waiting: 0,
 			assetIds: [],
 		};

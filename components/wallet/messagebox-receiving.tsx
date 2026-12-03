@@ -3,9 +3,12 @@
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
-import { useAccountMessageboxes } from "@/hooks/use-account-messageboxes";
-import { messageboxHostName } from "@/lib/wallet/peerpay-inbox";
-import { DISCOVERY_PROMPT, useWalletDiscovery } from "./wallet-discovery";
+import {
+	DISCOVERY_PROMPT,
+	DISCOVERY_UPDATE_PROMPT,
+	ReceivingHandleChoice,
+	useWalletDiscovery,
+} from "./wallet-discovery";
 
 /**
  * Where this account receives PeerPay: whether wallet discovery (the overlay
@@ -15,26 +18,16 @@ import { DISCOVERY_PROMPT, useWalletDiscovery } from "./wallet-discovery";
  * `MessageBoxReceivingSection`.
  */
 export function MessageboxReceiving() {
-	const boxes = useAccountMessageboxes();
 	const discovery = useWalletDiscovery();
-	const ownHost = boxes.own ? messageboxHostName(boxes.own) : null;
-	const alsoRead = boxes.hosts
-		.filter((host) => host !== boxes.own)
-		.map(messageboxHostName);
-	const others = [
-		...new Set(
-			(discovery.status.data?.other ?? []).map((t) =>
-				messageboxHostName(t.host),
-			),
-		),
-	];
+	const ownHost = discovery.ownHost;
+	const alsoRead = discovery.hosts.filter((host) => host !== ownHost);
 	const busy = discovery.turnOn.isPending || discovery.turnOff.isPending;
 
 	let status: React.ReactNode;
-	if (boxes.noHandle || boxes.unchecked) {
+	if (discovery.statusMessage) {
 		status = discovery.statusMessage;
 	} else if (!ownHost) {
-		status = "Checking your handle…";
+		status = discovery.choices.length ? null : "Checking your handle…";
 	} else if (discovery.isPending) {
 		status = (
 			<>
@@ -44,8 +37,6 @@ export function MessageboxReceiving() {
 		);
 	} else if (discovery.status.isPending) {
 		status = "Checking wallet discovery…";
-	} else if (discovery.statusMessage) {
-		status = discovery.statusMessage;
 	} else if (discovery.isOn) {
 		status = (
 			<>
@@ -60,12 +51,16 @@ export function MessageboxReceiving() {
 	return (
 		<div className="flex flex-col space-y-1">
 			<Label className="text-base">Wallet discovery</Label>
-			<span className="text-sm text-muted-foreground">{status}</span>
-			{others.length > 0 && (
-				<span className="text-sm text-muted-foreground">
-					Also advertised at{" "}
-					<code className="font-mono">{others.join(", ")}</code>.
-				</span>
+			<span className="text-sm text-muted-foreground">
+				{status}
+				{discovery.mismatch && discovery.isOff && ` ${DISCOVERY_UPDATE_PROMPT}`}
+			</span>
+			{discovery.choices.length > 0 && (
+				<ReceivingHandleChoice
+					choices={discovery.choices}
+					choose={discovery.choose}
+					selected={discovery.selectedChoice}
+				/>
 			)}
 			{(discovery.isOff || discovery.isOn) && (
 				<div className="pt-1">
@@ -82,7 +77,11 @@ export function MessageboxReceiving() {
 						{busy && (
 							<Loader2 className="animate-spin" data-icon="inline-start" />
 						)}
-						{discovery.isOn ? "Turn off" : "Turn on"}
+						{discovery.isOn
+							? "Turn off"
+							: discovery.mismatch
+								? "Update discovery"
+								: "Turn on"}
 					</Button>
 				</div>
 			)}

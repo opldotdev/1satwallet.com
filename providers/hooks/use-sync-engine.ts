@@ -18,12 +18,9 @@ import {
 	type AccountMessageboxes,
 	accountMessageboxes,
 	createHandleInboxSync,
+	syncResolvedInboxes,
 } from "@/lib/wallet/handles";
-import {
-	combineInboxResults,
-	paymailSyncFailed,
-	syncAccountPeerPayInbox,
-} from "@/lib/wallet/peerpay-inbox";
+import { syncAccountPeerPayInbox } from "@/lib/wallet/peerpay-inbox";
 import {
 	openReceiveAddressStore,
 	syncReceiveAddresses,
@@ -352,43 +349,43 @@ export function useSyncEngine({
 							addressManager,
 							openReceiveAddressStore(chain, identityKey),
 						),
-					// PeerPay on every box first, then paymail on the own box. A
-					// handle that didn't resolve to this account is a failure.
 					payments: async () => {
-						const { own, hosts, unresolved } = await messageboxes();
+						const boxes = await messageboxes();
 						const peerPay = await syncAccountPeerPayInbox(
 							wallet,
 							chain,
 							identityKey,
-							hosts,
+							boxes.hosts,
 						);
-						if (!own) {
-							return {
-								processed: peerPay.processed,
-								failed: peerPay.failed + unresolved.length,
-							};
-						}
-						const messageboxUrl = own;
-						let paymail = null;
-						try {
-							paymail = await syncMessages.execute(ctx, { messageboxUrl });
-						} catch (error) {
-							paymailSyncFailed(error);
-						}
-						const combined = combineInboxResults(peerPay, paymail);
+						const paymail = await syncResolvedInboxes(
+							boxes,
+							"paymail",
+							async (messageboxUrl) => {
+								const result = await syncMessages.execute(ctx, {
+									messageboxUrl,
+								});
+								return {
+									processed: result.processed,
+									failed: Math.max(
+										0,
+										result.failed -
+											(peerPay.leftByHost.get(messageboxUrl) ?? 0),
+									),
+								};
+							},
+						);
 						return {
-							processed: combined.processed,
-							failed: combined.failed + unresolved.length,
+							processed: peerPay.processed + paymail.processed,
+							failed: peerPay.failed + paymail.failed,
 						};
 					},
-					// Cosign deliveries come to the own box. Without one there is
-					// nothing to read; a primary handle that didn't resolve fails.
-					cosignDeliveries: async () => {
-						const { own, handles } = await messageboxes();
-						if (!own)
-							return { processed: 0, failed: handles.length > 0 ? 1 : 0 };
-						return syncCosignDeliveries.execute(ctx, { messageboxUrl: own });
-					},
+					cosignDeliveries: async () =>
+						syncResolvedInboxes(
+							await messageboxes(),
+							"cosign",
+							(messageboxUrl) =>
+								syncCosignDeliveries.execute(ctx, { messageboxUrl }),
+						),
 					handleInbox: async () => {
 						// On a 1Color chain the inbox waits for the color context; the
 						// next run after it is set reads the box.

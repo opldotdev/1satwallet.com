@@ -383,48 +383,58 @@ describe("PeerPay to an identity key goes only where the recipient advertises", 
 		assert.match(String(ownLogs()[0][0]), /recipient-host/);
 	});
 
-	it("finds the advertised host, and only that one", async () => {
-		const host = await advertisedMessagebox(RECIPIENT, {
-			lookup: async (key) => {
-				assert.equal(key, RECIPIENT);
-				return { outputs: 1, answered: true };
-			},
-			advertisements: async () => [{ host: THEIR_BOX }],
+	it("finds a single canonical advertised box even when listed twice", async () => {
+		const host = await advertisedMessagebox(RECIPIENT, async (key) => {
+			assert.equal(key, RECIPIENT);
+			return [{ host: THEIR_BOX }, { host: `${THEIR_BOX}/` }];
 		});
 		assert.equal(host, THEIR_BOX);
 	});
 
-	it("is 'none' only when an overlay host answered with no advertisement", async () => {
-		const none = await advertisedMessagebox(RECIPIENT, {
-			lookup: async () => ({ outputs: 0, answered: true }),
-			advertisements: async () => {
-				throw new Error("not read when nothing is listed");
+	it("rejects conflicting advertisements before building, with the old box first", async () => {
+		const outbox = peerPayOutbox(memoryStorage(), "test", "me");
+		const fail = async () => {
+			throw new Error("must not build or deliver an ambiguous payment");
+		};
+		const result = await runPeerPaySend(
+			{ recipient: RECIPIENT, satoshis: 1500 },
+			{
+				outbox,
+				now,
+				recipientHost: (recipient) =>
+					advertisedMessagebox(recipient, async () => [
+						{ host: "https://testnet.messagebox.1sat.app" },
+						{ host: THEIR_BOX },
+					]),
+				createToken: fail,
+				deliver: fail,
 			},
-		}).catch((error: unknown) => error);
-		assert.ok(none instanceof RecipientMessageboxError);
-		assert.equal(none.kind, "none");
+		);
+		assert.deepEqual(result, {
+			kind: "failed",
+			message: RECIPIENT_MESSAGEBOX_MESSAGE.ambiguous,
+		});
+		assert.deepEqual(outbox.list(), []);
+	});
 
-		for (const lookup of [
-			async () => ({ outputs: 0, answered: false }),
-			async () => {
+	it("distinguishes absence from an unverifiable advertisement", async () => {
+		await assert.rejects(
+			advertisedMessagebox(RECIPIENT, async () => []),
+			{ kind: "none" },
+		);
+		await assert.rejects(
+			advertisedMessagebox(RECIPIENT, async () => {
 				throw new Error("ECONNRESET");
-			},
-		]) {
-			const error = await advertisedMessagebox(RECIPIENT, {
-				lookup,
-				advertisements: async () => [],
-			}).catch((caught: unknown) => caught);
-			assert.ok(error instanceof RecipientMessageboxError);
-			assert.equal(error.kind, "unchecked");
-		}
-
-		// Listed, but the client read none: never guessed as "none".
-		const unread = await advertisedMessagebox(RECIPIENT, {
-			lookup: async () => ({ outputs: 2, answered: true }),
-			advertisements: async () => [],
-		}).catch((error: unknown) => error);
-		assert.ok(unread instanceof RecipientMessageboxError);
-		assert.equal(unread.kind, "unchecked");
+			}),
+			{ kind: "unchecked" },
+		);
+		await assert.rejects(
+			advertisedMessagebox(RECIPIENT, async () => [
+				{ host: THEIR_BOX },
+				{ host: `${THEIR_BOX}?invalid=1` },
+			]),
+			{ kind: "unchecked" },
+		);
 	});
 
 	it("doesn't retry delivery when the recipient's messagebox can't be found", async () => {

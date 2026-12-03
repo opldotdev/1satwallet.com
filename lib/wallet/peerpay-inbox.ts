@@ -24,7 +24,7 @@ import {
  * PeerPay receiving. A PeerPay sender (`PeerPayClient.sendPayment`, the iOS
  * app's Send) leaves a BRC-29 payment token in the recipient's
  * `payment_inbox`. The same box also carries paymail messages, which
- * `@1sat/actions` `syncMessages` takes on the own box; this takes only the
+ * `@1sat/actions` `syncMessages` takes on each box; this takes only the
  * PeerPay tokens, on every messagebox the account's handles resolve to
  * (`accountMessageboxes`), own box first, as iOS `IncomingPaymentsService`
  * lists them. An account with no handle has no box to read.
@@ -123,13 +123,8 @@ export interface PeerPayInboxResult {
 	processed: number;
 	/** Payments the wallet could not take, boxes not read, acknowledgements refused. */
 	failed: number;
-	/**
-	 * PeerPay messages still in the own box, which `syncMessages` also counts
-	 * as failed. Exact up to `MAX_WINDOWS` windows; past that `syncMessages`
-	 * reads the whole box and this does not, so PeerPay messages beyond it read
-	 * as paymail failures until the box drains.
-	 */
-	leftOnOwnHost: number;
+	/** Unacknowledged PeerPay messages, which paymail also counts as failures. */
+	leftByHost: ReadonlyMap<string, number>;
 	/** Boxes that could not be read this time. */
 	unreachableHosts: string[];
 }
@@ -536,7 +531,6 @@ export async function syncPeerPayInbox(
 	deps: PeerPayInboxDeps,
 ): Promise<PeerPayInboxResult> {
 	const now = deps.now ?? Date.now;
-	const [ownHost] = deps.hosts;
 	const account = `${deps.account.chain}:${deps.account.identityKey}`;
 	const clients = new Map<string, InboxClient>();
 	let processed = 0;
@@ -556,7 +550,7 @@ export async function syncPeerPayInbox(
 	const groups = new Map<string, InboxPayment[]>();
 	const listedHosts: string[] = [];
 	const unreachableHosts: string[] = [];
-	let ownPeerPay = 0;
+	const leftByHost = new Map<string, number>();
 	listings.forEach((listing, index) => {
 		const host = deps.hosts[index];
 		if (listing.status === "rejected") {
@@ -566,7 +560,7 @@ export async function syncPeerPayInbox(
 			return;
 		}
 		listedHosts.push(host);
-		if (host === ownHost) ownPeerPay = listing.value.length;
+		if (listing.value.length) leftByHost.set(host, listing.value.length);
 		for (const payment of listing.value) {
 			const key = paymentKeyOf(payment);
 			groups.set(key, [...(groups.get(key) ?? []), payment]);
@@ -613,7 +607,6 @@ export async function syncPeerPayInbox(
 		}
 	}
 
-	let ownAcknowledged = 0;
 	for (const [host, ids] of acks) {
 		// message-box-client takes at most `WINDOW` IDs per acknowledgement.
 		for (let start = 0; start < ids.length; start += WINDOW) {
@@ -622,7 +615,9 @@ export async function syncPeerPayInbox(
 				const client = clients.get(host);
 				if (!client) throw new Error(`no message box client for ${host}`);
 				await client.acknowledgeMessage({ messageIds, host });
-				if (host === ownHost) ownAcknowledged += messageIds.length;
+				const remaining = (leftByHost.get(host) ?? 0) - messageIds.length;
+				if (remaining > 0) leftByHost.set(host, remaining);
+				else leftByHost.delete(host);
 			} catch (error) {
 				// In the wallet already: the next sync merges it and acknowledges again.
 				logFailure("acknowledge", { host, messageIds }, error);
@@ -645,7 +640,7 @@ export async function syncPeerPayInbox(
 	return {
 		processed,
 		failed,
-		leftOnOwnHost: Math.max(0, ownPeerPay - ownAcknowledged),
+		leftByHost,
 		unreachableHosts,
 	};
 }
@@ -676,7 +671,12 @@ export async function syncAccountPeerPayInbox(
 	hosts: readonly string[],
 ): Promise<PeerPayInboxResult> {
 	if (hosts.length === 0) {
-		return { processed: 0, failed: 0, leftOnOwnHost: 0, unreachableHosts: [] };
+		return {
+			processed: 0,
+			failed: 0,
+			leftByHost: new Map(),
+			unreachableHosts: [],
+		};
 	}
 	return syncPeerPayInbox({
 		hosts: [...hosts],
@@ -685,32 +685,6 @@ export async function syncAccountPeerPayInbox(
 		record: (outcome) => saveInboxSync({ chain, identityKey }, outcome),
 		account: { chain, identityKey },
 	});
-}
-
-/** Logs a paymail sync that threw; the PeerPay result is kept. */
-export function paymailSyncFailed(error: unknown): null {
-	logFailure("paymail-sync", {}, error);
-	return null;
-}
-
-/**
- * The payments task's result: PeerPay plus paymail, each logged on its own.
- * A PeerPay message left in the own box is counted once, though
- * `syncMessages` also fails to read it. A paymail sync that threw is one
- * failure.
- */
-export function combineInboxResults(
-	peerPay: PeerPayInboxResult,
-	paymail: { processed: number; failed: number } | null,
-): { processed: number; failed: number } {
-	if (!paymail) {
-		return { processed: peerPay.processed, failed: peerPay.failed + 1 };
-	}
-	return {
-		processed: peerPay.processed + paymail.processed,
-		failed:
-			peerPay.failed + Math.max(0, paymail.failed - peerPay.leftOnOwnHost),
-	};
 }
 
 /** A MessageBox URL's host name, as settings show it. */

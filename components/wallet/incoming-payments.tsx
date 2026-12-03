@@ -83,6 +83,8 @@ export function IncomingPayments() {
 							<li
 								key={record.key}
 								data-slot="incoming-payment-row"
+								data-payment-status={record.status}
+								data-txid={/^tx:([a-f0-9]{64}):/.exec(record.key)?.[1]}
 								className="flex min-h-14 flex-col justify-center gap-1 py-3"
 							>
 								<div className="flex items-center justify-between gap-3">

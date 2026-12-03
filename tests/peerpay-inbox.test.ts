@@ -19,7 +19,6 @@ import {
 	saveInboxSync,
 } from "@/lib/wallet/incoming-payments";
 import {
-	combineInboxResults,
 	type InboxClient,
 	type InboxWallet,
 	MAX_WINDOWS,
@@ -193,7 +192,7 @@ describe("PeerPay inbox", () => {
 		assert.deepEqual(result, {
 			processed: 0,
 			failed: 0,
-			leftOnOwnHost: 0,
+			leftByHost: new Map(),
 			unreachableHosts: [],
 		});
 	});
@@ -232,7 +231,7 @@ describe("PeerPay inbox", () => {
 		assert.deepEqual(run.result, {
 			processed: 2,
 			failed: 0,
-			leftOnOwnHost: 0,
+			leftByHost: new Map(),
 			unreachableHosts: [],
 		});
 		assert.deepEqual(
@@ -266,7 +265,7 @@ describe("PeerPay inbox", () => {
 		);
 		assert.deepEqual(run.acknowledged, []);
 		assert.equal(run.result.failed, 1);
-		assert.equal(run.result.leftOnOwnHost, 1);
+		assert.equal(run.result.leftByHost.get(OWN), 1);
 		const [record] = run.outcome.updates;
 		assert.equal(record?.status, "failed");
 		assert.equal(record?.reason, RETRY_REASON.wallet);
@@ -279,11 +278,6 @@ describe("PeerPay inbox", () => {
 		assert.equal(detail.messageId, "own-1");
 		assert.equal(detail.sender, sender);
 		assert.match(String(detail.error), /storage unavailable: 503/);
-		// syncMessages fails the same leftover message: counted once.
-		assert.deepEqual(
-			combineInboxResults(run.result, { processed: 0, failed: 1 }),
-			{ processed: 0, failed: 1 },
-		);
 	});
 
 	it("treats a failed key lookup as retryable", async () => {
@@ -319,13 +313,9 @@ describe("PeerPay inbox", () => {
 			assert.equal(internalized.length, 0, msg.messageId);
 			assert.deepEqual(run.acknowledged, [], msg.messageId);
 			assert.equal(run.result.failed, 0, msg.messageId);
-			assert.equal(run.result.leftOnOwnHost, 1, msg.messageId);
+			assert.equal(run.result.leftByHost.get(OWN), 1, msg.messageId);
 			assert.equal(run.outcome.updates[0]?.status, "unreadable", msg.messageId);
 			assert.equal(run.outcome.updates[0]?.reason, reason, msg.messageId);
-			assert.deepEqual(
-				combineInboxResults(run.result, { processed: 0, failed: 1 }),
-				{ processed: 0, failed: 0 },
-			);
 		}
 	});
 
@@ -409,7 +399,7 @@ describe("PeerPay inbox", () => {
 		});
 		assert.equal(internalized.length, 1);
 		assert.deepEqual(run.acknowledged, [{ host: OWN, messageIds: ["late"] }]);
-		assert.equal(run.result.leftOnOwnHost, 0);
+		assert.equal(run.result.leftByHost.has(OWN), false);
 	});
 
 	it("keeps reading after a window cut short by a repeated message", async () => {
@@ -746,7 +736,7 @@ describe("PeerPay inbox", () => {
 		assert.deepEqual(run.acknowledged, [
 			{ host: EXTRA, messageIds: ["extra-1"] },
 		]);
-		assert.equal(run.result.leftOnOwnHost, 1);
+		assert.equal(run.result.leftByHost.get(OWN), 1);
 		assert.equal(feeLogs(run.logged), 1);
 		const again = await sync(boxes, wallet);
 		assert.deepEqual(again.acknowledged, [
@@ -770,16 +760,6 @@ describe("PeerPay inbox", () => {
 		);
 		assert.deepEqual(run.result.unreachableHosts, [OWN]);
 		assert.equal(run.result.failed, 1);
-	});
-
-	it("keeps the PeerPay result when the paymail sync threw", () => {
-		assert.deepEqual(
-			combineInboxResults(
-				{ processed: 2, failed: 0, leftOnOwnHost: 0, unreachableHosts: [] },
-				null,
-			),
-			{ processed: 2, failed: 1 },
-		);
 	});
 });
 
