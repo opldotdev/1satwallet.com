@@ -42,6 +42,7 @@ export function WalletSettingsForm() {
 	const { play } = useSound();
 	const {
 		syncWallet,
+		liveInboxFailed,
 		hasActiveSync: isSyncing,
 		isInitialized,
 		connectionMode,
@@ -103,7 +104,9 @@ export function WalletSettingsForm() {
 						</div>
 					</SettingsRow>
 				)}
-				{connectionMode === "built-in" && <PaymentAlertsSetting />}
+				{connectionMode === "built-in" && (
+					<PaymentAlertsSetting liveInboxFailed={liveInboxFailed} />
+				)}
 			</SettingsGroup>
 
 			<SettingsGroup title="Preferences">

@@ -282,6 +282,7 @@ interface WalletToolboxContextValue {
 
 	syncStatus: SyncStatus;
 	syncTasks: SyncTasksState;
+	liveInboxFailed: boolean;
 	syncWallet: () => void;
 	syncEvents: SyncEvent[];
 	clearSyncEvents: () => void;
@@ -639,9 +640,9 @@ export function WalletToolboxProvider({
 	}, [queryClient]);
 	// What the inbox took shows up at once: in the activity list and as an alert.
 	const onInboxReceived = useCallback(
-		(receipt: InboxReceipt) => {
+		(receipt: InboxReceipt, chain: Chain, identityKey: string) => {
 			void queryClient.invalidateQueries({ queryKey: ["wallet-actions"] });
-			announceInboxReceipt(receipt);
+			void announceInboxReceipt(receipt, chain, identityKey);
 		},
 		[queryClient],
 	);
@@ -661,8 +662,13 @@ export function WalletToolboxProvider({
 		onOneColorReceived,
 		onInboxReceived,
 	});
-	const { stopSyncWorkers, syncWallet, syncEngineActive, syncTasks } =
-		syncEngine;
+	const {
+		stopSyncWorkers,
+		syncWallet,
+		syncEngineActive,
+		syncTasks,
+		liveInboxFailed,
+	} = syncEngine;
 
 	const clearIdentityQueries = useCallback(() => {
 		queryClient.removeQueries({ queryKey: ["wallet-balance"] });
@@ -1468,6 +1474,7 @@ export function WalletToolboxProvider({
 			lastRotationOutpoint,
 			syncStatus,
 			syncTasks,
+			liveInboxFailed,
 			syncWallet: syncWallet,
 			syncEvents: syncEvents,
 			clearSyncEvents: clearSyncEvents,
@@ -1515,6 +1522,7 @@ export function WalletToolboxProvider({
 			lastRotationOutpoint,
 			syncStatus,
 			syncTasks,
+			liveInboxFailed,
 			syncWallet,
 			syncEvents,
 			clearSyncEvents,

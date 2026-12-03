@@ -156,6 +156,7 @@ async function sync(
 	wallet: InboxWallet,
 	hosts = [OWN, EXTRA],
 	account = ACCOUNT,
+	save?: (outcome: InboxSyncOutcome) => ReadonlySet<string>,
 ) {
 	const fake = fakeBoxes(boxes);
 	const outcomes: InboxSyncOutcome[] = [];
@@ -164,7 +165,16 @@ async function sync(
 			hosts,
 			clientFor: fake.clientFor,
 			wallet,
-			record: (outcome) => outcomes.push(outcome),
+			record: (outcome) => {
+				outcomes.push(outcome);
+				return save
+					? save(outcome)
+					: new Set(
+							outcome.updates
+								.filter((row) => row.status === "received")
+								.map((row) => row.key),
+						);
+			},
 			account,
 			now: () => 1,
 		}),
@@ -217,8 +227,8 @@ describe("PeerPay inbox", () => {
 			leftOnOwnHost: 0,
 			unreachableHosts: [],
 			received: [
-				{ sender, satoshis: 1000 },
-				{ sender, satoshis: 500 },
+				{ key: run.outcome.updates[0]?.key, sender, satoshis: 1000 },
+				{ key: run.outcome.updates[1]?.key, sender, satoshis: 500 },
 			],
 		});
 		assert.deepEqual(
@@ -422,7 +432,7 @@ describe("PeerPay inbox", () => {
 					},
 				}),
 				wallet,
-				record: () => undefined,
+				record: () => new Set(),
 				account: ACCOUNT,
 			}),
 		);
@@ -450,7 +460,7 @@ describe("PeerPay inbox", () => {
 					},
 				}),
 				wallet,
-				record: () => undefined,
+				record: () => new Set(),
 				account: ACCOUNT,
 			}),
 		);
@@ -482,7 +492,7 @@ describe("PeerPay inbox", () => {
 					},
 				}),
 				wallet,
-				record: () => undefined,
+				record: () => new Set(),
 				account: ACCOUNT,
 			}),
 		);
@@ -556,7 +566,7 @@ describe("PeerPay inbox", () => {
 				hosts: [OWN],
 				clientFor: () => client,
 				wallet,
-				record: () => undefined,
+				record: () => new Set(),
 				account: ACCOUNT,
 			}),
 		);
@@ -750,7 +760,7 @@ describe("PeerPay inbox", () => {
 					throw new TypeError("bad host");
 				},
 				wallet,
-				record: () => undefined,
+				record: () => new Set(),
 				account: ACCOUNT,
 			}),
 		);
@@ -867,6 +877,73 @@ describe("incoming payment records", () => {
 			loadIncomingPayments(scope).records[0]?.createdAt,
 			new Date(1000).toISOString(),
 		);
+	});
+
+	it("retries acknowledgment and alerts only on the first received transition per account", async () => {
+		const tx = await paidTx();
+		const { wallet, internalized } = fakeWallet();
+		const account = { ...ACCOUNT, identityKey: "ack-retry-account" };
+		let acks = 0;
+		const boxes = fakeBoxes({ [OWN]: [message("retry", tx)] });
+		const client = boxes.clientFor(OWN);
+		const run = (scope = account) =>
+			quietConsole(() =>
+				syncPeerPayInbox({
+					hosts: [OWN],
+					wallet,
+					account: scope,
+					record: (outcome) => saveInboxSync(scope, outcome),
+					clientFor: () => ({
+						...client,
+						async acknowledgeMessage(args) {
+							if (++acks === 1) throw new Error("ack unavailable");
+							return client.acknowledgeMessage(args);
+						},
+					}),
+				}),
+			);
+		const first = await run();
+		assert.equal(first.result.failed, 1);
+		assert.equal(first.result.received.length, 1);
+		const retry = await run();
+		assert.equal(retry.result.failed, 0);
+		assert.deepEqual(retry.result.received, []);
+		assert.equal(acks, 2);
+		assert.equal(internalized.length, 2);
+		assert.deepEqual(
+			(await run({ ...account, chain: "test" })).result.received,
+			first.result.received,
+		);
+	});
+
+	it("honors a saved received payment after its history row ages out", async () => {
+		const tx = await paidTx();
+		const msg = message("saved-receipt", tx);
+		const payment = peerPayPaymentOf(msg, OWN);
+		assert.ok(payment);
+		const key = paymentKeyOf(payment);
+		saveInboxSync(scope, {
+			updates: [
+				{ ...record(key, OWN, "received"), createdAt: "2025-01-01T00:00:00Z" },
+				...Array.from({ length: 100 }, (_, index) =>
+					record(`later-${index}`, OWN, "received"),
+				),
+			],
+			listedHosts: [OWN],
+			listedKeys: new Set([key]),
+			unreachableHosts: [],
+		});
+		assert.ok(
+			!loadIncomingPayments(scope).records.some((row) => row.key === key),
+		);
+		const { wallet } = fakeWallet();
+		const run = await sync({ [OWN]: [msg] }, wallet, [OWN], scope, (outcome) =>
+			saveInboxSync(scope, outcome),
+		);
+		assert.deepEqual(run.result.received, []);
+		assert.deepEqual(run.acknowledged, [
+			{ host: OWN, messageIds: ["saved-receipt"] },
+		]);
 	});
 
 	it("never turns a received row back into a failure", () => {

@@ -10,12 +10,18 @@ import {
 
 const OWN = "https://testnet.messagebox.1sat.app";
 
-function fakeClient(options: { failListen?: Error } = {}) {
+function fakeClient(
+	options: { failListen?: Error; allowListen?: () => boolean } = {},
+) {
+	let attempts = 0;
 	const handlers = new Map<string, (message: PeerMessage) => void>();
 	const statusListeners = new Set<(status: LiveStatus) => void>();
 	let disconnected = 0;
 	const client: LiveClient = {
 		async listenForLiveMessages({ messageBox, onMessage }) {
+			attempts += 1;
+			if (options.allowListen && !options.allowListen())
+				throw new Error("auth timeout");
 			if (options.failListen) throw options.failListen;
 			handlers.set(messageBox, onMessage);
 		},
@@ -40,6 +46,9 @@ function fakeClient(options: { failListen?: Error } = {}) {
 			}),
 		status: (status: LiveStatus) => {
 			for (const listener of statusListeners) listener(status);
+		},
+		get attempts() {
+			return attempts;
 		},
 		get disconnected() {
 			return disconnected;
@@ -135,6 +144,68 @@ describe("live inbox", () => {
 		const warnings = logged.filter(([level]) => level === "warn");
 		assert.equal(warnings.length, 1);
 		assert.match(String(warnings[0]?.[1]), /connection lost/);
+	});
+
+	it("retries timed-out subscriptions, reports failure until both rooms recover, and cancels on stop", async () => {
+		let authenticated = false;
+		const fake = fakeClient({ allowListen: () => authenticated });
+		const failures: boolean[] = [];
+		const arrived: string[] = [];
+		const setup = (client: LiveClient) =>
+			startLiveInbox({
+				rooms: liveRoomsOf("test"),
+				clientFor: () => client,
+				onFailureChange: (failed) => failures.push(failed),
+				onArrival: ({ room }) => arrived.push(room.task),
+			});
+		await quiet(async () => {
+			const live = setup(fake.client);
+			await tick();
+			assert.deepEqual(failures, [true]);
+			assert.equal(fake.attempts, 2);
+			authenticated = true;
+			fake.status({ state: "live", rooms: [] });
+			const cancelled = fakeClient({ failListen: new Error("offline") });
+			const other = setup(cancelled.client);
+			await tick();
+			await other.stop();
+			await new Promise((resolve) => setTimeout(resolve, 550));
+			assert.equal(cancelled.attempts, 2);
+			assert.equal(fake.attempts, 4);
+			assert.deepEqual(failures, [true, true, false]);
+			fake.push("payment_inbox", "late-payment");
+			fake.push("cosign_token_inbox", "late-token");
+			assert.deepEqual(arrived, ["payments", "cosignDeliveries"]);
+			await live.stop();
+		});
+	});
+
+	it("catches up both inboxes once per authenticated connection", async () => {
+		const fake = fakeClient();
+		const runs: string[][] = [];
+		const live = startLiveInbox({
+			rooms: liveRoomsOf("test"),
+			clientFor: () => fake.client,
+			onArrival: () => {},
+			onConnect: (tasks) => runs.push(tasks),
+		});
+		fake.status({ state: "connecting", rooms: [] });
+		fake.status({ state: "live", rooms: [] });
+		await tick();
+		fake.status({ state: "live", rooms: ["payment_inbox"] });
+		await quiet(async () => {
+			fake.status({ state: "reconnecting", rooms: [] });
+			fake.status({
+				state: "live",
+				rooms: ["payment_inbox", "cosign_token_inbox"],
+			});
+		});
+		await live.stop();
+		fake.status({ state: "live", rooms: [] });
+		assert.deepEqual(runs, [
+			["payments", "cosignDeliveries"],
+			["payments", "cosignDeliveries"],
+		]);
 	});
 
 	it("keeps listening when a push handler throws", async () => {

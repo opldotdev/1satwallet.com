@@ -306,6 +306,24 @@ describe("wallet sync coordinator", () => {
 		]);
 	});
 
+	it("merges payment and cosign pushes queued behind an address sync", async () => {
+		const blocked = Promise.withResolvers<void>();
+		const ran: SyncTaskName[] = [];
+		const coordinator = createSyncCoordinator(() => {});
+		const jobs = resolvedJobs(async (name) => {
+			ran.push(name);
+			if (name === "addresses") await blocked.promise;
+		});
+		coordinator.run(jobs, ["addresses"]);
+		const payment = coordinator.run(jobs, ["payments"], { fresh: true });
+		const cosign = coordinator.run(jobs, ["cosignDeliveries"], { fresh: true });
+		assert.equal(payment.promise, cosign.promise);
+		assert.deepEqual(ran, ["addresses"]);
+		blocked.resolve();
+		assert.equal(await payment.promise, true);
+		assert.deepEqual(ran, ["addresses", "payments", "cosignDeliveries"]);
+	});
+
 	it("runs only for a visible website-owned built-in wallet", () => {
 		const ready = {
 			isInitialized: true,

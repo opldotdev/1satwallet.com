@@ -13,10 +13,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { endpointsOf, isOneColorAvailable } from "@/lib/chain-endpoints";
 import { RECEIVE_ADDRESS_PREFIX } from "@/lib/receive-address-manager";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
-import type { InboxReceipt } from "@/lib/wallet/arrival-alerts";
+import {
+	type InboxReceipt,
+	withReceiptOutpoints,
+} from "@/lib/wallet/arrival-alerts";
 import type { ColorOverlayResolver } from "@/lib/wallet/color-overlay";
 import { createHandleInboxSync } from "@/lib/wallet/handles";
 import {
+	type LiveInbox,
 	type LiveInboxTask,
 	startAccountLiveInbox,
 } from "@/lib/wallet/live-inbox";
@@ -142,7 +146,12 @@ export function createSyncCoordinator(
 	let generation = 0;
 	let active: Promise<boolean> | null = null;
 	let activeNames: readonly SyncTaskName[] = [];
-	let queued: Promise<boolean> | null = null;
+	let queued: {
+		promise: Promise<boolean>;
+		names: Set<SyncTaskName>;
+		silent: boolean;
+		jobs: SyncJobs;
+	} | null = null;
 
 	const emit = (next: SyncTasksState) => {
 		state = next;
@@ -173,18 +182,27 @@ export function createSyncCoordinator(
 			) {
 				return { promise: active, started: false };
 			}
-			if (queued) return { promise: queued, started: false };
-			// A wider run asked for during a narrower one (the inbox timer's), or
-			// a fresh one, starts when that one ends, unless the identity changed
-			// meanwhile. A run already queued has not read anything yet.
+			if (queued) {
+				for (const name of names) queued.names.add(name);
+				queued.silent &&= silent;
+				queued.jobs.receiveAddresses ??= jobs.receiveAddresses;
+				return { promise: queued.promise, started: false };
+			}
 			const requestedGeneration = generation;
-			const pending: Promise<boolean> = active.then(() => {
-				if (queued === pending) queued = null;
-				if (requestedGeneration !== generation) return false;
-				return run(jobs, names, options).promise;
-			});
+			const pending = {
+				names: new Set(names),
+				silent,
+				jobs: { ...jobs },
+				promise: active.then((): Promise<boolean> | boolean => {
+					if (queued === pending) queued = null;
+					if (requestedGeneration !== generation) return false;
+					return run(pending.jobs, [...pending.names], {
+						silent: pending.silent,
+					}).promise;
+				}),
+			};
 			queued = pending;
-			return { promise: pending, started: true };
+			return { promise: pending.promise, started: true };
 		}
 
 		const runGeneration = generation;
@@ -242,6 +260,8 @@ export function createSyncCoordinator(
 		run,
 		reset(status = "idle") {
 			generation += 1;
+			activeNames = [];
+			queued = null;
 			emit(createSyncTasksState(status));
 		},
 		async stop() {
@@ -249,7 +269,7 @@ export function createSyncCoordinator(
 			const pending = active;
 			if (pending) await pending;
 			if (active === pending) active = null;
-			if (queued) await queued;
+			if (queued) await queued.promise;
 		},
 	};
 }
@@ -272,12 +292,17 @@ interface UseSyncEngineOptions {
 	/** After the handle inbox took 1Color tokens. */
 	onOneColorReceived: () => void;
 	/** After the payment or cosign inbox took something into the wallet. */
-	onInboxReceived: (receipt: InboxReceipt) => void;
+	onInboxReceived: (
+		receipt: InboxReceipt,
+		chain: "main" | "test",
+		identityKey: string,
+	) => void;
 }
 
 export interface SyncEngineResult {
 	syncEngineActive: boolean;
 	syncTasks: SyncTasksState;
+	liveInboxFailed: boolean;
 	syncWallet: () => void;
 	stopSyncWorkers: () => Promise<void>;
 }
@@ -299,6 +324,8 @@ export function useSyncEngine({
 	onInboxReceived,
 }: UseSyncEngineOptions): SyncEngineResult {
 	const [syncTasks, setSyncTasks] = useState(createSyncTasksState);
+	const [liveInboxFailed, setLiveInboxFailed] = useState(false);
+	const liveInboxRef = useRef<LiveInbox | null>(null);
 	const [isVisible, setIsVisible] = useState(
 		typeof document === "undefined" || document.visibilityState !== "hidden",
 	);
@@ -358,7 +385,7 @@ export function useSyncEngine({
 			const count = addressManager.getAddresses().length || 5;
 			let inboxReceived = false;
 			let oneColorReceived = false;
-			const receipt: InboxReceipt = { peerPay: [], paymail: 0, tokens: 0 };
+			const receipt: InboxReceipt = { peerPay: [], paymail: [], tokens: [] };
 			const { promise, started } = coordinator.run(
 				{
 					addresses: () =>
@@ -383,21 +410,24 @@ export function useSyncEngine({
 						);
 						let paymail = null;
 						try {
-							paymail = await syncMessages.execute(ctx, { messageboxUrl });
+							paymail = await syncMessages.execute(
+								{
+									...ctx,
+									wallet: withReceiptOutpoints(wallet, receipt.paymail),
+								},
+								{ messageboxUrl },
+							);
 						} catch (error) {
 							paymailSyncFailed(error);
 						}
 						receipt.peerPay = peerPay.received;
-						receipt.paymail = paymail?.processed ?? 0;
 						return combineInboxResults(peerPay, paymail);
 					},
-					cosignDeliveries: async () => {
-						const result = await syncCosignDeliveries.execute(ctx, {
-							messageboxUrl,
-						});
-						receipt.tokens = result.processed;
-						return result;
-					},
+					cosignDeliveries: () =>
+						syncCosignDeliveries.execute(
+							{ ...ctx, wallet: withReceiptOutpoints(wallet, receipt.tokens) },
+							{ messageboxUrl },
+						),
 					handleInbox: async () => {
 						// On a 1Color chain the inbox waits for the color context; the
 						// next run after it is set reads the box.
@@ -415,15 +445,15 @@ export function useSyncEngine({
 			if (started) {
 				void promise.then((isCurrentIdentity) => {
 					if (!isCurrentIdentity) return;
-					if (names !== HANDLE_INBOX_ONLY || inboxReceived) refreshBalance();
-					if (oneColorReceived) onOneColorReceived();
-					if (
+					const hasReceipt =
 						receipt.peerPay.length > 0 ||
-						receipt.paymail > 0 ||
-						receipt.tokens > 0
-					) {
-						onInboxReceivedRef.current(receipt);
-					}
+						receipt.paymail.length > 0 ||
+						receipt.tokens.length > 0;
+					if (names !== HANDLE_INBOX_ONLY || inboxReceived || hasReceipt)
+						refreshBalance();
+					if (oneColorReceived) onOneColorReceived();
+					if (hasReceipt)
+						onInboxReceivedRef.current(receipt, chain, identityKey);
 				});
 			}
 		},
@@ -479,16 +509,25 @@ export function useSyncEngine({
 	const runSyncRef = useRef(runSync);
 	runSyncRef.current = runSync;
 	useEffect(() => {
+		setLiveInboxFailed(false);
 		if (!ready || !wallet || !identityKey) return;
-		const live = startAccountLiveInbox(wallet, chain, ({ room }) => {
-			runSyncRef.current(LIVE_TASKS[room.task], { fresh: true });
+		const live = startAccountLiveInbox(wallet, chain, {
+			onArrival: ({ room }) => {
+				runSyncRef.current(LIVE_TASKS[room.task], { fresh: true });
+			},
+			onConnect: (tasks) => runSyncRef.current(tasks, { fresh: true }),
+			onFailureChange: setLiveInboxFailed,
 		});
+		liveInboxRef.current = live;
 		return () => {
+			if (liveInboxRef.current === live) liveInboxRef.current = null;
 			void live.stop();
 		};
 	}, [ready, wallet, identityKey, chain]);
 
-	const stopSyncWorkers = useCallback(() => coordinator.stop(), [coordinator]);
+	const stopSyncWorkers = useCallback(async () => {
+		await Promise.all([liveInboxRef.current?.stop(), coordinator.stop()]);
+	}, [coordinator]);
 
 	const syncWallet = useCallback(() => {
 		refreshBalance();
@@ -503,6 +542,7 @@ export function useSyncEngine({
 	return {
 		syncEngineActive,
 		syncTasks,
+		liveInboxFailed,
 		syncWallet,
 		stopSyncWorkers,
 	};

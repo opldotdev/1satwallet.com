@@ -148,7 +148,10 @@ describe("testnet surfaces", () => {
 	it("syncs messages from the chain's messagebox", () => {
 		const engine = read("providers/hooks/use-sync-engine.ts");
 		assert.match(engine, /endpointsOf\(chain\)/);
-		assert.match(engine, /syncMessages\.execute\(ctx, \{ messageboxUrl \}\)/);
+		assert.match(
+			engine,
+			/syncMessages\.execute\(\s*\{[\s\S]*?wallet: withReceiptOutpoints\(wallet, receipt\.paymail\),\s*\},\s*\{ messageboxUrl \}/,
+		);
 	});
 
 	it("shows a testnet badge in the wallet header and the faucet under the balance", () => {

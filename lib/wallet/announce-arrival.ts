@@ -1,29 +1,37 @@
 import { toast } from "sonner";
+import type { Chain } from "@/lib/chain-endpoints";
 import {
-	alertPermission,
 	arrivalAlertOf,
 	type InboxReceipt,
+	refreshAlertPermission,
 	requestAlertPermission,
 	showSystemAlert,
 } from "@/lib/wallet/arrival-alerts";
 
-/**
- * Tells the person what the inbox took: a browser notification when the page
- * is out of sight and alerts are on, else a toast. The first toast offers to
- * turn alerts on, since that is when they matter.
- */
-export function announceInboxReceipt(receipt: InboxReceipt): void {
-	const alert = arrivalAlertOf(receipt);
+export async function announceInboxReceipt(
+	receipt: InboxReceipt,
+	chain: Chain,
+	identityKey: string,
+): Promise<void> {
+	const alert = arrivalAlertOf(receipt, chain, identityKey);
 	if (!alert) return;
-	if (showSystemAlert(alert)) return;
+	if (document.visibilityState === "hidden") {
+		await showSystemAlert(alert);
+		return;
+	}
+	const permission = await refreshAlertPermission();
 	toast.success(alert.title, {
 		id: alert.tag,
 		description: alert.body,
 		action:
-			alertPermission() === "default"
+			permission === "default"
 				? {
 						label: "Turn on alerts",
-						onClick: () => void requestAlertPermission(),
+						onClick: async () => {
+							if ((await requestAlertPermission()) === "failed") {
+								toast.error("Couldn't turn on payment alerts.");
+							}
+						},
 					}
 				: undefined,
 	});
