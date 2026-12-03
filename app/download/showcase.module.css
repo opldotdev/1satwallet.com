@@ -45,12 +45,18 @@
 .scroller {
 	position: absolute;
 	inset: 0;
+	overflow-x: clip;
 	overflow-y: auto;
 	overscroll-behavior: contain;
 	scroll-snap-type: y proximity;
 	scroll-behavior: smooth;
 	scroll-timeline: --showcase y;
 	outline: none;
+}
+@supports not (overflow-x: clip) {
+	.scroller {
+		overflow-x: hidden;
+	}
 }
 
 /* Chrome: close, rail, progress */

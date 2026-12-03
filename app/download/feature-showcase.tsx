@@ -16,7 +16,8 @@ export function FeatureShowcase() {
 	const [active, setActive] = useState("cover");
 	const scroller = useRef<HTMLDivElement>(null);
 	const closing = useRef(false);
-	const target = useRef(0);
+	const currentChapter = useRef(0);
+	const scrollSettle = useRef<number | undefined>(undefined);
 
 	// The dialog follows the #features hash so a link can open it and Back closes it.
 	useEffect(() => {
@@ -48,70 +49,96 @@ export function FeatureShowcase() {
 		}
 	}, []);
 
-	// Reveal chapters once as they enter, and track the one in view for the rail.
-	// Runs from a ref callback because Radix mounts the content after open flips.
-	const observe = useCallback((root: HTMLDivElement | null) => {
-		scroller.current = root;
-		if (!root) return;
-		const sections = root.querySelectorAll<HTMLElement>("[data-chapter]");
-		// Any part in view reveals a chapter, however tall it is.
-		const reveal = new IntersectionObserver(
-			(entries) => {
-				for (const entry of entries) {
-					if (!entry.isIntersecting) continue;
-					(entry.target as HTMLElement).dataset.inview = "true";
-					reveal.unobserve(entry.target);
-				}
-			},
-			{ root, threshold: 0, rootMargin: "0px 0px -15% 0px" },
-		);
-		for (const section of sections) reveal.observe(section);
-
-		let current: IntersectionObserver | undefined;
-		let height = -1;
-		const resize = new ResizeObserver(() => {
-			if (height === root.clientHeight) return;
-			height = root.clientHeight;
-			current?.disconnect();
-			// Leave a two-pixel band at the vertical midpoint.
-			const inset = Math.max(0, (height - 2) / 2);
-			const inBand = new Set<HTMLElement>();
-			current = new IntersectionObserver(
-				(entries) => {
-					for (const entry of entries) {
-						const section = entry.target as HTMLElement;
-						if (entry.isIntersecting) inBand.add(section);
-						else inBand.delete(section);
-					}
-					const id = inBand.values().next().value?.dataset.chapter;
-					if (!id) return;
-					target.current = Math.max(0, stops.indexOf(id));
-					setActive(id);
-				},
-				{ root, rootMargin: `-${inset}px 0px -${inset}px 0px` },
-			);
-			for (const section of sections) current.observe(section);
-		});
-		resize.observe(root);
-		return () => {
-			reveal.disconnect();
-			resize.disconnect();
-			current?.disconnect();
-		};
+	const endScroll = useCallback(() => {
+		window.clearTimeout(scrollSettle.current);
+		scrollSettle.current = undefined;
 	}, []);
+	const waitForScroll = useCallback(() => {
+		window.clearTimeout(scrollSettle.current);
+		// Also handle jumps that do not move and browsers without scrollend.
+		scrollSettle.current = window.setTimeout(endScroll, 150);
+	}, [endScroll]);
 
-	const jump = useCallback((id: string) => {
+	// Reveal chapters once as they enter, and track the midpoint during user scrolls.
+	// Runs from a ref callback because Radix mounts the content after open flips.
+	const observe = useCallback(
+		(root: HTMLDivElement | null) => {
+			scroller.current = root;
+			if (!root) return;
+			const sections = root.querySelectorAll<HTMLElement>("[data-chapter]");
+			currentChapter.current = 0;
+			setActive(stops[0]);
+			const onScroll = () => {
+				// Keep the selected chapter even if the jump lands with another at the midpoint.
+				if (scrollSettle.current !== undefined) {
+					waitForScroll();
+					return;
+				}
+				const { top, bottom } = root.getBoundingClientRect();
+				const midpoint = (top + bottom) / 2;
+				for (const [index, section] of sections.entries()) {
+					const box = section.getBoundingClientRect();
+					if (midpoint < box.top || midpoint >= box.bottom) continue;
+					if (index === currentChapter.current) return;
+					currentChapter.current = index;
+					setActive(stops[index]);
+					return;
+				}
+			};
+			root.addEventListener("scroll", onScroll);
+			root.addEventListener("scrollend", endScroll);
+
+			let reveal: IntersectionObserver | undefined;
+			let height = -1;
+			const resize = new ResizeObserver(() => {
+				if (height === root.clientHeight) return;
+				height = root.clientHeight;
+				reveal?.disconnect();
+				// Any part in view reveals a chapter, however tall it is.
+				reveal = new IntersectionObserver(
+					(entries, observer) => {
+						for (const entry of entries) {
+							if (!entry.isIntersecting) continue;
+							(entry.target as HTMLElement).dataset.inview = "true";
+							observer.unobserve(entry.target);
+						}
+					},
+					{ root, threshold: 0, rootMargin: `0px 0px ${-height * 0.15}px 0px` },
+				);
+				for (const section of sections) {
+					if (!section.dataset.inview) reveal.observe(section);
+				}
+			});
+			resize.observe(root);
+			return () => {
+				scroller.current = null;
+				root.removeEventListener("scroll", onScroll);
+				root.removeEventListener("scrollend", endScroll);
+				endScroll();
+				reveal?.disconnect();
+				resize.disconnect();
+			};
+		},
+		[endScroll, waitForScroll],
+	);
+
+	const jump = (index: number) => {
 		const root = scroller.current;
+		const id = stops[index];
 		const target = root?.querySelector<HTMLElement>(`[data-chapter="${id}"]`);
 		if (!root || !target) return;
+		currentChapter.current = index;
+		setActive(id);
+		waitForScroll();
 		const reduce = window.matchMedia(
 			"(prefers-reduced-motion: reduce)",
 		).matches;
 		target.scrollIntoView({
 			behavior: reduce ? "auto" : "smooth",
 			block: "start",
+			inline: "nearest",
 		});
-	}, []);
+	};
 
 	const onKeyDown = (event: React.KeyboardEvent) => {
 		const forward = event.key === "ArrowDown" || event.key === "j";
@@ -120,15 +147,22 @@ export function FeatureShowcase() {
 		if (event.metaKey || event.ctrlKey || event.altKey) return;
 		const root = scroller.current;
 		const here = root?.querySelector<HTMLElement>(
-			`[data-chapter="${stops[target.current]}"]`,
+			`[data-chapter="${stops[currentChapter.current]}"]`,
 		);
 		if (root && here) {
 			const box = here.getBoundingClientRect();
-			const remaining = forward ? box.bottom - root.clientHeight : -box.top;
-			if (remaining > 4) {
+			const viewport = root.getBoundingClientRect();
+			const remaining = forward
+				? box.bottom - viewport.bottom
+				: viewport.top - box.top;
+			if (
+				remaining > 4 &&
+				(scrollSettle.current === undefined || box.height > root.clientHeight)
+			) {
 				// Arrows scroll natively. Letter keys stop at the chapter edge.
 				if (event.key === "j" || event.key === "k") {
 					event.preventDefault();
+					waitForScroll();
 					const distance = Math.min(root.clientHeight, remaining);
 					root.scrollBy({ top: forward ? distance : -distance });
 				}
@@ -136,11 +170,12 @@ export function FeatureShowcase() {
 			}
 		}
 		event.preventDefault();
-		target.current = Math.min(
-			stops.length - 1,
-			Math.max(0, target.current + (forward ? 1 : -1)),
+		jump(
+			Math.min(
+				stops.length - 1,
+				Math.max(0, currentChapter.current + (forward ? 1 : -1)),
+			),
 		);
-		jump(stops[target.current]);
 	};
 
 	return (
@@ -163,13 +198,13 @@ export function FeatureShowcase() {
 							<X size={20} />
 						</Dialog.Close>
 						<nav className={styles.rail} aria-label="Feature chapters">
-							{chapters.map((chapter) => (
+							{chapters.map((chapter, index) => (
 								<button
 									key={chapter.id}
 									type="button"
 									aria-label={chapter.eyebrow}
 									aria-current={active === chapter.id || undefined}
-									onClick={() => jump(chapter.id)}
+									onClick={() => jump(index + 1)}
 									style={{ "--accent": chapter.accent } as React.CSSProperties}
 								/>
 							))}
