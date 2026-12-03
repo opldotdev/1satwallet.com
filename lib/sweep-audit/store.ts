@@ -22,6 +22,17 @@ export const SWEEP_AUDIT_DATABASE = "1sat-sweep-audit";
 const RUNS = "runs";
 const BY_IDENTITY = "identityKey";
 
+export class SweepAuditCheckpointReadError extends Error {
+	constructor(
+		readonly checkpoints: SweepAuditRecord[],
+		cause: unknown,
+	) {
+		super("Could not read the audit database with local cancel checkpoints", {
+			cause,
+		});
+	}
+}
+
 function request<T>(req: IDBRequest<T>): Promise<T> {
 	return new Promise((resolve, reject) => {
 		req.onsuccess = () => resolve(req.result);
@@ -244,7 +255,13 @@ export function checkpointedSweepAuditStore(
 			} catch {
 				// IndexedDB can still have the full record.
 			}
-			for (const saved of await store.list(identityKey)) {
+			const savedRecords = await store
+				.list(identityKey)
+				.catch((cause: unknown) => {
+					if (records.size === 0) throw cause;
+					throw new SweepAuditCheckpointReadError([...records.values()], cause);
+				});
+			for (const saved of savedRecords) {
 				const checkpoint = records.get(saved.id);
 				records.set(saved.id, checkpoint ? merge(saved, checkpoint) : saved);
 			}

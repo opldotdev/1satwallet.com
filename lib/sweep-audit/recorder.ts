@@ -8,7 +8,10 @@ import {
 	withSweepProgress,
 	withSweepStage,
 } from "@/lib/sweep-audit/record";
-import type { SweepAuditStore } from "@/lib/sweep-audit/store";
+import {
+	SweepAuditCheckpointReadError,
+	type SweepAuditStore,
+} from "@/lib/sweep-audit/store";
 import {
 	emptySweepResult,
 	type SweepProgress,
@@ -131,8 +134,9 @@ async function resolveCancels(
 				...(listing && { tokenReturn: listing }),
 			});
 			if (credit) resolved = withCancelTxid(resolved, spend.txid);
+		} else if ("otherSpendTxid" in spend) {
+			resolved = withCheckpoint(resolved, { outpoint, ...spend });
 		} else if (
-			"otherSpendTxid" in spend ||
 			!checkpoint.spendUnknown ||
 			(!tokenReturn && spend.tokenReturn)
 		) {
@@ -149,12 +153,19 @@ export async function recoverSweepAuditCancels(
 	lookup: CancelSpendLookup,
 	saveTokenReturn?: (token: ReturnedToken) => boolean,
 ): Promise<string[]> {
-	const records = (await store.list(identityKey)).filter(
-		(record) => record.chain === chain,
-	);
 	const blocked = new Set<string>();
+	const records = await store.list(identityKey).catch((error: unknown) => {
+		if (!(error instanceof SweepAuditCheckpointReadError)) throw error;
+		// Leave the local checkpoints in place until they can be merged with IndexedDB.
+		for (const record of error.checkpoints) {
+			if (record.chain !== chain || runningHere.has(record.id)) continue;
+			for (const { outpoint } of record.listingCancels ?? [])
+				blocked.add(outpoint);
+		}
+		return [];
+	});
 	for (const record of records) {
-		if (runningHere.has(record.id)) continue;
+		if (record.chain !== chain || runningHere.has(record.id)) continue;
 		let resolved = await resolveCancels(
 			record,
 			lookup,
@@ -167,8 +178,9 @@ export async function recoverSweepAuditCancels(
 				spendUnknown,
 				tokenReturn,
 				outsideCancelTxid,
+				otherSpendTxid,
 			} of resolved.listingCancels ?? []) {
-				if (!tokenReturn) continue;
+				if (!tokenReturn || otherSpendTxid) continue;
 				const cancelTxid = txid || outsideCancelTxid;
 				if (
 					cancelTxid &&
