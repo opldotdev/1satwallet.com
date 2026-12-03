@@ -25,6 +25,7 @@ import {
 	payTokenIndexing,
 	quoteTokenIndexing,
 	retryTokenIndexingPayment,
+	unresolvedIndexingPayments,
 } from "@/lib/wallet/token-indexing";
 
 export interface SweepTokenIndexingProps {
@@ -41,7 +42,11 @@ type RowState =
 	| { kind: "confirming"; quote: PreparedIndexingQuote }
 	| { kind: "pay-failed" | "quote-failed"; message: string };
 
-function paymentCaption(payment: SweepIndexingPayment): string {
+type PendingPayment = Extract<IndexingDecision, { kind: "pending" }>["payment"];
+
+function paymentCaption(payment: PendingPayment): string {
+	if (payment.status === "preparing")
+		return "Payment preparation was interrupted.";
 	if (payment.status === "sent") return "Payment sent. Waiting for the index.";
 	if (payment.status === "unfiled")
 		return `The payment was sent, but could not be filed with the token index. Transaction ID ${payment.txid}.`;
@@ -66,6 +71,11 @@ export function SweepTokenIndexing(props: SweepTokenIndexingProps) {
 	const [busy, setBusy] = useState(false);
 	const [refresh, setRefresh] = useState(0);
 	const [hidden, setHidden] = useState<Record<string, boolean>>({});
+	const [recovery, setRecovery] = useState<{
+		context: OneSatContext;
+		identityKey: string;
+		payments: PendingPayment[];
+	} | null>(null);
 	const paying = useRef(false);
 	const liveContext = useRef(context);
 	useEffect(() => {
@@ -75,14 +85,40 @@ export function SweepTokenIndexing(props: SweepTokenIndexingProps) {
 		};
 	}, [context]);
 
-	if (tokens.length === 0 || !context || !identityKey) return null;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: Rescanning and finishing a payment can change the checkpoints.
+	useEffect(() => {
+		if (!context || !identityKey || busy) return;
+		let current = true;
+		void unresolvedIndexingPayments(context)
+			.then((payments) => {
+				if (current) setRecovery({ context, identityKey, payments });
+			})
+			.catch((error) => {
+				if (current)
+					toast.error(error instanceof Error ? error.message : String(error));
+			});
+		return () => {
+			current = false;
+		};
+	}, [context, identityKey, tokens, busy, refresh]);
+
+	if (!context || !identityKey) return null;
+	const orphanedPayments =
+		recovery?.context === context && recovery.identityKey === identityKey
+			? recovery.payments.filter(
+					(payment) =>
+						!tokens.some((token) => token.tokenId === payment.tokenId),
+				)
+			: [];
+	if (!tokens.length && !orphanedPayments.length) return null;
 	const checkAgain = async () => {
 		if (paying.current) return;
 		paying.current = true;
 		setBusy(true);
 		try {
+			const payments = await unresolvedIndexingPayments(context);
 			const results = await Promise.allSettled(
-				tokens.map(({ tokenId }) =>
+				payments.map(({ tokenId }) =>
 					retryTokenIndexingPayment(context, tokenId),
 				),
 			);
@@ -109,6 +145,7 @@ export function SweepTokenIndexing(props: SweepTokenIndexingProps) {
 	return (
 		<div
 			className={
+				!orphanedPayments.length &&
 				tokens.every((token) => hidden[token.tokenId])
 					? "hidden"
 					: "flex flex-col gap-2"
@@ -131,6 +168,17 @@ export function SweepTokenIndexing(props: SweepTokenIndexingProps) {
 				</Popover>
 			</div>
 			<div className="divide-y overflow-hidden rounded-xl border bg-card">
+				{orphanedPayments.map((payment) => (
+					<div key={payment.tokenId} className="min-w-0 px-4 py-3 text-sm">
+						<p className="truncate font-medium" title={payment.tokenId}>
+							{payment.tokenId}
+						</p>
+						<p className="text-muted-foreground text-xs [overflow-wrap:anywhere]">
+							{paymentCaption(payment)} Payment account was{" "}
+							{payerCaption(payment, payment.payer)}.
+						</p>
+					</div>
+				))}
 				{tokens.map((token) => (
 					<IndexingRow
 						key={`${identityKey}:${context.chain}:${token.tokenId}`}
@@ -199,7 +247,7 @@ function IndexingRow({
 	onPay: (
 		quote: IndexingQuote,
 		approve: (prepared: PreparedIndexingQuote) => Promise<boolean>,
-	) => Promise<SweepIndexingPayment | null>;
+	) => Promise<PendingPayment | null>;
 }) {
 	const [state, setState] = useState<RowState>({ kind: "quoting" });
 	const [attempt, setAttempt] = useState(0);

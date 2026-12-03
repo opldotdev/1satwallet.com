@@ -169,10 +169,13 @@ const SCAN_MAX = ONE_COLOR_SCAN_MAX;
  */
 export async function* actionsNewestFirst(
 	wallet: Pick<WalletInterface, "listActions">,
-	include: Omit<ListActionsArgs, "labels" | "limit" | "offset">,
+	include: Omit<ListActionsArgs, "labels" | "limit" | "offset"> & {
+		labels?: ListActionsArgs["labels"];
+	},
 	scan: { cut: boolean; maxActions?: number } = { cut: false },
 ): AsyncGenerator<WalletAction> {
-	const probe = await wallet.listActions({ labels: [], limit: 1, offset: 0 });
+	const labels = include.labels ?? [];
+	const probe = await wallet.listActions({ labels, limit: 1, offset: 0 });
 	let end = probe.totalActions;
 	let scanned = 0;
 	const maxActions = scan.maxActions ?? SCAN_MAX;

@@ -9,6 +9,7 @@ import {
 	Transaction,
 	UnlockingScript,
 } from "@bsv/sdk";
+import { sdk } from "@bsv/wallet-toolbox-client";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { IDBFactory } from "fake-indexeddb";
 import { act, createElement, useState } from "react";
@@ -121,6 +122,9 @@ function fixture(chain: OneSatContext["chain"] = "main") {
 		refused: false,
 		filingFails: false,
 		abortFailure: null as Error | null,
+		abortResponseLost: false,
+		onPrepare: () => {},
+		actionLabels: [] as string[],
 		prepared: prepare([output()], chain === "main" ? 0 : 1),
 		walletStatus: "nosend" as ActionStatus,
 		newerActions: 0,
@@ -149,27 +153,44 @@ function fixture(chain: OneSatContext["chain"] = "main") {
 				}
 				f.prepared = prepare(f.outputs, chain === "main" ? 0 : 1);
 				f.walletStatus = "nosend";
+				f.actionLabels = args.labels ?? [];
+				f.onPrepare();
 				return f.prepared;
 			},
 			listActions: async ({
+				labels,
 				offset = 0,
 				limit = 10,
-			}: Parameters<OneSatContext["wallet"]["listActions"]>[0]) => ({
-				totalActions: 1 + f.newerActions,
-				actions: Array.from(
-					{ length: Math.min(limit, 1 + f.newerActions - offset) },
-					(_, index) =>
-						offset + index === 0
-							? { txid: f.prepared.txid, status: f.walletStatus }
-							: {
-									txid: String(offset + index).padStart(64, "0"),
-									status: "completed",
-								},
-				),
-			}),
+			}: Parameters<OneSatContext["wallet"]["listActions"]>[0]) => {
+				const failed = labels.includes(sdk.specOpFailedActions);
+				const matching = labels.filter(
+					(label) => label !== sdk.specOpFailedActions,
+				);
+				const actions = [];
+				if (
+					failed === (f.walletStatus === "failed") &&
+					matching.every((label) => f.actionLabels.includes(label))
+				) {
+					actions.push({ txid: f.prepared.txid, status: f.walletStatus });
+				}
+				if (!labels.length) {
+					for (let i = 1; i <= f.newerActions; i++) {
+						actions.push({
+							txid: String(i).padStart(64, "0"),
+							status: "completed",
+						});
+					}
+				}
+				return {
+					totalActions: actions.length,
+					actions: actions.slice(offset, offset + limit),
+				};
+			},
 			abortAction: async ({ reference }: { reference: string }) => {
 				aborts.push(reference);
 				if (f.abortFailure) throw f.abortFailure;
+				f.walletStatus = "failed";
+				if (f.abortResponseLost) throw new Error("Abort response lost");
 				return { aborted: true };
 			},
 		},
@@ -398,7 +419,46 @@ describe("sweep indexing payment decisions at createAction", () => {
 			assert.match(text(), /The indexing quote changed\. Nothing was paid\./);
 			assert.equal(f.calls.length, 0);
 		});
+
+		it(`releases the staged payment when the ${name} changes while Pay is open`, async () => {
+			const { context, f } = fixture();
+			await mount(context);
+			await confirm();
+			f.outputs = [...fresh];
+			await click("Pay");
+			await until(() => text().includes("The indexing quote changed."));
+			assert.deepEqual(f.aborts, [txid]);
+			assert.equal(f.calls.length, 1);
+			assert.equal(paymentInStorage(), null);
+			await click("Retry quote");
+			assert.equal(buttons("Pay").length, 0);
+			assert.equal(buttons("Fund").length, fresh.length ? 1 : 0);
+		});
 	}
+
+	it("releases the staged payment when one of the queued outputs is spent while Pay is open", async () => {
+		const { context, f } = fixture();
+		await mount(context, tokensNeedingIndex([balance], [], [returned]));
+		await confirm();
+		f.spends.set(returnOutpoint, "ee".repeat(32));
+		await click("Pay");
+		await until(() => text().includes("The indexing quote changed."));
+		assert.deepEqual(f.aborts, [txid]);
+		assert.equal(f.calls.length, 1);
+		assert.equal(paymentInStorage(), null);
+	});
+
+	it("requires a new confirmation when another scanned output becomes queued", async () => {
+		const { context, f } = fixture();
+		f.states.set(returnOutpoint, "unknown");
+		await mount(context, tokensNeedingIndex([balance], [], [returned]));
+		await confirm();
+		f.states.set(returnOutpoint, "queued");
+		await click("Pay");
+		await until(() => text().includes("The indexing quote changed."));
+		assert.deepEqual(f.aborts, [txid]);
+		assert.equal(f.calls.length, 1);
+	});
 
 	it("sends nothing if the wallet now reports a different payer", async () => {
 		const { context, f } = fixture();
@@ -459,10 +519,14 @@ describe("sweep indexing payment decisions at createAction", () => {
 			"pending",
 		);
 		assert.equal(buttons("Fund").length, 0);
-		assert.equal(
-			(await payTokenIndexing(context, quoted.quote, audit, approve))?.txid,
-			txid,
+		const pending = await payTokenIndexing(
+			context,
+			quoted.quote,
+			audit,
+			approve,
 		);
+		assert.equal(pending?.status, "unfiled");
+		assert.equal(pending.txid, txid);
 		await click("Check again");
 		await until(() => f.filings.length === 2);
 		assert.equal(paymentInStorage()?.status, "unfiled");
@@ -509,6 +573,39 @@ describe("sweep indexing payment decisions at createAction", () => {
 							`could not be filed with the token index. Transaction ID ${txid}`,
 						),
 				),
+		);
+	});
+
+	it("shows Check again after reopening with no scan rows for the paying account and chain", async () => {
+		const { context, f } = fixture();
+		f.filingFails = true;
+		await mount(context);
+		await confirm();
+		await click("Pay");
+		await until(() => paymentInStorage()?.status === "unfiled");
+		await act(async () => root.render(null));
+		f.states.set(source, "spent");
+		f.filingFails = false;
+
+		await mount(fixture("test").context, []);
+		assert.equal(buttons("Check again").length, 0);
+		const other = fixture();
+		other.f.account = identity.toString();
+		await mount(other.context, []);
+		assert.equal(buttons("Check again").length, 0);
+
+		await mount(context, []);
+		assert.match(text(), /could not be filed with the token index/);
+		await click("Check again");
+		await until(() => paymentInStorage()?.status === "sent");
+		assert.equal(buttons("Check again").length, 0);
+		assert.equal(f.calls.length, 2);
+		assert.deepEqual(
+			f.filings,
+			Array.from({ length: 2 }, () => ({
+				token: tokenId,
+				tx: signedTx,
+			})),
 		);
 	});
 
@@ -626,6 +723,73 @@ describe("sweep indexing payment decisions at createAction", () => {
 		assert.equal(f.calls.length, 1);
 	});
 
+	it("releases an unapproved action by its saved label after the preparation response is lost", async () => {
+		const { context, f } = fixture();
+		let savedIntent: string | null = null;
+		f.onPrepare = () => {
+			savedIntent = localStorage.getItem(key);
+			throw new Error("Preparation response lost");
+		};
+		await mount(context);
+		await click("Fund");
+		assert.match(text(), /Couldn't prepare the indexing payment/);
+		assert.ok(savedIntent);
+		const intent = JSON.parse(savedIntent);
+		assert.equal(intent.status, "preparing");
+		assert.equal(intent.txid, undefined);
+		assert.deepEqual(f.actionLabels, [intent.label]);
+		assert.equal(buttons("Pay").length, 0);
+		await act(async () => root.render(null));
+		await mount(context);
+		assert.match(text(), /Payment preparation was interrupted/);
+		await click("Check again");
+		await until(() => paymentInStorage() === null);
+		assert.deepEqual(f.aborts, [txid]);
+		assert.equal(f.calls.length, 1);
+		assert.equal(buttons("Fund").length, 1);
+	});
+
+	it("clears a definitively rejected broadcast and records it in the audit", async () => {
+		const { context, f } = fixture();
+		f.broadcast = async () => {
+			f.walletStatus = "failed";
+			return { sendWithResults: [{ txid, status: "failed" }] };
+		};
+		await mount(context);
+		await confirm();
+		await click("Pay");
+		await until(() => text().includes("Payment may have been sent"));
+		await click("Check again");
+		await until(() => paymentInStorage() === null);
+		const [record] = await sweepAuditStore().list(audit.identityKey);
+		assert.match(
+			record.failure ?? "",
+			/marked the payment failed and released its inputs/,
+		);
+		assert.equal(buttons("Fund").length, 1);
+		assert.equal(f.calls.length, 2);
+		assert.equal(f.filings.length, 0);
+		assert.equal(f.aborts.length, 0);
+	});
+
+	it("clears an unapproved checkpoint when the wallet aborts but loses the response", async () => {
+		const { context, f } = fixture();
+		await mount(context);
+		await confirm();
+		f.abortResponseLost = true;
+		await click("Cancel");
+		await until(() =>
+			text().includes("Releasing the prepared transaction failed"),
+		);
+		assert.equal(paymentInStorage()?.filing?.approved, false);
+		await click("Check again");
+		await until(() => paymentInStorage() === null);
+		assert.deepEqual(f.aborts, [txid]);
+		assert.equal(f.calls.length, 1);
+		assert.equal(f.filings.length, 0);
+		assert.equal(buttons("Fund").length, 1);
+	});
+
 	it("keeps a sent payment pending when the quote drops to zero before indexing", async () => {
 		const { context, f } = fixture();
 		await mount(context);
@@ -673,6 +837,35 @@ describe("sweep indexing payment decisions at createAction", () => {
 		assert.equal(f.calls[0].options?.noSend, true);
 		assert.deepEqual(f.aborts, [txid]);
 		assert.equal(paymentInStorage(), null);
+	});
+
+	it("records an abort before broadcast when the payer context disappears during the audit write", async () => {
+		const { context, f } = fixture();
+		const decision = await quoteTokenIndexing(
+			context,
+			tokensNeedingIndex([balance])[0],
+		);
+		assert.equal(decision.kind, "quote");
+		const store = sweepAuditStore();
+		let current: OneSatContext | null = context;
+		await assert.rejects(
+			payTokenIndexing(context, decision.quote, audit, approve, {
+				currentContext: () => current,
+				store: {
+					put: async (record) => {
+						await store.put(record);
+						current = null;
+					},
+				},
+			}),
+			/The paying account changed/,
+		);
+		const [record] = await store.list(audit.identityKey);
+		assert.equal(record.failure, "The payment was aborted before broadcast.");
+		assert.equal(record.indexingPayment?.txid, txid);
+		assert.deepEqual(f.aborts, [txid]);
+		assert.equal(paymentInStorage(), null);
+		assert.equal(f.calls.length, 1);
 	});
 
 	it("surfaces a failed abort with the txid and original cause", async () => {
@@ -794,6 +987,8 @@ describe("sweep indexing payment decisions at createAction", () => {
 		const testPending = await quoteTokenIndexing(test.context, token);
 		assert.equal(mainPending.kind, "pending");
 		assert.equal(testPending.kind, "pending");
+		assert.equal(mainPending.payment.status, "sent");
+		assert.equal(testPending.payment.status, "sent");
 		assert.equal(mainPending.payment.txid, txid);
 		assert.equal(testPending.payment.txid, testTxid);
 		assert.equal(main.f.calls.length, 2);
