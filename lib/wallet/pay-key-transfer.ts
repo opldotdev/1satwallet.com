@@ -105,6 +105,8 @@ export interface PayKeyListing {
 	id: string;
 	/** A token listing, which only cancelTokenListing cancels; null for an ordinal. */
 	token: "bsv20" | "bsv21" | null;
+	/** A BSV-21 listing's token id, when the output carries it. */
+	tokenId?: string;
 }
 
 /** An output still in the pay-key wallet after the transfer. */
@@ -225,11 +227,14 @@ function payKeyListing(h: Holding): PayKeyListing {
 			: h.kind === "bsv20" || isBsv20Ordinal(h.output)
 				? "bsv20"
 				: null;
+	const tokenId =
+		token === "bsv21" ? bsv21FieldsFromOutput(h.output).tokenId : undefined;
 	return {
 		basket: h.basket,
 		outpoint: h.output.outpoint,
 		id: walletAssetId(h.output),
 		token,
+		...(tokenId ? { tokenId } : {}),
 	};
 }
 

@@ -155,6 +155,11 @@ function setup(extra: Record<string, WalletOutput[]> = {}) {
 			w.add("bsv21", output(30, { tags: [`bsv21:${tokenId}`, "amt:5"] }));
 			return { txid: "cancel-tok" };
 		},
+		// The token overlay already reports the returned output valid.
+		tokenStatus: async (_ctx, id, outpoints) => {
+			events.push(`overlay ${id} ${outpoints.join(",")}`);
+			return outpoints.map((outpoint) => ({ outpoint, state: "valid" }));
+		},
 	};
 	const log: string[] = [];
 	const deps = {
@@ -263,9 +268,10 @@ describe("cancel listings and continue (first run)", () => {
 
 		const retry = events.slice(before);
 		// Both cancels run before anything else moves in this run.
-		assert.deepEqual(retry.slice(0, 2), [
+		assert.deepEqual(retry.slice(0, 3), [
 			"cancel ordinal ord-2",
 			"cancel token tok-3",
+			`overlay ${tokenId} cancel-tok.0`,
 		]);
 		assert.ok(
 			retry.some((e) => e.startsWith("move") && e.includes(op(20))),
@@ -445,12 +451,80 @@ describe("cancel listings and continue (first run)", () => {
 		assert.deepEqual(events.slice(before), ["cancel ordinal ord-2"]);
 	});
 
+	it("waits for the token overlay to index a returned token before moving", async () => {
+		const { deps, events, cancelActions } = setup();
+		const offer = listingCancelOffer(await firstAttempt(deps));
+		assert.ok(offer);
+		assert.equal(offer.plan.cancel[1]?.tokenId, tokenId);
+		let checks = 0;
+		const run = await runFirstRunMigration({
+			...deps,
+			listings: [],
+			payKeyCancels: offer.plan,
+			payKeyCancelActions: {
+				...cancelActions,
+				tokenStatus: async (_ctx, _id, outpoints) => {
+					checks++;
+					return outpoints.map((outpoint) => ({
+						outpoint,
+						state: checks < 3 ? "queued" : "valid",
+					}));
+				},
+			},
+			tokenIndexWait: { tries: 5, delayMs: 0 },
+		});
+		assert.equal(checks, 3);
+		assert.deepEqual(run.cancelTxids, ["cancel-ord", "cancel-tok"]);
+		assert.ok(events.includes("send bsv21"));
+	});
+
+	it("stops before anything moves when the overlay never confirms the returned token", async () => {
+		const { deps, events, log, cancelActions } = setup();
+		const offer = listingCancelOffer(await firstAttempt(deps));
+		assert.ok(offer);
+		const before = events.length;
+		let caught: unknown;
+		try {
+			await runFirstRunMigration({
+				...deps,
+				listings: [],
+				payKeyCancels: offer.plan,
+				payKeyCancelActions: {
+					...cancelActions,
+					tokenStatus: async (_ctx, _id, outpoints) =>
+						outpoints.map((outpoint) => ({ outpoint, state: "queued" })),
+				},
+				tokenIndexWait: { tries: 2, delayMs: 0 },
+			});
+		} catch (error) {
+			caught = error;
+		}
+		assert.ok(caught instanceof Error);
+		assert.match(caught.message, /cancel-tok\.0: queued/);
+		assert.match(caught.message, /Nothing else was moved/);
+		assert.deepEqual(events.slice(before), [
+			"cancel ordinal ord-2",
+			"cancel token tok-3",
+		]);
+		assert.deepEqual(log, []);
+		assert.deepEqual(partialRunResult(caught)?.cancelTxids, [
+			"cancel-ord",
+			"cancel-tok",
+		]);
+	});
+
 	it("leaves BSV-20 listings in place: the SDK cancel would return them untracked", async () => {
 		const bsv20 = output(6, {
 			tags: ["ordlock", "type:application/bsv-20", "id:b20-6"],
 		});
 		const w = setup({ "1sat": [output(1), listedOrdinal(), bsv20] });
 		const error = await firstAttempt(w.deps);
+		assert.ok(error instanceof PayKeyTransferIncompleteError);
+		// The blocker says why, also when no cancel is offered for it.
+		assert.match(
+			error.left.find((l) => l.outpoint === op(6))?.reason ?? "",
+			/still listed: a BSV-20 listing/,
+		);
 		const offer = listingCancelOffer(error);
 		assert.ok(offer);
 		assert.deepEqual(

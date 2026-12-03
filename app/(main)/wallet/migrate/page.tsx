@@ -537,7 +537,11 @@ export default function MigratePage() {
 				const onStage = (stage: string) => {
 					trail.stage(stage);
 					if (stage === "cancel") setProgress("Cancelling listings...");
-					else if (stage === "transfer") {
+					else if (stage === "tokens") {
+						setProgress(
+							"Waiting for the token overlay to index the returned tokens...",
+						);
+					} else if (stage === "transfer") {
 						setProgress("Moving this wallet's assets to your identity key...");
 						setProgressPercent(20);
 					} else if (stage === "persist") {

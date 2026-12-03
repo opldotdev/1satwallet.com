@@ -100,16 +100,36 @@ type CancelAction = (
 	input: { id: string },
 ) => Promise<{ txid?: string; error?: string }>;
 
+type TokenOutputStatus = (
+	ctx: OneSatContext,
+	tokenId: string,
+	outpoints: string[],
+) => Promise<{ outpoint: string; state: string }[]>;
+
 /** The SDK cancels used on the pay-key wallet's listings. */
 export interface PayKeyCancelActions {
 	ordinal: CancelAction;
 	/** Absent when the installed @1sat/actions has no cancelTokenListing. */
 	token?: CancelAction;
+	/** The token overlay's state of returned BSV-21 outputs. */
+	tokenStatus?: TokenOutputStatus;
 }
+
+/** The token overlay's output status, from the context's services. */
+const overlayTokenStatus: TokenOutputStatus = async (
+	ctx,
+	tokenId,
+	outpoints,
+) => {
+	const bsv21 = ctx.services?.bsv21;
+	if (!bsv21) throw new Error("no token overlay service in this wallet");
+	return bsv21.getOutputStatus(tokenId, outpoints);
+};
 
 export const canonicalPayKeyCancelActions: PayKeyCancelActions = {
 	ordinal: cancelOrdinalListing.execute,
 	token: cancelTokenListing.execute,
+	tokenStatus: overlayTokenStatus,
 };
 
 /** A listing that stays listed, and why. */
@@ -253,8 +273,13 @@ export async function cancelPayKeyListings(
 	ctx: OneSatContext,
 	listings: readonly PayKeyListing[],
 	actions: PayKeyCancelActions = canonicalPayKeyCancelActions,
-): Promise<{ txids: string[]; errors: string[] }> {
+): Promise<{
+	txids: string[];
+	errors: string[];
+	cancelled: { listing: PayKeyListing; txid: string }[];
+}> {
 	const txids: string[] = [];
+	const cancelled: { listing: PayKeyListing; txid: string }[] = [];
 	for (const [i, listing] of listings.entries()) {
 		const cancel = listing.token ? actions.token : actions.ordinal;
 		let failure: string | null = null;
@@ -265,8 +290,10 @@ export async function cancelPayKeyListings(
 				const result = await cancel(ctx, { id: listing.id });
 				// The SDK returns a thrown error's text, so a decline arrives here too.
 				if (result.error) failure = cancelFailureReason(result.error);
-				else if (result.txid) txids.push(result.txid);
-				else failure = "cancel returned no transaction id";
+				else if (result.txid) {
+					txids.push(result.txid);
+					cancelled.push({ listing, txid: result.txid });
+				} else failure = "cancel returned no transaction id";
 			} catch (error) {
 				console.error(
 					`[migration] cancel of listing ${listing.outpoint} failed`,
@@ -278,6 +305,7 @@ export async function cancelPayKeyListings(
 		if (failure) {
 			return {
 				txids,
+				cancelled,
 				errors: [
 					`Listing ${listing.outpoint}: ${failure}`,
 					...listings
@@ -290,7 +318,78 @@ export async function cancelPayKeyListings(
 			};
 		}
 	}
-	return { txids, errors: [] };
+	return { txids, errors: [], cancelled };
+}
+
+export interface TokenIndexWait {
+	/** Checks before giving up; default 10 */
+	tries?: number;
+	/** Pause between checks; default 3000 ms */
+	delayMs?: number;
+}
+
+/**
+ * A cancelled BSV-21 listing comes back as a new token output, and sendBsv21
+ * spends only outputs the token overlay reports valid. Wait until the
+ * overlay reports every returned output valid, so the transfer can move
+ * them. If it does not in time, stop before anything moves: the transfer
+ * would otherwise send all BSV and leave the token with no fee to move it.
+ * The returned output is output 0 of the cancel transaction
+ * (cancelTokenListing builds it first, randomizeOutputs off).
+ */
+export async function waitForReturnedTokens(
+	ctx: OneSatContext,
+	returned: readonly { listing: PayKeyListing; txid: string }[],
+	status: TokenOutputStatus = overlayTokenStatus,
+	wait: TokenIndexWait = {},
+): Promise<void> {
+	const tries = wait.tries ?? 10;
+	const delayMs = wait.delayMs ?? 3000;
+	const byToken = new Map<string, string[]>();
+	for (const { listing, txid } of returned) {
+		const outpoint = `${txid}.0`;
+		if (!listing.tokenId) {
+			throw new Error(
+				`The token listing ${listing.outpoint} was cancelled (${txid}), but its token id is unknown, so its return can't be checked. Nothing else was moved.`,
+			);
+		}
+		byToken.set(listing.tokenId, [
+			...(byToken.get(listing.tokenId) ?? []),
+			outpoint,
+		]);
+	}
+	const txids = returned.map((r) => r.txid).join(", ");
+	for (let attempt = 1; ; attempt++) {
+		const pending: string[] = [];
+		try {
+			for (const [tokenId, outpoints] of byToken) {
+				const states = new Map(
+					(await status(ctx, tokenId, outpoints)).map((s) => [
+						s.outpoint,
+						s.state,
+					]),
+				);
+				for (const outpoint of outpoints) {
+					const state = states.get(outpoint) ?? "unknown";
+					if (state !== "valid") pending.push(`${outpoint}: ${state}`);
+				}
+			}
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			throw new Error(
+				`The token listings were cancelled (${txids}), but the token overlay could not be checked: ${reason}. Nothing else was moved. Try again in a few minutes.`,
+				{ cause: error },
+			);
+		}
+		if (pending.length === 0) return;
+		const settled = pending.every((p) => !/: (queued|unknown)$/.test(p));
+		if (settled || attempt >= tries) {
+			throw new Error(
+				`The token listings were cancelled (${txids}), but the token overlay hasn't confirmed the returned tokens yet (${pending.join("; ")}). Nothing else was moved. Try again in a few minutes.`,
+			);
+		}
+		if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+	}
 }
 
 /** What a failed run already did on chain, for the result rows. */
@@ -361,6 +460,7 @@ export async function reRootWallet(deps: ReRootDeps): Promise<MigrationTarget> {
 
 export type FirstRunStage =
 	| "cancel"
+	| "tokens"
 	| "transfer"
 	| "persist"
 	| "reroot"
@@ -384,6 +484,8 @@ export interface FirstRunMigrationDeps extends ReRootDeps {
 	payKeyCancelActions?: PayKeyCancelActions;
 	/** Listed outputs left in the pay-key wallet; read before anything moves. */
 	readPayKeyListings?: (wallet: WalletInterface) => Promise<PayKeyListing[]>;
+	/** How long to wait for the token overlay to index returned BSV-21. */
+	tokenIndexWait?: TokenIndexWait;
 	/** Move everything the pay-key wallet holds to the identity root. */
 	transferPayKeyWallet?: TransferPayKeyWallet;
 	/** Save the keys with the identity key added; throws on failure. */
@@ -478,20 +580,42 @@ async function firstRunSteps(
 					cancelled.errors,
 				);
 			}
+			const returnedTokens = cancelled.cancelled.filter(
+				(c) => c.listing.token === "bsv21",
+			);
+			if (returnedTokens.length > 0) {
+				deps.onStage?.("tokens");
+				await waitForReturnedTokens(
+					current.oneSatContext,
+					returnedTokens,
+					(deps.payKeyCancelActions ?? canonicalPayKeyCancelActions)
+						.tokenStatus,
+					deps.tokenIndexWait,
+				);
+			}
 		}
 		// A listing still open stops the run here, before anything moves, so
 		// the wallet keeps the BSV a cancel needs for its fee.
+		// The transfer reads the same wallet, the context's.
 		const listed = await (deps.readPayKeyListings ?? readPayKeyListings)(
-			current.wallet,
+			current.oneSatContext.wallet,
 		);
 		if (listed.length > 0) {
 			console.error("[migration] pay-key wallet still has listings", listed);
+			const stays = new Map(
+				planPayKeyCancels(
+					listed,
+					deps.payKeyCancelActions ?? canonicalPayKeyCancelActions,
+				).stay.map((s) => [s.listing.outpoint, s.reason]),
+			);
 			throw stillListed(
 				new PayKeyTransferIncompleteError(
 					listed.map((listing) => ({
 						basket: listing.basket,
 						outpoint: listing.outpoint,
-						reason: "still listed; cancel the listing first",
+						reason: stays.has(listing.outpoint)
+							? `still listed: ${stays.get(listing.outpoint)}`
+							: "still listed; cancel the listing first",
 						listing,
 					})),
 					[],

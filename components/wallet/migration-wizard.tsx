@@ -371,6 +371,10 @@ export function MigrationWizard() {
 						if (stage === "cancel") {
 							setProgress("Cancelling listings...");
 							setProgressPercent(15);
+						} else if (stage === "tokens") {
+							setProgress(
+								"Waiting for the token overlay to index the returned tokens...",
+							);
 						} else if (stage === "transfer") {
 							setProgress(
 								"Moving this wallet's assets to your identity key...",
