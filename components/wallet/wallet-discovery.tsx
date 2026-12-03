@@ -6,6 +6,11 @@ import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import {
+	MESSAGEBOX_UNCHECKED_MESSAGE,
+	NO_HANDLE_MESSAGE,
+	useAccountMessageboxes,
+} from "@/hooks/use-account-messageboxes";
+import {
 	DiscoveryError,
 	discoveryStatus,
 	liveDiscoveryDeps,
@@ -54,18 +59,22 @@ const messageOf = (error: unknown) =>
 	error instanceof DiscoveryError ? error.userMessage : "Something went wrong.";
 
 /**
- * Wallet discovery for the open account: whether its own box is advertised,
- * and the taps that turn it on or off. An advertisement just sent counts as
- * on until the overlay lists it, so a second tap never pays twice.
+ * Wallet discovery for the open account: whether its own box (its primary
+ * handle's messagebox) is advertised, and the taps that turn it on or off.
+ * An advertisement just sent counts as on until the overlay lists it, so a
+ * second tap never pays twice. With no handle there is no box to advertise.
  */
 export function useWalletDiscovery() {
 	const { wallet, chain, identityKey } = useWalletToolbox();
 	const queryClient = useQueryClient();
+	const boxes = useAccountMessageboxes();
+	const ownHost = boxes.own;
 	const deps = useMemo(
-		() => (wallet ? liveDiscoveryDeps(wallet, chain) : null),
-		[wallet, chain],
+		() =>
+			wallet && ownHost ? liveDiscoveryDeps(wallet, chain, ownHost) : null,
+		[wallet, chain, ownHost],
 	);
-	const statusKey = ["messagebox-advertisement", chain, identityKey];
+	const statusKey = ["messagebox-advertisement", chain, identityKey, ownHost];
 	const [sent, setSent] = useState<string | null>(() =>
 		readSent(chain, identityKey),
 	);
@@ -150,6 +159,10 @@ export function useWalletDiscovery() {
 	}, [listed, sent, chain, identityKey]);
 	const isOn = listed || !!sent;
 	return {
+		/** The own box, from the primary handle. Null without one. */
+		ownHost,
+		/** The account holds no handle, so there is no box to advertise. */
+		noHandle: boxes.noHandle,
 		/** True once an overlay host answered and the own box isn't advertised. */
 		isOff: status.isSuccess && !isOn,
 		isOn,
@@ -163,16 +176,26 @@ export function useWalletDiscovery() {
 			turnOn.error || turnOff.error
 				? messageOf(turnOn.error ?? turnOff.error)
 				: null,
-		statusMessage: status.isError ? messageOf(status.error) : null,
+		statusMessage: boxes.noHandle
+			? NO_HANDLE_MESSAGE
+			: boxes.unchecked
+				? MESSAGEBOX_UNCHECKED_MESSAGE
+				: status.isError
+					? messageOf(status.error)
+					: null,
 	};
 }
 
 /**
  * The quiet prompt on Receive > PeerPay: shown only when the overlay answered
- * and this account isn't discoverable. Gone once it is on.
+ * and this account isn't discoverable. Gone once it is on. With no handle,
+ * one line says to get one: identity-key payments need its messagebox.
  */
 export function DiscoveryPrompt() {
 	const discovery = useWalletDiscovery();
+	if (discovery.noHandle) {
+		return <p className="text-muted-foreground text-sm">{NO_HANDLE_MESSAGE}</p>;
+	}
 	if (discovery.turnOn.isSuccess) {
 		return (
 			<p className="text-muted-foreground text-sm">

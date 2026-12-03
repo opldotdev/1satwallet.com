@@ -3,22 +3,24 @@
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
-import { endpointsOf } from "@/lib/chain-endpoints";
+import { useAccountMessageboxes } from "@/hooks/use-account-messageboxes";
 import { messageboxHostName } from "@/lib/wallet/peerpay-inbox";
-import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
 import { DISCOVERY_PROMPT, useWalletDiscovery } from "./wallet-discovery";
 
 /**
  * Where this account receives PeerPay: whether wallet discovery (the overlay
  * advertisement of its own MessageBox host) is on, with the tap that turns it
- * on or off, and the further boxes its inbox is read from. As iOS
+ * on or off, and the further boxes its inbox is read from. The boxes come
+ * from the handles it holds and are shown, never set. As iOS
  * `MessageBoxReceivingSection`.
  */
 export function MessageboxReceiving() {
-	const { chain } = useWalletToolbox();
-	const { messagebox, extraMessageboxes } = endpointsOf(chain);
-	const ownHost = messageboxHostName(messagebox);
+	const boxes = useAccountMessageboxes();
 	const discovery = useWalletDiscovery();
+	const ownHost = boxes.own ? messageboxHostName(boxes.own) : null;
+	const alsoRead = boxes.hosts
+		.filter((host) => host !== boxes.own)
+		.map(messageboxHostName);
 	const others = [
 		...new Set(
 			(discovery.status.data?.other ?? []).map((t) =>
@@ -29,7 +31,11 @@ export function MessageboxReceiving() {
 	const busy = discovery.turnOn.isPending || discovery.turnOff.isPending;
 
 	let status: React.ReactNode;
-	if (discovery.isPending) {
+	if (boxes.noHandle || boxes.unchecked) {
+		status = discovery.statusMessage;
+	} else if (!ownHost) {
+		status = "Checking your handle…";
+	} else if (discovery.isPending) {
 		status = (
 			<>
 				Wallet discovery is on at <code className="font-mono">{ownHost}</code>.
@@ -85,13 +91,10 @@ export function MessageboxReceiving() {
 					{discovery.errorMessage}
 				</span>
 			)}
-			{extraMessageboxes.length > 0 && (
+			{alsoRead.length > 0 && (
 				<span className="text-sm text-muted-foreground">
 					Also read from{" "}
-					<code className="font-mono">
-						{extraMessageboxes.map(messageboxHostName).join(", ")}
-					</code>
-					.
+					<code className="font-mono">{alsoRead.join(", ")}</code>.
 				</span>
 			)}
 		</div>

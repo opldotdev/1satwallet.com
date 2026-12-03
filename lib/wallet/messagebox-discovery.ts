@@ -14,7 +14,7 @@ import {
 	type WalletInterface,
 	type WalletProtocol,
 } from "@bsv/sdk";
-import { type Chain, endpointsOf } from "@/lib/chain-endpoints";
+import type { Chain } from "@/lib/chain-endpoints";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
 import {
 	messageBoxClientFor,
@@ -24,8 +24,9 @@ import {
 /**
  * Wallet discovery: an `ls_messagebox` advertisement on the overlay that ties
  * this account's identity key to its own MessageBox host, so a wallet holding
- * only the identity key finds where to deliver PeerPay
- * (`MessageBoxClient.resolveHostForRecipient`). Turning it on mirrors
+ * only the identity key finds where to deliver PeerPay. The own host is the
+ * primary handle's messagebox (`accountMessageboxes`); an account with no
+ * handle has none, so it has nothing to advertise. Turning it on mirrors
  * `MessageBoxClient.anointHost`; turning it off is `revokeHostAdvertisement`.
  * Each is a small on-chain transaction, so they run only on a user's tap.
  *
@@ -535,12 +536,12 @@ async function submitAdvertisement(
 	};
 }
 
-/** Live deps for one account on its chain's own box. */
+/** Live deps for one account on its own box (its primary handle's messagebox). */
 export function liveDiscoveryDeps(
 	wallet: WalletInterface,
 	chain: Chain,
+	ownHost: string,
 ): DiscoveryDeps {
-	const ownHost = endpointsOf(chain).messagebox;
 	const networkPreset = networkPresetOf(chain);
 	const resolver = new LookupResolver({ networkPreset });
 	const client = messageBoxClientFor(wallet, chain, ownHost);

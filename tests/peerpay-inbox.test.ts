@@ -12,7 +12,7 @@ import {
 	WERR_REVIEW_ACTIONS,
 } from "@bsv/sdk";
 import { sdk as toolbox } from "@bsv/wallet-toolbox-client";
-import { type Chain, messageboxReadHostsOf } from "@/lib/chain-endpoints";
+import type { Chain } from "@/lib/chain-endpoints";
 import {
 	type InboxSyncOutcome,
 	loadIncomingPayments,
@@ -28,12 +28,14 @@ import {
 	peerPayPaymentOf,
 	permanentRefusalOf,
 	RETRY_REASON,
+	syncAccountPeerPayInbox,
 	syncPeerPayInbox,
 	UNREADABLE_REASON,
 } from "@/lib/wallet/peerpay-inbox";
 
-const OWN = "https://messagebox.1sat.app";
-const EXTRA = "https://messagebox.bsvblockchain.tech";
+// An account's boxes, as its handles resolve them: own (primary) first.
+const OWN = "https://box.primary.example";
+const EXTRA = "https://box.second.example";
 const senderKey = PrivateKey.fromRandom();
 const sender = senderKey.toPublicKey().toString();
 const senderWallet = new ProtoWallet(senderKey);
@@ -173,11 +175,27 @@ async function sync(
 }
 
 describe("PeerPay inbox", () => {
-	it("reads the own box first, then the chain's extra read boxes", () => {
-		assert.deepEqual(messageboxReadHostsOf("main"), [OWN, EXTRA]);
-		assert.deepEqual(messageboxReadHostsOf("test"), [
-			"https://testnet.messagebox.1sat.app",
-		]);
+	it("reads nothing, and records nothing, for an account with no messagebox", async () => {
+		const wallet = {
+			getPublicKey: async () => {
+				throw new Error("not called without a box");
+			},
+			internalizeAction: async () => {
+				throw new Error("not called without a box");
+			},
+		} as unknown as WalletInterface;
+		const result = await syncAccountPeerPayInbox(
+			wallet,
+			"test",
+			recipientKey.toPublicKey().toString(),
+			[],
+		);
+		assert.deepEqual(result, {
+			processed: 0,
+			failed: 0,
+			leftOnOwnHost: 0,
+			unreachableHosts: [],
+		});
 	});
 
 	it("reads PeerPay tokens and leaves paymail messages to syncMessages", async () => {

@@ -12,7 +12,7 @@ import {
 	Validation,
 	type WalletInterface,
 } from "@bsv/sdk";
-import { type Chain, messageboxReadHostsOf } from "@/lib/chain-endpoints";
+import type { Chain } from "@/lib/chain-endpoints";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
 import {
 	type InboxSyncOutcome,
@@ -25,8 +25,9 @@ import {
  * app's Send) leaves a BRC-29 payment token in the recipient's
  * `payment_inbox`. The same box also carries paymail messages, which
  * `@1sat/actions` `syncMessages` takes on the own box; this takes only the
- * PeerPay tokens, on the own box and the chain's further read boxes, as iOS
- * `IncomingPaymentsService` lists them.
+ * PeerPay tokens, on every messagebox the account's handles resolve to
+ * (`accountMessageboxes`), own box first, as iOS `IncomingPaymentsService`
+ * lists them. An account with no handle has no box to read.
  */
 
 /**
@@ -108,7 +109,7 @@ export type InboxWallet = Pick<
 >;
 
 export interface PeerPayInboxDeps {
-	/** The own box first, then the further read boxes. */
+	/** The account's messageboxes, own box first. */
 	hosts: string[];
 	clientFor: (host: string) => InboxClient;
 	wallet: InboxWallet;
@@ -649,7 +650,7 @@ export async function syncPeerPayInbox(
 	};
 }
 
-const networkPresetOf = (chain: Chain) =>
+export const networkPresetOf = (chain: Chain) =>
 	chain === "test" ? ("testnet" as const) : ("mainnet" as const);
 
 export function messageBoxClientFor(
@@ -664,14 +665,21 @@ export function messageBoxClientFor(
 	});
 }
 
-/** The PeerPay inbox sync for one account, on the chain's boxes. */
-export function syncAccountPeerPayInbox(
+/**
+ * The PeerPay inbox sync for one account, on its messageboxes (own first).
+ * With none (no handle) there is nothing to read and nothing is recorded.
+ */
+export async function syncAccountPeerPayInbox(
 	wallet: WalletInterface,
 	chain: Chain,
 	identityKey: string,
+	hosts: readonly string[],
 ): Promise<PeerPayInboxResult> {
+	if (hosts.length === 0) {
+		return { processed: 0, failed: 0, leftOnOwnHost: 0, unreachableHosts: [] };
+	}
 	return syncPeerPayInbox({
-		hosts: messageboxReadHostsOf(chain),
+		hosts: [...hosts],
 		clientFor: (host) => messageBoxClientFor(wallet, chain, host),
 		wallet,
 		record: (outcome) => saveInboxSync({ chain, identityKey }, outcome),

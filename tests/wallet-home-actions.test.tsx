@@ -21,6 +21,15 @@ const bob = {
 	revoked: false,
 };
 
+const me = {
+	...bob,
+	handle: "me",
+	domain: "1sat.app",
+	identityKey,
+	certificate: { subject: identityKey },
+	messagebox: "https://box.me.example",
+};
+
 const stubs = {
 	toolbox: {
 		chain: "main",
@@ -100,9 +109,12 @@ describe("wallet home Send and Receive", () => {
 				},
 			},
 		}));
+		// The wallet's own handle resolves to its own key and messagebox;
+		// any other handle is Bob's.
 		await stub("@1sat/client", (real) => ({
 			...real,
-			resolveHandle: async () => bob,
+			resolveHandle: async (handle: string) =>
+				handle === "@me@1sat.app" ? me : bob,
 		}));
 		mock.module("@/providers/wallet-toolbox-provider", () => ({
 			useWalletToolbox: () => stubs.toolbox,
@@ -271,6 +283,17 @@ describe("wallet home Send and Receive", () => {
 			a.textContent?.includes("Register on the handle site"),
 		);
 		assert.equal(link?.getAttribute("href"), "https://accounts.1sat.app");
+		// No handle, so no messagebox: PeerPay says so in one line, and offers
+		// no discovery to pay for.
+		await press(document.querySelectorAll('[role="tab"]')[2]);
+		assert.match(
+			document.body.textContent ?? "",
+			/Get a handle to receive payments here\./,
+		);
+		assert.doesNotMatch(
+			document.body.textContent ?? "",
+			/Turn on wallet discovery/,
+		);
 		stubs.handles = {
 			...stubs.handles,
 			data: [

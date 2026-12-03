@@ -10,11 +10,15 @@ import {
 import type { AddressManager, OneSatServices } from "@1sat/wallet-browser";
 import type { WalletInterface } from "@bsv/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { endpointsOf, isOneColorAvailable } from "@/lib/chain-endpoints";
+import { isOneColorAvailable } from "@/lib/chain-endpoints";
 import { RECEIVE_ADDRESS_PREFIX } from "@/lib/receive-address-manager";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
 import type { ColorOverlayResolver } from "@/lib/wallet/color-overlay";
-import { createHandleInboxSync } from "@/lib/wallet/handles";
+import {
+	type AccountMessageboxes,
+	accountMessageboxes,
+	createHandleInboxSync,
+} from "@/lib/wallet/handles";
 import {
 	combineInboxResults,
 	paymailSyncFailed,
@@ -323,7 +327,13 @@ export function useSyncEngine({
 			}
 
 			const ctx = createActionContext(wallet, { chain, services });
-			const { messagebox: messageboxUrl } = endpointsOf(chain);
+			// The account's messageboxes, from its handles: read once per run,
+			// by the tasks that need them. No handle, no messagebox.
+			let boxes: Promise<AccountMessageboxes> | null = null;
+			const messageboxes = () => {
+				boxes ??= accountMessageboxes(wallet, chain);
+				return boxes;
+			};
 			const count = addressManager.getAddresses().length || 5;
 			let inboxReceived = false;
 			let oneColorReceived = false;
@@ -342,23 +352,43 @@ export function useSyncEngine({
 							addressManager,
 							openReceiveAddressStore(chain, identityKey),
 						),
-					// PeerPay on every read box first, then paymail on the own box.
+					// PeerPay on every box first, then paymail on the own box. A
+					// handle that didn't resolve to this account is a failure.
 					payments: async () => {
+						const { own, hosts, unresolved } = await messageboxes();
 						const peerPay = await syncAccountPeerPayInbox(
 							wallet,
 							chain,
 							identityKey,
+							hosts,
 						);
+						if (!own) {
+							return {
+								processed: peerPay.processed,
+								failed: peerPay.failed + unresolved.length,
+							};
+						}
+						const messageboxUrl = own;
 						let paymail = null;
 						try {
 							paymail = await syncMessages.execute(ctx, { messageboxUrl });
 						} catch (error) {
 							paymailSyncFailed(error);
 						}
-						return combineInboxResults(peerPay, paymail);
+						const combined = combineInboxResults(peerPay, paymail);
+						return {
+							processed: combined.processed,
+							failed: combined.failed + unresolved.length,
+						};
 					},
-					cosignDeliveries: () =>
-						syncCosignDeliveries.execute(ctx, { messageboxUrl }),
+					// Cosign deliveries come to the own box. Without one there is
+					// nothing to read; a primary handle that didn't resolve fails.
+					cosignDeliveries: async () => {
+						const { own, handles } = await messageboxes();
+						if (!own)
+							return { processed: 0, failed: handles.length > 0 ? 1 : 0 };
+						return syncCosignDeliveries.execute(ctx, { messageboxUrl: own });
+					},
 					handleInbox: async () => {
 						// On a 1Color chain the inbox waits for the color context; the
 						// next run after it is set reads the box.

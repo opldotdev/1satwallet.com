@@ -10,10 +10,7 @@ describe("chain endpoints", () => {
 		assert.deepEqual(endpointsOf("main"), {
 			services: "https://api.1sat.app",
 			storage: "https://wallet.1sat.app",
-			messagebox: "https://messagebox.1sat.app",
-			extraMessageboxes: ["https://messagebox.bsvblockchain.tech"],
 			handleRegistration: "https://accounts.1sat.app",
-			account: "https://accounts.1sat.app",
 			handleDomain: "1sat.app",
 		});
 	});
@@ -22,14 +19,18 @@ describe("chain endpoints", () => {
 		assert.deepEqual(endpointsOf("test"), {
 			services: "https://testnet.api.1sat.app",
 			storage: "https://testnet.wallet.1sat.app",
-			messagebox: "https://testnet.messagebox.1sat.app",
-			extraMessageboxes: [],
 			handleRegistration: "https://accounts.testnet.1sat.app/",
-			account: "https://testnet.messagebox.1sat.app",
 			handleDomain: "testnet.1sat.app",
 			colorOverlay: "https://testnet.openex.dev",
 			faucet: "https://faucet.bananablocks.com",
 		});
+	});
+
+	it("lists no messagebox: each account's comes from its handles", () => {
+		for (const chain of ["main", "test"] as const) {
+			const hosts = Object.values(endpointsOf(chain)).join(" ");
+			assert.doesNotMatch(hosts, /messagebox/i);
+		}
 	});
 
 	it("offers 1Color only where a color overlay runs", () => {

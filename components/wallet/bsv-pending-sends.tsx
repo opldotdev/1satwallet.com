@@ -85,8 +85,10 @@ function PeerPayRow({
 		inFlight.current = true;
 		setBusy(true);
 		setError(null);
+		const live = livePeerPayDeps(wallet, chain);
 		const result = await retryPeerPayDelivery(entry, {
-			deliver: livePeerPayDeps(wallet, chain).deliver,
+			recipientHost: live.recipientHost,
+			deliver: live.deliver,
 			outbox,
 		});
 		if (result.ok) {

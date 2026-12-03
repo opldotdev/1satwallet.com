@@ -1,9 +1,13 @@
 /**
- * BRC-169 handles held by the wallet, and the `transaction-delivery` inbox at
- * each handle's messagebox. Port of Yours (1color branch)
- * `src/services/handles.ts`; the inbox is `@1sat/actions`
+ * BRC-169 handles held by the wallet, the messageboxes they resolve to, and
+ * the `transaction-delivery` inbox at each of them. Port of Yours (1color
+ * branch) `src/services/handles.ts`; the inbox is `@1sat/actions`
  * `syncTransactionInbox` (BRC-232 deliveries such as 1Color tokens, and
  * BRC-169 payments to a handle).
+ *
+ * The account's messageboxes are never configured: each comes from resolving
+ * a handle certificate the wallet holds (BRC-169 §5.2 `messagebox`, §5.8). An
+ * account with no handle has no messagebox.
  */
 
 import {
@@ -15,6 +19,7 @@ import {
 import { type HandleResolution, resolveHandle } from "@1sat/client";
 import { HANDLE_CERT_TYPE } from "@1sat/types";
 import { MasterCertificate, type WalletInterface } from "@bsv/sdk";
+import { type Chain, endpointsOf } from "@/lib/chain-endpoints";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
 
 /** A BRC-169 handle certificate held in the wallet, with its fields decrypted. */
@@ -104,6 +109,177 @@ export async function listHandles(
 	return handles;
 }
 
+/** Resolves one of the account's own handles (BRC-169 §5.7). */
+export type OwnHandleResolver = (handle: string) => Promise<HandleResolution>;
+
+/**
+ * `resolveHandle`, each resolution cached for its `ttl` seconds (BRC-169
+ * §5.4; ttl 0 is never cached).
+ */
+export function createOwnHandleResolver(
+	opts: {
+		resolveHandle?: (handle: string) => Promise<HandleResolution>;
+		now?: () => number;
+	} = {},
+): OwnHandleResolver {
+	const resolve = opts.resolveHandle ?? ((handle) => resolveHandle(handle));
+	const now = opts.now ?? Date.now;
+	const cache = new Map<
+		string,
+		{ resolution: HandleResolution; expiresAt: number }
+	>();
+	return async (handle) => {
+		const cached = cache.get(handle);
+		if (cached && now() < cached.expiresAt) return cached.resolution;
+		cache.delete(handle);
+		const resolution = await resolve(handle);
+		if (resolution.ttl > 0) {
+			cache.set(handle, {
+				resolution,
+				expiresAt: now() + resolution.ttl * 1000,
+			});
+		}
+		return resolution;
+	};
+}
+
+/** One resolver for the page, so every reader shares each handle's ttl. */
+const sharedOwnHandleResolver = createOwnHandleResolver();
+
+/**
+ * The held handles, primary first: the one at the chain's handle domain,
+ * then the rest in the wallet's order, each once.
+ */
+export function primaryFirst(
+	held: readonly Pick<HeldHandle, "handle" | "domain">[],
+	chain: Chain,
+): string[] {
+	const { handleDomain } = endpointsOf(chain);
+	const primary = held.find((h) => h.domain === handleDomain);
+	return [
+		...new Set([
+			...(primary ? [formatHandle(primary)] : []),
+			...held.map(formatHandle),
+		]),
+	];
+}
+
+/** Where the account receives, derived from the handles it holds. */
+export interface AccountMessageboxes {
+	/** The held handles, primary first. */
+	handles: string[];
+	/**
+	 * The primary handle's messagebox: the one advertised for the identity
+	 * key, listened on, and where paymail and cosign deliveries are read.
+	 * Null with no handle, or when the primary handle didn't resolve.
+	 */
+	own: string | null;
+	/** Every distinct messagebox the handles resolve to, `own` first. */
+	hosts: string[];
+	/** Handles that didn't resolve to this account (each logged). */
+	unresolved: string[];
+}
+
+/** A messagebox that is an https URL (BRC-169 §5.2), else null. */
+function httpsMessagebox(value: unknown): string | null {
+	if (typeof value !== "string") return null;
+	try {
+		return new URL(value).protocol === "https:" ? value : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Resolves each held handle and keeps the messageboxes of those that still
+ * name this identity key, unrevoked, at an https messagebox. A handle that
+ * doesn't is logged and listed in `unresolved`; the others still count.
+ */
+export async function messageboxesOf(
+	held: readonly Pick<HeldHandle, "handle" | "domain">[],
+	chain: Chain,
+	identityKey: string,
+	resolve: OwnHandleResolver = sharedOwnHandleResolver,
+): Promise<AccountMessageboxes> {
+	const handles = primaryFirst(held, chain);
+	const unresolved: string[] = [];
+	const boxes = new Map<string, string>();
+	for (const handle of handles) {
+		let resolution: HandleResolution;
+		try {
+			resolution = await resolve(handle);
+		} catch (error) {
+			logFailure("resolve", { handle }, error);
+			unresolved.push(handle);
+			continue;
+		}
+		const messagebox = httpsMessagebox(resolution.messagebox);
+		const problem = resolution.revoked
+			? "The handle is revoked"
+			: resolution.identityKey?.toLowerCase() !== identityKey.toLowerCase()
+				? "The handle resolves to another identity key"
+				: messagebox === null
+					? "The handle's messagebox isn't an https URL"
+					: null;
+		if (problem || messagebox === null) {
+			logFailure(
+				"resolve",
+				{
+					handle,
+					identityKey,
+					resolvedKey: resolution.identityKey,
+					messagebox: resolution.messagebox,
+					revoked: resolution.revoked,
+				},
+				new Error(problem ?? "The handle has no messagebox"),
+			);
+			unresolved.push(handle);
+			continue;
+		}
+		boxes.set(handle, messagebox);
+	}
+	const own = handles[0] ? (boxes.get(handles[0]) ?? null) : null;
+	return {
+		handles,
+		own,
+		hosts: [...new Set(boxes.values())],
+		unresolved,
+	};
+}
+
+/**
+ * The account's messageboxes: its handle certificates listed, then resolved.
+ * Throws when the certificates or the identity key can't be read, since then
+ * nothing is known.
+ */
+export async function accountMessageboxes<
+	W extends Pick<
+		WalletInterface,
+		"listCertificates" | "decrypt" | "getPublicKey"
+	>,
+>(
+	wallet: W,
+	chain: Chain,
+	opts: {
+		listHandles?: (wallet: W) => Promise<HeldHandle[]>;
+		resolve?: OwnHandleResolver;
+	} = {},
+): Promise<AccountMessageboxes> {
+	let held: HeldHandle[];
+	try {
+		held = await (opts.listHandles ?? listHandles)(wallet);
+	} catch (error) {
+		throw new Error("Listing the wallet's handle certificates failed", {
+			cause: error,
+		});
+	}
+	if (held.length === 0) {
+		return { handles: [], own: null, hosts: [], unresolved: [] };
+	}
+	const { publicKey } = await wallet.getPublicKey({ identityKey: true });
+	return messageboxesOf(held, chain, publicKey, opts.resolve);
+}
+
 /** What one inbox run did, as the sync coordinator counts it. */
 export interface HandleInboxSyncResult {
 	/** Messages internalized and acknowledged. */
@@ -142,69 +318,41 @@ export interface HandleInboxSyncOptions {
 export const OVERLAY_REQUIRED = "overlay-required";
 
 /**
- * Collects the `transaction-delivery` box at the messagebox of every handle
- * the wallet holds, once per distinct messagebox. Each handle's resolution is
- * cached for its `ttl` seconds (BRC-169 §5.4; ttl 0 is never cached). A call
- * made while a run is in flight gets that run. A handle that doesn't resolve
- * or a box that can't be read is logged and counted; the others still run.
- * Listing the certificates failing throws, since then nothing ran.
+ * Collects the `transaction-delivery` box at each of the account's
+ * messageboxes (`accountMessageboxes`), once per distinct messagebox. Each
+ * handle's resolution is cached for its `ttl` seconds. A call made while a
+ * run is in flight gets that run. A handle that doesn't resolve to this
+ * account or a box that can't be read is logged and counted; the others
+ * still run. Listing the certificates failing throws, since then nothing ran.
  */
 export function createHandleInboxSync(
 	ctx: OneSatContext,
 	opts: HandleInboxSyncOptions = {},
 ): () => Promise<HandleInboxSyncResult> {
-	const list = opts.listHandles ?? listHandles;
-	const resolve = opts.resolveHandle ?? ((handle) => resolveHandle(handle));
 	const sync: InboxSync =
 		opts.syncInbox ?? ((c, input) => syncTransactionInbox.execute(c, input));
-	const now = opts.now ?? Date.now;
-	const cache = new Map<
-		string,
-		{ resolution: HandleResolution; expiresAt: number }
-	>();
+	const resolve =
+		opts.resolveHandle || opts.now
+			? createOwnHandleResolver({
+					resolveHandle: opts.resolveHandle,
+					now: opts.now,
+				})
+			: sharedOwnHandleResolver;
 	let running: Promise<HandleInboxSyncResult> | null = null;
 
-	const resolveOwn = async (handle: string) => {
-		const cached = cache.get(handle);
-		if (cached && now() < cached.expiresAt) return cached.resolution;
-		cache.delete(handle);
-		const resolution = await resolve(handle);
-		if (resolution.ttl > 0) {
-			cache.set(handle, {
-				resolution,
-				expiresAt: now() + resolution.ttl * 1000,
-			});
-		}
-		return resolution;
-	};
-
 	const run = async (): Promise<HandleInboxSyncResult> => {
-		let held: HeldHandle[];
-		try {
-			held = await list(ctx.wallet);
-		} catch (error) {
-			throw new Error("Listing the wallet's handle certificates failed", {
-				cause: error,
-			});
-		}
+		const boxes = await accountMessageboxes(ctx.wallet, ctx.chain, {
+			listHandles: opts.listHandles,
+			resolve,
+		});
 		const result: HandleInboxSyncResult = {
 			processed: 0,
-			failed: 0,
+			failed: boxes.unresolved.length,
 			waiting: 0,
 			assetIds: [],
 		};
 
-		const messageboxes = new Set<string>();
-		for (const handle of new Set(held.map(formatHandle))) {
-			try {
-				messageboxes.add((await resolveOwn(handle)).messagebox);
-			} catch (error) {
-				logFailure("resolve", { handle }, error);
-				result.failed += 1;
-			}
-		}
-
-		for (const messageboxUrl of messageboxes) {
+		for (const messageboxUrl of boxes.hosts) {
 			let synced: SyncTransactionInboxResult;
 			try {
 				synced = await sync(ctx, {

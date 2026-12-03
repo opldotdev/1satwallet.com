@@ -2,7 +2,9 @@
  * PeerPay send to an identity key (TS `PeerPayClient`, the iOS app's Send):
  * a BRC-29 payment token is built (`createPaymentToken`, which broadcasts the
  * transaction) and delivered to the recipient's `payment_inbox` at the
- * MessageBox they advertise on this chain.
+ * MessageBox they advertise on this chain's overlay (`ls_messagebox`). Only
+ * the advertisement says where: a recipient with none can't be paid this
+ * way, and nothing is built.
  *
  * The token is saved in an outbox before it is delivered, as iOS's
  * `MessageBoxOutbox` does: the coins have already left, and the recipient
@@ -11,14 +13,18 @@
  */
 
 import {
+	MessageBoxClient,
 	PeerPayClient,
 	STANDARD_PAYMENT_MESSAGEBOX,
 } from "@bsv/message-box-client";
-import { Transaction, type WalletInterface } from "@bsv/sdk";
+import { LookupResolver, Transaction, type WalletInterface } from "@bsv/sdk";
 import { stringifyBRC100 } from "@bsv/sdk/wallet/BRC100ByteEncoding";
-import { type Chain, endpointsOf } from "@/lib/chain-endpoints";
+import type { Chain } from "@/lib/chain-endpoints";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
-import { messageBoxClientFor } from "@/lib/wallet/peerpay-inbox";
+import {
+	messageBoxClientFor,
+	networkPresetOf,
+} from "@/lib/wallet/peerpay-inbox";
 
 export interface PeerPayPaymentToken {
 	customInstructions: { derivationPrefix: string; derivationSuffix: string };
@@ -152,12 +158,44 @@ export function peerPayOutbox(
 	};
 }
 
+/** Short messages for a recipient whose MessageBox can't be found. */
+export const RECIPIENT_MESSAGEBOX_MESSAGE = {
+	none: "This recipient hasn't set up a messagebox. Nothing was sent.",
+	unchecked:
+		"Couldn't look up this recipient's messagebox. Nothing was sent. Try again later.",
+} as const;
+
+/** The recipient advertises no MessageBox, or the overlay couldn't be read. */
+export class RecipientMessageboxError extends Error {
+	constructor(
+		readonly kind: keyof typeof RECIPIENT_MESSAGEBOX_MESSAGE,
+		options?: { cause?: unknown },
+	) {
+		super(RECIPIENT_MESSAGEBOX_MESSAGE[kind], options);
+		this.name = "RecipientMessageboxError";
+	}
+
+	get userMessage(): string {
+		return RECIPIENT_MESSAGEBOX_MESSAGE[this.kind];
+	}
+}
+
 export interface PeerPaySendDeps {
+	/**
+	 * The MessageBox the recipient advertises (`ls_messagebox`). Throws
+	 * `RecipientMessageboxError` when there is none or it can't be read.
+	 */
+	recipientHost(recipient: string): Promise<string>;
 	createToken(
 		recipient: string,
 		satoshis: number,
+		host: string,
 	): Promise<PeerPayPaymentToken>;
-	deliver(recipient: string, token: PeerPayPaymentToken): Promise<void>;
+	deliver(
+		recipient: string,
+		token: PeerPayPaymentToken,
+		host: string,
+	): Promise<void>;
 	outbox: PeerPayOutbox;
 	now?: () => Date;
 	/** Waits between in-process delivery tries when the outbox couldn't save. */
@@ -197,9 +235,10 @@ async function deliverOnce(
 	deliver: PeerPaySendDeps["deliver"],
 	recipient: string,
 	token: PeerPayPaymentToken,
+	host: string,
 ): Promise<void> {
 	try {
-		await deliver(recipient, token);
+		await deliver(recipient, token, host);
 	} catch (error) {
 		if (!isDuplicate(error)) throw error;
 	}
@@ -240,9 +279,17 @@ export async function runPeerPaySend(
 		logFailure("outbox-probe", {}, error);
 		return { kind: "failed", message: PEERPAY_STORAGE_UNAVAILABLE };
 	}
+	// Where it goes is known before anything is spent.
+	let host: string;
+	try {
+		host = await deps.recipientHost(input.recipient);
+	} catch (error) {
+		logFailure("recipient-host", { recipient: input.recipient }, error);
+		return { kind: "failed", message: recipientHostMessage(error) };
+	}
 	let token: PeerPayPaymentToken;
 	try {
-		token = await deps.createToken(input.recipient, input.satoshis);
+		token = await deps.createToken(input.recipient, input.satoshis, host);
 	} catch (error) {
 		logFailure("build", {}, error);
 		const text = errorText(error).toLowerCase();
@@ -289,7 +336,7 @@ export async function runPeerPaySend(
 			deps.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
 		for (let attempt = 1; attempt <= UNSAVED_TRIES; attempt++) {
 			try {
-				await deliverOnce(deps.deliver, input.recipient, token);
+				await deliverOnce(deps.deliver, input.recipient, token, host);
 				return { kind: "sent", txid, message: PEERPAY_SENT_MESSAGE };
 			} catch (error) {
 				logFailure("deliver-unsaved", { txid, attempt }, error);
@@ -300,9 +347,9 @@ export async function runPeerPaySend(
 	}
 
 	try {
-		await deliverOnce(deps.deliver, input.recipient, token);
+		await deliverOnce(deps.deliver, input.recipient, token, host);
 	} catch (error) {
-		logFailure("deliver", { txid }, error);
+		logFailure("deliver", { txid, host }, error);
 		return { kind: "undelivered", txid, message: PEERPAY_UNDELIVERED_MESSAGE };
 	}
 	try {
@@ -319,12 +366,25 @@ export async function runPeerPaySend(
  */
 export async function retryPeerPayDelivery(
 	entry: PeerPayOutboxEntry,
-	deps: Pick<PeerPaySendDeps, "deliver" | "outbox">,
+	deps: Pick<PeerPaySendDeps, "recipientHost" | "deliver" | "outbox">,
 ): Promise<{ ok: true } | { ok: false; message: string }> {
+	let host: string;
 	try {
-		await deliverOnce(deps.deliver, entry.recipient, entry.token);
+		host = await deps.recipientHost(entry.recipient);
 	} catch (error) {
-		logFailure("redeliver", { txid: entry.txid }, error);
+		logFailure("recipient-host", { txid: entry.txid }, error);
+		return {
+			ok: false,
+			message:
+				error instanceof RecipientMessageboxError && error.kind === "none"
+					? "This recipient no longer advertises a messagebox. Try again later."
+					: "Couldn't look up this recipient's messagebox. Try again later.",
+		};
+	}
+	try {
+		await deliverOnce(deps.deliver, entry.recipient, entry.token, host);
+	} catch (error) {
+		logFailure("redeliver", { txid: entry.txid, host }, error);
 		return {
 			ok: false,
 			message: "Their MessageBox still didn't take it. Try again later.",
@@ -338,18 +398,88 @@ export async function retryPeerPayDelivery(
 	return { ok: true };
 }
 
+const recipientHostMessage = (error: unknown): string =>
+	error instanceof RecipientMessageboxError
+		? error.userMessage
+		: RECIPIENT_MESSAGEBOX_MESSAGE.unchecked;
+
 /**
- * The live token builder and delivery for one account. Delivery goes to the
- * host the recipient advertises on this chain's overlay, else this chain's
- * own MessageBox (`MessageBoxClient.resolveHostForRecipient`).
+ * The MessageBox a recipient advertises on this chain's overlay. The
+ * client's own lookup answers an unreachable overlay with no
+ * advertisements, so the overlay is asked first: "none" is said only when a
+ * host answered with none.
+ */
+export async function advertisedMessagebox(
+	recipient: string,
+	deps: {
+		lookup: (
+			identityKey: string,
+		) => Promise<{ outputs: number; answered: boolean }>;
+		advertisements: (identityKey: string) => Promise<{ host: string }[]>;
+	},
+): Promise<string> {
+	let listed: { outputs: number; answered: boolean };
+	try {
+		listed = await deps.lookup(recipient);
+	} catch (error) {
+		throw new RecipientMessageboxError("unchecked", { cause: error });
+	}
+	if (listed.outputs === 0) {
+		throw new RecipientMessageboxError(listed.answered ? "none" : "unchecked", {
+			cause: new Error(
+				listed.answered
+					? "No ls_messagebox advertisement for the recipient"
+					: "No overlay host answered the advertisement lookup",
+			),
+		});
+	}
+	const tokens = await deps.advertisements(recipient);
+	const [first] = tokens;
+	if (!first) {
+		// Listed a moment ago, so an empty read is the client's swallowed
+		// lookup failure or advertisements that don't verify.
+		throw new RecipientMessageboxError("unchecked", {
+			cause: new Error(
+				`${listed.outputs} advertisement(s) listed, none could be read`,
+			),
+		});
+	}
+	return first.host;
+}
+
+/**
+ * The live token builder and delivery for one account. Delivery goes only to
+ * the host the recipient advertises on this chain's overlay; with none,
+ * nothing is built or sent.
  */
 export function livePeerPayDeps(
 	wallet: WalletInterface,
 	chain: Chain,
-): Pick<PeerPaySendDeps, "createToken" | "deliver"> {
-	const host = endpointsOf(chain).messagebox;
+): Pick<PeerPaySendDeps, "recipientHost" | "createToken" | "deliver"> {
+	const networkPreset = networkPresetOf(chain);
+	const resolver = new LookupResolver({ networkPreset });
+	// Only its overlay lookup is used, which reads no MessageBox host.
+	const lookupClient = new MessageBoxClient({
+		walletClient: wallet,
+		networkPreset,
+	});
 	return {
-		createToken: async (recipient, amount) => {
+		recipientHost: (recipient) =>
+			advertisedMessagebox(recipient, {
+				lookup: async (identityKey) => {
+					const { answer, progress } = await resolver.queryDetailed({
+						service: "ls_messagebox",
+						query: { identityKey },
+					});
+					return {
+						outputs: answer.type === "output-list" ? answer.outputs.length : 0,
+						answered: progress.successfulHosts > 0,
+					};
+				},
+				advertisements: (identityKey) =>
+					lookupClient.queryAdvertisements(identityKey),
+			}),
+		createToken: async (recipient, amount, host) => {
 			const token = await new PeerPayClient({
 				walletClient: wallet,
 				messageBoxHost: host,
@@ -364,12 +494,16 @@ export function livePeerPayDeps(
 				amount: token.amount,
 			};
 		},
-		deliver: async (recipient, token) => {
-			await messageBoxClientFor(wallet, chain, host).sendMessage({
-				recipient,
-				messageBox: STANDARD_PAYMENT_MESSAGEBOX,
-				body: stringifyBRC100(token),
-			});
+		deliver: async (recipient, token, host) => {
+			// The host is passed on, so the client never picks one itself.
+			await messageBoxClientFor(wallet, chain, host).sendMessage(
+				{
+					recipient,
+					messageBox: STANDARD_PAYMENT_MESSAGEBOX,
+					body: stringifyBRC100(token),
+				},
+				host,
+			);
 		},
 	};
 }

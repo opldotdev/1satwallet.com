@@ -1,4 +1,5 @@
 import { HttpError, resolveHandle } from "@1sat/client";
+import { MessageBoxClient } from "@bsv/message-box-client";
 import { AuthFetch, type WalletInterface } from "@bsv/sdk";
 import { endpointsOf } from "@/lib/chain-endpoints";
 import {
@@ -22,6 +23,8 @@ import {
 // There is one wallet in CI, so both payments go to A itself: the handle
 // payment to A's own handle, the PeerPay payment to A's own identity key.
 // Each comes back to A once A's inbox takes it, so a run costs the fees.
+// A's messagebox is never configured: it is what A's handle resolves to, as
+// the app finds it, and PeerPay to A's key goes where A advertises it.
 //
 // The tests run in order: Receive, then the handle (registered on the first
 // run), then the two payments. Each payment test finds or registers the
@@ -290,6 +293,64 @@ async function ensureHandle(browser: Browser): Promise<{
 		registered = true;
 	}
 	return { handle, registered };
+}
+
+/** How long the overlay may take to list a new advertisement. */
+const ADVERTISEMENT_LISTED_TIMEOUT = 5 * 60_000;
+
+/** The hosts wallet A advertises on the testnet overlay (`ls_messagebox`). */
+async function advertisedHosts(): Promise<string[]> {
+	const { identityKey, signer } = await testWalletA();
+	const tokens = await new MessageBoxClient({
+		walletClient: signer as unknown as WalletInterface,
+		networkPreset: "testnet",
+	}).queryAdvertisements(identityKey);
+	return tokens.map((token) => new URL(token.host).host);
+}
+
+/**
+ * PeerPay to an identity key goes only where its owner advertises a
+ * messagebox. Makes sure wallet A advertises the one its handle resolves to,
+ * the way the app finds it: if not, turns wallet discovery on from Receive >
+ * PeerPay (1 sat plus the fee, from A's testnet coins) and waits for the
+ * overlay to list it. True when it had to.
+ */
+async function ensureDiscoverable(
+	browser: Browser,
+	handle: string,
+): Promise<boolean> {
+	const { messagebox } = await resolveHandle(handle);
+	const own = new URL(messagebox).host;
+	if ((await advertisedHosts()).includes(own)) return false;
+
+	await openReceive(browser);
+	await selectReceiveTab(browser, "PeerPay");
+	await browser.click(
+		inReceive({ role: "button", name: "Turn on" }),
+		CHAIN_TIMEOUT,
+	);
+	await browser.waitUntil(
+		"wallet discovery to be sent",
+		inReceive({
+			role: "any",
+			text: containing("Wallet discovery is on. It can take a minute"),
+		}),
+		undefined,
+		undefined,
+		CHAIN_TIMEOUT,
+	);
+	await closeDialog(browser, receiveDialog, "Receive");
+
+	const deadline = Date.now() + ADVERTISEMENT_LISTED_TIMEOUT;
+	let seen: string[] = [];
+	while (Date.now() < deadline) {
+		seen = await advertisedHosts();
+		if (seen.includes(own)) return true;
+		await new Promise((resolve) => setTimeout(resolve, 10_000));
+	}
+	throw new Error(
+		`Wallet A turned on discovery for ${own}, but the overlay still lists ${JSON.stringify(seen)} after ${ADVERTISEMENT_LISTED_TIMEOUT / 60_000} minutes.`,
+	);
 }
 
 /** The open dialog's review rows, label to value. */
@@ -756,8 +817,12 @@ walletTest(
 
 walletTest(
 	"send: PeerPay to wallet A's own identity key is delivered and arrives in Incoming payments",
-	async (browser) => {
+	async (browser, t) => {
 		const wallet = await testWalletA();
+		const { handle } = await ensureHandle(browser);
+		if (await ensureDiscoverable(browser, handle)) {
+			t.diagnostic(`Turned on wallet discovery for ${handle}'s messagebox.`);
+		}
 
 		const review = await reviewPayment(
 			browser,

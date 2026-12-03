@@ -79,7 +79,7 @@ function host(
 			domain: "testnet.1sat.app",
 			identityKey,
 			certificate: { subject: identityKey },
-			messagebox: "https://testnet.messagebox.1sat.app",
+			messagebox: "https://accounts.testnet.1sat.app/messagebox",
 			ttl: 60,
 			revoked: false,
 		});

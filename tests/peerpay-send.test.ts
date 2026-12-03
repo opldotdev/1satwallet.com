@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { LockingScript, Transaction } from "@bsv/sdk";
 import {
+	advertisedMessagebox,
 	PEERPAY_STORAGE_UNAVAILABLE,
 	type PeerPayOutbox,
 	PeerPayOutboxReadError,
@@ -9,6 +10,8 @@ import {
 	peerPayOutbox,
 	peerPayOutboxBackupKey,
 	peerPayOutboxKey,
+	RECIPIENT_MESSAGEBOX_MESSAGE,
+	RecipientMessageboxError,
 	retryPeerPayDelivery,
 	runPeerPaySend,
 } from "@/lib/wallet/peerpay-send";
@@ -59,6 +62,9 @@ function token(satoshis = 1500): { token: PeerPayPaymentToken; txid: string } {
 }
 
 const RECIPIENT = `02${"ab".repeat(32)}`;
+/** The MessageBox the recipient advertises. */
+const THEIR_BOX = "https://box.recipient.example";
+const advertised = async () => THEIR_BOX;
 const now = () => new Date("2026-11-20T10:00:00Z");
 
 describe("PeerPay outbox", () => {
@@ -143,12 +149,15 @@ describe("runPeerPaySend", () => {
 		const outcome = await runPeerPaySend(
 			{ recipient: RECIPIENT, satoshis: 1500 },
 			{
-				createToken: async (recipient, satoshis) => {
+				recipientHost: advertised,
+				createToken: async (recipient, satoshis, host) => {
 					assert.equal(recipient, RECIPIENT);
 					assert.equal(satoshis, 1500);
+					assert.equal(host, THEIR_BOX);
 					return built.token;
 				},
-				deliver: async (recipient, t) => {
+				deliver: async (recipient, t, host) => {
+					assert.equal(host, THEIR_BOX);
 					seenInOutbox.push(outbox.list().length);
 					delivered.push([recipient, t]);
 				},
@@ -170,6 +179,7 @@ describe("runPeerPaySend", () => {
 		const outcome = await runPeerPaySend(
 			{ recipient: RECIPIENT, satoshis: 1500 },
 			{
+				recipientHost: advertised,
 				createToken: async () => built.token,
 				deliver: async () => {
 					throw new Error("502 Bad Gateway");
@@ -186,6 +196,7 @@ describe("runPeerPaySend", () => {
 		assert.equal(kept.createdAt, "2026-11-20T10:00:00.000Z");
 
 		const failed = await retryPeerPayDelivery(kept, {
+			recipientHost: advertised,
 			deliver: async () => {
 				throw new Error("still down");
 			},
@@ -196,6 +207,7 @@ describe("runPeerPaySend", () => {
 
 		const sent: PeerPayPaymentToken[] = [];
 		const retried = await retryPeerPayDelivery(kept, {
+			recipientHost: advertised,
 			deliver: async (_r, t) => {
 				sent.push(t);
 			},
@@ -212,6 +224,7 @@ describe("runPeerPaySend", () => {
 		const outcome = await runPeerPaySend(
 			{ recipient: RECIPIENT, satoshis: 1 },
 			{
+				recipientHost: advertised,
 				createToken: async () => {
 					throw new Error("WERR_INSUFFICIENT_FUNDS: Insufficient funds");
 				},
@@ -248,6 +261,7 @@ describe("runPeerPaySend", () => {
 		const outcome = await runPeerPaySend(
 			{ recipient: RECIPIENT, satoshis: 1 },
 			{
+				recipientHost: advertised,
 				createToken: async () => {
 					built = true;
 					return token().token;
@@ -269,6 +283,7 @@ describe("runPeerPaySend", () => {
 		const unsaved = await runPeerPaySend(
 			{ recipient: RECIPIENT, satoshis: 1500 },
 			{
+				recipientHost: advertised,
 				createToken: async () => built.token,
 				deliver: async () => {
 					tries += 1;
@@ -292,6 +307,7 @@ describe("runPeerPaySend", () => {
 		const sent = await runPeerPaySend(
 			{ recipient: RECIPIENT, satoshis: 1500 },
 			{
+				recipientHost: advertised,
 				createToken: async () => built.token,
 				deliver: async () => {
 					attempt += 1;
@@ -317,6 +333,7 @@ describe("runPeerPaySend", () => {
 		});
 		const [kept] = outbox.list();
 		const result = await retryPeerPayDelivery(kept, {
+			recipientHost: advertised,
 			deliver: async () => {
 				throw new Error(
 					"Message Box send failed with HTTP 409 (ERR_DUPLICATE_MESSAGE).",
@@ -326,5 +343,113 @@ describe("runPeerPaySend", () => {
 		});
 		assert.deepEqual(result, { ok: true });
 		assert.deepEqual(outbox.list(), []);
+	});
+});
+
+describe("PeerPay to an identity key goes only where the recipient advertises", () => {
+	it("builds nothing and says so when the recipient advertises no messagebox", async () => {
+		const outbox = peerPayOutbox(memoryStorage(), "main", "me");
+		let built = false;
+		let delivered = false;
+		const outcome = await runPeerPaySend(
+			{ recipient: RECIPIENT, satoshis: 1500 },
+			{
+				recipientHost: async () => {
+					throw new RecipientMessageboxError("none");
+				},
+				createToken: async () => {
+					built = true;
+					return token().token;
+				},
+				deliver: async () => {
+					delivered = true;
+				},
+				outbox,
+			},
+		);
+		assert.deepEqual(outcome, {
+			kind: "failed",
+			message: RECIPIENT_MESSAGEBOX_MESSAGE.none,
+		});
+		assert.equal(
+			outcome.message,
+			"This recipient hasn't set up a messagebox. Nothing was sent.",
+		);
+		assert.equal(built, false);
+		assert.equal(delivered, false);
+		assert.deepEqual(outbox.list(), []);
+		// Logged in full, with the reason leading the line.
+		assert.equal(ownLogs().length, 1);
+		assert.match(String(ownLogs()[0][0]), /recipient-host/);
+	});
+
+	it("finds the advertised host, and only that one", async () => {
+		const host = await advertisedMessagebox(RECIPIENT, {
+			lookup: async (key) => {
+				assert.equal(key, RECIPIENT);
+				return { outputs: 1, answered: true };
+			},
+			advertisements: async () => [{ host: THEIR_BOX }],
+		});
+		assert.equal(host, THEIR_BOX);
+	});
+
+	it("is 'none' only when an overlay host answered with no advertisement", async () => {
+		const none = await advertisedMessagebox(RECIPIENT, {
+			lookup: async () => ({ outputs: 0, answered: true }),
+			advertisements: async () => {
+				throw new Error("not read when nothing is listed");
+			},
+		}).catch((error: unknown) => error);
+		assert.ok(none instanceof RecipientMessageboxError);
+		assert.equal(none.kind, "none");
+
+		for (const lookup of [
+			async () => ({ outputs: 0, answered: false }),
+			async () => {
+				throw new Error("ECONNRESET");
+			},
+		]) {
+			const error = await advertisedMessagebox(RECIPIENT, {
+				lookup,
+				advertisements: async () => [],
+			}).catch((caught: unknown) => caught);
+			assert.ok(error instanceof RecipientMessageboxError);
+			assert.equal(error.kind, "unchecked");
+		}
+
+		// Listed, but the client read none: never guessed as "none".
+		const unread = await advertisedMessagebox(RECIPIENT, {
+			lookup: async () => ({ outputs: 2, answered: true }),
+			advertisements: async () => [],
+		}).catch((error: unknown) => error);
+		assert.ok(unread instanceof RecipientMessageboxError);
+		assert.equal(unread.kind, "unchecked");
+	});
+
+	it("doesn't retry delivery when the recipient's messagebox can't be found", async () => {
+		const outbox = peerPayOutbox(memoryStorage(), "main", "me");
+		const built = token();
+		outbox.put({
+			txid: built.txid,
+			recipient: RECIPIENT,
+			satoshis: 1500,
+			token: built.token,
+			createdAt: "2026-11-20T00:00:00.000Z",
+		});
+		const [kept] = outbox.list();
+		let delivered = false;
+		const result = await retryPeerPayDelivery(kept, {
+			recipientHost: async () => {
+				throw new RecipientMessageboxError("none");
+			},
+			deliver: async () => {
+				delivered = true;
+			},
+			outbox,
+		});
+		assert.equal(result.ok, false);
+		assert.equal(delivered, false);
+		assert.equal(outbox.list().length, 1);
 	});
 });

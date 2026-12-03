@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 const identityKey = `02${"a".repeat(64)}`;
-const OWN = "https://messagebox.1sat.app";
+const OWN = "https://box.primary.example";
 
 const token = (host: string, txid = "b".repeat(64)): AdvertisementToken =>
 	({
@@ -131,7 +131,7 @@ describe("discovery status", () => {
 
 	it("splits listed advertisements by the own box", async () => {
 		const own = token(`${OWN}/`);
-		const other = token("https://messagebox.bsvblockchain.tech");
+		const other = token("https://box.other.example");
 		const { deps } = fakeDeps({
 			lookup: { ls_messagebox: { outputs: 2, answered: true } },
 			tokens: [own, other],
