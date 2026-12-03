@@ -345,6 +345,7 @@ describe("sweep audit plan", () => {
 		],
 		locked: [{ outpoint: outpoint(8) }],
 		run: [],
+		twetch: [],
 		listings: [listed(5)],
 	};
 

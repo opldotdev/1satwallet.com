@@ -1,4 +1,10 @@
+import { HttpError, resolveHandle } from "@1sat/client";
+import { AuthFetch, type WalletInterface } from "@bsv/sdk";
 import { endpointsOf } from "@/lib/chain-endpoints";
+import {
+	handleHostOf,
+	skeinRegistrationSignature,
+} from "@/lib/wallet/handle-registration";
 import type { Browser } from "./support/agent-browser";
 import { testWalletA } from "./support/env";
 import { containing, type Locator, pattern } from "./support/page-query";
@@ -214,6 +220,44 @@ async function registerFromHandleTab(
  * account has one handle: if A already holds one at the testnet domain under
  * another name, that one is used.
  */
+/**
+ * The testnet handle host can be reset, losing registrations while wallet A
+ * still holds its certificate, so the Handle tab shows the handle but it no
+ * longer resolves. Registers it at the host again, signed as wallet A the way
+ * the Handle tab signs, when the host answers that it doesn't know it.
+ * True when it had to.
+ */
+async function ensureHostKnowsHandle(handle: string): Promise<boolean> {
+	try {
+		await resolveHandle(handle);
+		return false;
+	} catch (error) {
+		if (!(error instanceof HttpError && error.status === 404)) throw error;
+	}
+	const { identityKey, signer } = await testWalletA();
+	const username = handle.replace(/^@/, "").split("@")[0];
+	const { origin } = await handleHostOf(handleDomain);
+	const signature = await skeinRegistrationSignature(
+		signer,
+		username,
+		handleDomain,
+	);
+	const response = await new AuthFetch(
+		signer as unknown as WalletInterface,
+	).fetch(`${origin}/account/register`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ username, identityKey, signature }),
+	});
+	if (response.status !== 200) {
+		throw new Error(
+			`${handle} no longer resolves, and the handle host refused to register it again: ${response.status} ${(await response.text()).slice(0, 200)}`,
+		);
+	}
+	await resolveHandle(handle);
+	return true;
+}
+
 async function ensureHandle(browser: Browser): Promise<{
 	handle: string;
 	registered: boolean;
@@ -242,6 +286,9 @@ async function ensureHandle(browser: Browser): Promise<{
 		handle = onTestnet;
 	}
 	await closeDialog(browser, receiveDialog, "Receive");
+	if (!registered && (await ensureHostKnowsHandle(handle))) {
+		registered = true;
+	}
 	return { handle, registered };
 }
 

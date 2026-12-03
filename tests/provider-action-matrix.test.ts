@@ -110,8 +110,8 @@ describe("provider action matrix", () => {
 			PROVIDER_CAPABILITIES.injected.reportedProvider,
 		);
 		assert.match(connectTypes, /provider: string/);
-		assert.match(transportTypes, /readonly mode: "embed"/);
-		assert.match(transportTypes, /readonly mode: "redirect"/);
+		assert.match(transportTypes, /readonly mode: ["']embed["']/);
+		assert.match(transportTypes, /readonly mode: ["']redirect["']/);
 		assert.doesNotMatch(indexTypes, /createEmbedTransport/);
 		assert.doesNotMatch(indexTypes, /createRedirectTransport/);
 	});
