@@ -8,16 +8,19 @@ import { startSweepAudit } from "@/lib/sweep-audit/recorder";
 import { memorySweepAuditStore } from "@/lib/sweep-audit/store";
 import { emptySweepResult } from "@/lib/sweep-migration";
 import {
+	cancelledListingOutpoints,
 	canonicalPayKeyCancelActions,
 	ListingCancelError,
 	listingCancelOffer,
 	type MigrationTarget,
+	mergeListingsByOutpoint,
 	offeredCancels,
 	offeredListings,
 	type PayKeyCancelActions,
 	partialRunResult,
 	planPayKeyCancels,
 	runFirstRunMigration,
+	tokenGroupsWithoutOffered,
 	unconfirmedTokenReturns,
 	withoutOffered,
 } from "@/lib/wallet/first-run-migration";
@@ -635,38 +638,57 @@ describe("cancel listings and continue (first run)", () => {
 		assert.deepEqual(run.cancelTxids, ["cancel-ord", "cancel-tok"]);
 	});
 
-	it("keeps a token cancel that went through for the next run when a later cancel fails", async () => {
+	it("saves a token cancel as soon as it goes through, before the next cancel", async () => {
 		const { deps, cancelActions } = setup();
 		const offer = listingCancelOffer(await firstAttempt(deps));
 		assert.ok(offer);
-		const saved: string[][] = [];
 		const tokenFirst = {
 			...offer.plan,
 			cancel: [...offer.plan.cancel].reverse(),
 		};
+		const saved: string[][] = [];
 		const error = await firstAttempt({
 			...deps,
 			listings: [],
 			payKeyCancels: tokenFirst,
 			savePendingTokens: (pending) => {
 				saved.push(pending.map((t) => t.txid));
-				return false;
+				return true;
 			},
 			payKeyCancelActions: {
 				...cancelActions,
-				ordinal: async () => ({ error: "missing-custom-instructions" }),
+				ordinal: async () => {
+					assert.deepEqual(saved, [["cancel-tok"]], "saved before this cancel");
+					return { error: "missing-custom-instructions" };
+				},
 			},
 		});
 		assert.ok(error instanceof ListingCancelError);
-		// Saved before the failed cancel stopped the run, and the failed
-		// save is said, without changing the cancel count.
-		assert.deepEqual(saved, [["cancel-tok"]]);
-		assert.match(error.message, /1 of 2 not cancelled/);
-		assert.match(error.message, /Also, this browser couldn't save a note/);
 		assert.deepEqual(
 			(unconfirmedTokenReturns(error) ?? []).map((t) => t.txid),
 			["cancel-tok"],
 		);
+		assert.deepEqual(cancelledListingOutpoints(error), [op(3)]);
+
+		// A save that fails stops before the next cancel and names what's left.
+		const w = setup();
+		const offer2 = listingCancelOffer(await firstAttempt(w.deps));
+		assert.ok(offer2);
+		const before = w.events.length;
+		await assert.rejects(
+			runFirstRunMigration({
+				...w.deps,
+				listings: [],
+				payKeyCancels: {
+					...offer2.plan,
+					cancel: [...offer2.plan.cancel].reverse(),
+				},
+				payKeyCancelActions: w.cancelActions,
+				savePendingTokens: () => false,
+			}),
+			new RegExp(`1 listing not cancelled yet: ${op(2)}`),
+		);
+		assert.deepEqual(w.events.slice(before), ["cancel token tok-3"]);
 	});
 
 	it("leaves BSV-20 listings in place: the SDK cancel would return them untracked", async () => {
@@ -821,6 +843,24 @@ describe("cancel listings and continue (first run)", () => {
 				plan,
 			).map((o) => o.outpoint),
 			[op(9)],
+		);
+		// Token groups too, and listings an earlier attempt cancelled.
+		const groups = tokenGroupsWithoutOffered(
+			[
+				{ tick: "A", outputs: [{ outpoint: op(8) }, { outpoint: op(10) }] },
+				{ tick: "B", outputs: [{ outpoint: `${op(11).split(".")[0]}_0` }] },
+			],
+			plan,
+			[op(11)],
+		);
+		assert.deepEqual(groups, [{ tick: "A", outputs: [{ outpoint: op(10) }] }]);
+		// The audit counts a listing once, whatever its outpoint spelling.
+		assert.equal(
+			mergeListingsByOutpoint(
+				[{ outpoint: `${txid}_0`, id: null, source: "legacy" }],
+				offeredCancels(plan),
+			).length,
+			1,
 		);
 	});
 });

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { MigrationSweepFlow } from "@/components/wallet/migration-sections";
 import { buildInfo } from "@/lib/build-info";
@@ -26,10 +26,12 @@ import {
 	type SweepResult,
 } from "@/lib/sweep-migration";
 import {
+	cancelledListingOutpoints,
 	ListingCancelError,
 	type ListingCancelOffer,
 	listingCancelOffer,
 	type MigrationTarget,
+	mergeListingsByOutpoint,
 	offeredCancels,
 	offeredListings,
 	type PayKeyCancelPlan,
@@ -37,6 +39,7 @@ import {
 	requireMigrationTarget,
 	runFirstRunMigration,
 	runMigrationOnTarget,
+	tokenGroupsWithoutOffered,
 	unconfirmedTokenReturns,
 	withoutOffered,
 } from "@/lib/wallet/first-run-migration";
@@ -109,6 +112,9 @@ export default function MigratePage() {
 	const [listingOffer, setListingOffer] = useState<ListingCancelOffer | null>(
 		null,
 	);
+	// Pay-key listings a failed attempt cancelled; the cached legacy scan can
+	// still list them until the next fresh scan.
+	const cancelledEarlier = useRef<string[]>([]);
 	// An offer belongs to the wallet it was made for: a lock drops it.
 	useEffect(() => {
 		if (isWalletLocked || !walletKeys) setListingOffer(null);
@@ -360,10 +366,11 @@ export default function MigratePage() {
 		) => {
 			// Listings the offer names that the cached inventory missed still
 			// count as found.
-			const found = mergeListed(listings, [
-				...runPlan.cancel,
-				...(offered ?? []),
-			]);
+			const found = mergeListingsByOutpoint(
+				listings,
+				runPlan.cancel,
+				offered ?? [],
+			);
 			return audit.begin(
 				{
 					kind: "migration",
@@ -518,21 +525,23 @@ export default function MigratePage() {
 			setListingOffer(null);
 			setProgressPercent(0);
 			setSweepProgress(null);
+			// Pay-key listings cancelled here or by an earlier attempt move with
+			// the transfer; the legacy sweep skips them in every input.
+			const skip: PayKeyCancelPlan = offered ?? { cancel: [], stay: [] };
+			const earlier = cancelledEarlier.current;
+			const runPlan = {
+				...plan,
+				cancel: offered ? offeredCancels(offered) : plan.cancel,
+				sweepListed: withoutOffered(plan.sweepListed, skip, earlier),
+				sweepBsv21: tokenGroupsWithoutOffered(plan.sweepBsv21, skip, earlier),
+				sweepBsv20: tokenGroupsWithoutOffered(plan.sweepBsv20, skip, earlier),
+			};
+			const ordinalsToSweep = withoutOffered(sweepOrdinals, skip, earlier);
 			const trail = beginAudit(
-				offered
-					? {
-							...plan,
-							cancel: offeredCancels(offered),
-							sweepListed: withoutOffered(plan.sweepListed, offered),
-						}
-					: plan,
+				runPlan,
 				undefined,
 				offered ? offeredListings(offered) : undefined,
 			);
-			// Listings the offer cancels move with the transfer, not the sweep.
-			const ordinalsToSweep = offered
-				? withoutOffered(sweepOrdinals, offered)
-				: sweepOrdinals;
 
 			try {
 				const sweepInto = (
@@ -542,8 +551,8 @@ export default function MigratePage() {
 					const totalSweepable =
 						plan.sweepFunding.length +
 						ordinalsToSweep.length +
-						tokenOutputCount(plan.sweepBsv21) +
-						tokenOutputCount(plan.sweepBsv20);
+						tokenOutputCount(runPlan.sweepBsv21) +
+						tokenOutputCount(runPlan.sweepBsv20);
 					if (totalSweepable === 0) return Promise.resolve(null);
 					setProgress(
 						`Sweeping ${totalSweepable} asset${totalSweepable !== 1 ? "s" : ""}...`,
@@ -569,8 +578,8 @@ export default function MigratePage() {
 						},
 						funding: plan.sweepFunding,
 						ordinals: ordinalsToSweep,
-						bsv21Tokens: plan.sweepBsv21,
-						bsv20Tokens: plan.sweepBsv20,
+						bsv21Tokens: runPlan.sweepBsv21,
+						bsv20Tokens: runPlan.sweepBsv20,
 					});
 				};
 				const onStage = (stage: string) => {
@@ -649,6 +658,7 @@ export default function MigratePage() {
 				};
 				trail.finish(finalResult);
 				pendingTokens.save([]);
+				cancelledEarlier.current = [];
 				setSweepResult(finalResult);
 				if (run.sweep || run.transferTxids.length > 0) {
 					// Refresh so the banner and any re-entry reflect what's left
@@ -664,6 +674,10 @@ export default function MigratePage() {
 				trail.fail(err, partial);
 				if (partial) setSweepResult(emptySweepResult(partial));
 				setListingOffer(listingCancelOffer(err));
+				cancelledEarlier.current = [
+					...cancelledEarlier.current,
+					...cancelledListingOutpoints(err),
+				];
 				const pending = unconfirmedTokenReturns(err);
 				if (pending) pendingTokens.save(pending);
 				// Cancels went through: the wallet's cached listings are stale now.

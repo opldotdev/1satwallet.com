@@ -2,7 +2,7 @@
 
 import { ArrowRight, Download, Shield } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { MigrationSweepFlow } from "@/components/wallet/migration-sections";
 import { buildInfo } from "@/lib/build-info";
@@ -28,14 +28,17 @@ import {
 	type SweepResult,
 } from "@/lib/sweep-migration";
 import {
+	cancelledListingOutpoints,
 	cancelWalletListings,
 	type ListingCancelOffer,
 	listingCancelOffer,
+	mergeListingsByOutpoint,
 	offeredCancels,
 	offeredListings,
 	type PayKeyCancelPlan,
 	partialRunResult,
 	runFirstRunMigration,
+	tokenGroupsWithoutOffered,
 	unconfirmedTokenReturns,
 	withoutOffered,
 } from "@/lib/wallet/first-run-migration";
@@ -109,6 +112,9 @@ export function MigrationWizard() {
 	const [listingOffer, setListingOffer] = useState<ListingCancelOffer | null>(
 		null,
 	);
+	// Pay-key listings a failed attempt cancelled; the cached legacy scan can
+	// still list them until the next fresh scan.
+	const cancelledEarlier = useRef<string[]>([]);
 	// An offer belongs to the wallet it was made for: a lock drops it.
 	useEffect(() => {
 		if (isWalletLocked || !walletKeys) setListingOffer(null);
@@ -292,11 +298,6 @@ export function MigrationWizard() {
 		return [...plan.sweepOrdinals, ...plan.sweepListed];
 	}, [plan.sweepOrdinals, plan.sweepListed]);
 
-	const tokenOutputs = useMemo(
-		() => tokenOutputCount(plan.sweepBsv21) + tokenOutputCount(plan.sweepBsv20),
-		[plan.sweepBsv21, plan.sweepBsv20],
-	);
-
 	// Starts this run's support record: what the scan found, what this run
 	// sends, and every output it leaves out. Addresses only, never keys.
 	const beginAudit = useCallback(
@@ -307,10 +308,11 @@ export function MigrationWizard() {
 		) => {
 			// Listings the offer names that the cached inventory missed still
 			// count as found.
-			const found = mergeListed(listings, [
-				...runPlan.cancel,
-				...(offered ?? []),
-			]);
+			const found = mergeListingsByOutpoint(
+				listings,
+				runPlan.cancel,
+				offered ?? [],
+			);
 			return audit.begin(
 				{
 					kind: "migration",
@@ -356,21 +358,23 @@ export function MigrationWizard() {
 			setError(null);
 			setListingOffer(null);
 			setProgressPercent(0);
+			// Pay-key listings cancelled here or by an earlier attempt move with
+			// the transfer; the legacy sweep skips them in every input.
+			const skip: PayKeyCancelPlan = offered ?? { cancel: [], stay: [] };
+			const earlier = cancelledEarlier.current;
+			const runPlan = {
+				...plan,
+				cancel: offered ? offeredCancels(offered) : plan.cancel,
+				sweepListed: withoutOffered(plan.sweepListed, skip, earlier),
+				sweepBsv21: tokenGroupsWithoutOffered(plan.sweepBsv21, skip, earlier),
+				sweepBsv20: tokenGroupsWithoutOffered(plan.sweepBsv20, skip, earlier),
+			};
+			const ordinalsToSweep = withoutOffered(sweepOrdinals, skip, earlier);
 			const trail = beginAudit(
-				offered
-					? {
-							...plan,
-							cancel: offeredCancels(offered),
-							sweepListed: withoutOffered(plan.sweepListed, offered),
-						}
-					: plan,
+				runPlan,
 				undefined,
 				offered ? offeredListings(offered) : undefined,
 			);
-			// Listings the offer cancels move with the transfer, not the sweep.
-			const ordinalsToSweep = offered
-				? withoutOffered(sweepOrdinals, offered)
-				: sweepOrdinals;
 
 			try {
 				setProgress("Deriving identity key...");
@@ -431,7 +435,10 @@ export function MigrationWizard() {
 					},
 					sweep: async (target) => {
 						const totalSweepable =
-							plan.sweepFunding.length + ordinalsToSweep.length + tokenOutputs;
+							plan.sweepFunding.length +
+							ordinalsToSweep.length +
+							tokenOutputCount(runPlan.sweepBsv21) +
+							tokenOutputCount(runPlan.sweepBsv20);
 						if (totalSweepable === 0) return null;
 						setProgress(
 							`Sweeping ${totalSweepable} asset${totalSweepable !== 1 ? "s" : ""}...`,
@@ -454,8 +461,8 @@ export function MigrationWizard() {
 							},
 							funding: plan.sweepFunding,
 							ordinals: ordinalsToSweep,
-							bsv21Tokens: plan.sweepBsv21,
-							bsv20Tokens: plan.sweepBsv20,
+							bsv21Tokens: runPlan.sweepBsv21,
+							bsv20Tokens: runPlan.sweepBsv20,
 						});
 					},
 				});
@@ -473,6 +480,7 @@ export function MigrationWizard() {
 				};
 				trail.finish(finalResult);
 				pendingTokens.save([]);
+				cancelledEarlier.current = [];
 				setSweepResult(finalResult);
 				if (run.sweep || run.transferTxids.length > 0) {
 					assets.rescan();
@@ -488,6 +496,10 @@ export function MigrationWizard() {
 				trail.fail(err, partial);
 				if (partial) setSweepResult(emptySweepResult(partial));
 				setListingOffer(listingCancelOffer(err));
+				cancelledEarlier.current = [
+					...cancelledEarlier.current,
+					...cancelledListingOutpoints(err),
+				];
 				const pending = unconfirmedTokenReturns(err);
 				if (pending) pendingTokens.save(pending);
 				// Cancels went through: the wallet's cached listings are stale now.
@@ -506,7 +518,6 @@ export function MigrationWizard() {
 			toolbox,
 			assets.rescan,
 			sweepOrdinals,
-			tokenOutputs,
 			plan.cancel,
 			plan.sweepFunding,
 			plan.sweepBsv21,

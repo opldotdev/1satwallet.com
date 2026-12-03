@@ -256,9 +256,43 @@ const outpointKey = (outpoint: string): string => {
 export function withoutOffered<T extends { outpoint: string }>(
 	outputs: readonly T[],
 	plan: PayKeyCancelPlan,
+	alsoCancelled: readonly string[] = [],
 ): T[] {
-	const offered = new Set(plan.cancel.map((l) => outpointKey(l.outpoint)));
-	return outputs.filter((o) => !offered.has(outpointKey(o.outpoint)));
+	const skip = new Set(
+		[...plan.cancel.map((l) => l.outpoint), ...alsoCancelled].map(outpointKey),
+	);
+	return outputs.filter((o) => !skip.has(outpointKey(o.outpoint)));
+}
+
+/** Token groups without the outputs `withoutOffered` drops; empty groups go. */
+export function tokenGroupsWithoutOffered<
+	G extends { outputs: readonly { outpoint: string }[] },
+>(
+	groups: readonly G[],
+	plan: PayKeyCancelPlan,
+	alsoCancelled: readonly string[] = [],
+): G[] {
+	return groups
+		.map((g) => ({
+			...g,
+			outputs: withoutOffered(g.outputs, plan, alsoCancelled),
+		}))
+		.filter((g) => g.outputs.length > 0);
+}
+
+/** Listings once per outpoint, whatever its spelling (`.` or `_`). */
+export function mergeListingsByOutpoint(
+	...lists: readonly (readonly ListedAsset[])[]
+): ListedAsset[] {
+	const seen = new Set<string>();
+	const merged: ListedAsset[] = [];
+	for (const item of lists.flat()) {
+		const key = outpointKey(item.outpoint);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		merged.push(item);
+	}
+	return merged;
 }
 
 function cancelFailureReason(error: unknown): string {
@@ -297,15 +331,20 @@ function keepRunDone(error: unknown, done: RunDone): unknown {
 /**
  * Cancel each listing with the SDK, one at a time. Stops at the first
  * failure and names it; the txids of cancels before it are kept.
+ * `onCancelled` runs after each cancel that goes through, before the next
+ * one starts; false stops there (`stopped`), with the rest not tried.
  */
 export async function cancelPayKeyListings(
 	ctx: OneSatContext,
 	listings: readonly PayKeyListing[],
 	actions: PayKeyCancelActions = canonicalPayKeyCancelActions,
+	onCancelled?: (done: { listing: PayKeyListing; txid: string }) => boolean,
 ): Promise<{
 	txids: string[];
 	errors: string[];
 	cancelled: { listing: PayKeyListing; txid: string }[];
+	/** Not tried after onCancelled returned false. */
+	stopped: PayKeyListing[];
 }> {
 	const txids: string[] = [];
 	const cancelled: { listing: PayKeyListing; txid: string }[] = [];
@@ -321,7 +360,16 @@ export async function cancelPayKeyListings(
 				if (result.error) failure = cancelFailureReason(result.error);
 				else if (result.txid) {
 					txids.push(result.txid);
-					cancelled.push({ listing, txid: result.txid });
+					const done = { listing, txid: result.txid };
+					cancelled.push(done);
+					if (onCancelled && !onCancelled(done)) {
+						return {
+							txids,
+							cancelled,
+							errors: [],
+							stopped: listings.slice(i + 1),
+						};
+					}
 				} else failure = "cancel returned no transaction id";
 			} catch (error) {
 				console.error(
@@ -335,6 +383,7 @@ export async function cancelPayKeyListings(
 			return {
 				txids,
 				cancelled,
+				stopped: [],
 				errors: [
 					`Listing ${listing.outpoint}: ${failure}`,
 					...listings
@@ -347,7 +396,7 @@ export async function cancelPayKeyListings(
 			};
 		}
 	}
-	return { txids, errors: [], cancelled };
+	return { txids, errors: [], cancelled, stopped: [] };
 }
 
 /** A cancelled BSV-21 listing's return: the listing and its cancel txid. */
@@ -375,6 +424,21 @@ export function unconfirmedTokenReturns(
 		];
 	}
 	return null;
+}
+
+const CANCELLED_OUTPOINTS = Symbol("migration-cancelled-outpoints");
+
+/**
+ * Pay-key listings a failed run cancelled. A cached legacy scan can still
+ * list them; a later run's sweep must skip them.
+ */
+export function cancelledListingOutpoints(error: unknown): string[] {
+	if (error && typeof error === "object" && CANCELLED_OUTPOINTS in error) {
+		return [
+			...(error as { [CANCELLED_OUTPOINTS]: string[] })[CANCELLED_OUTPOINTS],
+		];
+	}
+	return [];
 }
 
 export interface TokenIndexWait {
@@ -596,6 +660,7 @@ export async function runFirstRunMigration(
 		cancelTxids: [],
 		transferTxids: [],
 		unconfirmedTokens: [...(deps.awaitTokens ?? [])],
+		cancelledOutpoints: [],
 	};
 	try {
 		return await firstRunSteps(
@@ -609,6 +674,10 @@ export async function runFirstRunMigration(
 				value: [...done.unconfirmedTokens],
 				configurable: true,
 			});
+			Object.defineProperty(error, CANCELLED_OUTPOINTS, {
+				value: [...done.cancelledOutpoints],
+				configurable: true,
+			});
 		}
 		// Cancels and moves that went through stay in the result and the
 		// audit record, whatever stage threw.
@@ -618,6 +687,8 @@ export async function runFirstRunMigration(
 
 interface FirstRunDone extends RunDone {
 	unconfirmedTokens: ReturnedToken[];
+	/** Pay-key listings this run cancelled. */
+	cancelledOutpoints: string[];
 }
 
 async function firstRunSteps(
@@ -650,34 +721,39 @@ async function firstRunSteps(
 		};
 		if (payKeyCancels && payKeyCancels.cancel.length > 0) {
 			deps.onStage?.("cancel");
+			// Each returned token is kept and saved as soon as its cancel goes
+			// through, before the next cancel: a later run waits for it too.
+			let unsaved = false;
 			const cancelled = await cancelPayKeyListings(
 				current.oneSatContext,
 				payKeyCancels.cancel,
 				deps.payKeyCancelActions,
+				(c) => {
+					done.cancelledOutpoints.push(c.listing.outpoint);
+					if (c.listing.token !== "bsv21") return true;
+					done.unconfirmedTokens.push(c);
+					unsaved =
+						deps.savePendingTokens?.([...done.unconfirmedTokens]) === false;
+					return !unsaved;
+				},
 			);
 			done.cancelTxids = [...done.cancelTxids, ...cancelled.txids];
-			// Kept and saved before any throw: a later run waits for these too.
-			const returned = cancelled.cancelled.filter(
-				(c) => c.listing.token === "bsv21",
-			);
-			done.unconfirmedTokens.push(...returned);
-			const unsaved =
-				returned.length > 0 &&
-				deps.savePendingTokens?.([...done.unconfirmedTokens]) === false;
-			const unsavedNote = `this browser couldn't save a note to check the returned tokens (${returned.map((t) => t.txid).join(", ")}) on the next run`;
 			if (cancelled.errors.length > 0) {
 				console.error("[migration] listing cancel failed", cancelled.errors);
-				const error = new ListingCancelError(
+				throw new ListingCancelError(
 					payKeyCancels.cancel.length,
 					[...done.cancelTxids],
 					cancelled.errors,
 				);
-				if (unsaved) error.message = `${error.message} Also, ${unsavedNote}.`;
-				throw error;
 			}
 			if (unsaved) {
+				const n = cancelled.stopped.length;
+				const notTried =
+					n > 0
+						? ` ${n} listing${n !== 1 ? "s" : ""} not cancelled yet: ${cancelled.stopped.map((l) => l.outpoint).join(", ")}.`
+						: "";
 				throw new Error(
-					`The token listings were cancelled, but ${unsavedNote}. Nothing else was moved.`,
+					`The token listings were cancelled, but this browser couldn't save a note to check the returned tokens (${done.unconfirmedTokens.map((t) => t.txid).join(", ")}) on the next run. Nothing else was moved.${notTried}`,
 				);
 			}
 		}
