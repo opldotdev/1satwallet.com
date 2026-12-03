@@ -32,30 +32,58 @@ function isReturnedToken(value: unknown): value is ReturnedToken {
 	);
 }
 
+type ReadableStorage = Pick<Storage, "length" | "key" | "getItem">;
+type WritableStorage = Pick<Storage, "setItem" | "removeItem">;
+
+/**
+ * Each return is its own entry, `<key>:<txid>`, so tabs that add or drop
+ * different returns never overwrite each other's.
+ */
+const entryKey = (key: string, txid: string) => `${key}:${txid}`;
+
 export function loadPendingTokenReturns(
-	storage: Pick<Storage, "getItem">,
+	storage: ReadableStorage,
 	key: string,
 ): ReturnedToken[] {
+	const returns: ReturnedToken[] = [];
 	try {
-		const raw = storage.getItem(key);
-		if (!raw) return [];
-		const parsed: unknown = JSON.parse(raw);
-		return Array.isArray(parsed) ? parsed.filter(isReturnedToken) : [];
+		const keys: string[] = [];
+		for (let i = 0; i < storage.length; i++) {
+			const k = storage.key(i);
+			if (k?.startsWith(`${key}:`)) keys.push(k);
+		}
+		for (const k of keys) {
+			try {
+				const parsed: unknown = JSON.parse(storage.getItem(k) ?? "null");
+				if (isReturnedToken(parsed)) returns.push(parsed);
+			} catch {
+				// An unreadable entry is skipped.
+			}
+		}
 	} catch (error) {
 		console.error("[migration] could not read pending token returns", error);
-		return [];
 	}
+	return returns;
 }
 
-/** False when the browser refused the write. */
+/**
+ * Drop the `handled` txids and save each of `pending`, one entry each.
+ * False when the browser refused a write.
+ */
 export function savePendingTokenReturns(
-	storage: Pick<Storage, "setItem" | "removeItem">,
+	storage: WritableStorage,
 	key: string,
-	returns: readonly ReturnedToken[],
+	handled: readonly string[],
+	pending: readonly ReturnedToken[],
 ): boolean {
+	const keep = new Set(pending.map((t) => t.txid));
 	try {
-		if (returns.length === 0) storage.removeItem(key);
-		else storage.setItem(key, JSON.stringify(returns));
+		for (const txid of handled) {
+			if (!keep.has(txid)) storage.removeItem(entryKey(key, txid));
+		}
+		for (const t of pending) {
+			storage.setItem(entryKey(key, t.txid), JSON.stringify(t));
+		}
 		return true;
 	} catch (error) {
 		console.error("[migration] could not save pending token returns", error);
@@ -113,11 +141,7 @@ export function usePendingTokenReturns(key: string | null): {
 			tabCopy.set(key, apply(tabCopy.get(key) ?? []));
 			const storage = browserStorage();
 			if (!storage) return false;
-			return savePendingTokenReturns(
-				storage,
-				key,
-				apply(loadPendingTokenReturns(storage, key)),
-			);
+			return savePendingTokenReturns(storage, key, handled, pending);
 		},
 		[key],
 	);

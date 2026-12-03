@@ -624,6 +624,8 @@ export interface FirstRunMigrationDeps extends ReRootDeps {
 	 * before anything moves.
 	 */
 	savePendingTokens?: (pending: ReturnedToken[]) => boolean;
+	/** The saved pending returns as they are now, read again before the move. */
+	readPendingTokens?: () => ReturnedToken[];
 	/** Move everything the pay-key wallet holds to the identity root. */
 	transferPayKeyWallet?: TransferPayKeyWallet;
 	/** Save the keys with the identity key added; throws on failure. */
@@ -769,7 +771,9 @@ async function firstRunSteps(
 				);
 			}
 		}
-		if (done.unconfirmedTokens.length > 0) {
+		const confirmed = new Set<string>();
+		const waitForTokens = async () => {
+			if (done.unconfirmedTokens.length === 0) return;
 			deps.onStage?.("tokens");
 			await waitForReturnedTokens(
 				current.oneSatContext,
@@ -777,8 +781,10 @@ async function firstRunSteps(
 				(deps.payKeyCancelActions ?? canonicalPayKeyCancelActions).tokenStatus,
 				deps.tokenIndexWait,
 			);
+			for (const t of done.unconfirmedTokens) confirmed.add(t.txid);
 			done.unconfirmedTokens = [];
-		}
+		};
+		await waitForTokens();
 		// A listing still open stops the run here, before anything moves, so
 		// the wallet keeps the BSV a cancel needs for its fee.
 		// The transfer reads the same wallet, the context's.
@@ -808,6 +814,12 @@ async function firstRunSteps(
 				),
 			);
 		}
+		// Another tab may have cancelled a token listing meanwhile: wait for
+		// any return it saved, too, before anything moves.
+		done.unconfirmedTokens = (deps.readPendingTokens?.() ?? []).filter(
+			(t) => !confirmed.has(t.txid),
+		);
+		await waitForTokens();
 		deps.onStage?.("transfer");
 		const transfer = deps.transferPayKeyWallet ?? transferPayKeyWallet;
 		try {

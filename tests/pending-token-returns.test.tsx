@@ -13,6 +13,10 @@ function memoryStorage() {
 	const map = new Map<string, string>();
 	return {
 		map,
+		get length() {
+			return map.size;
+		},
+		key: (i: number) => [...map.keys()][i] ?? null,
 		getItem: (key: string) => map.get(key) ?? null,
 		setItem: (key: string, value: string) => {
 			map.set(key, value);
@@ -57,24 +61,31 @@ describe("pending token returns", () => {
 		);
 	});
 
-	it("survive a save and load, and an empty list removes them", () => {
+	it("survive a save and load, one entry each, and a run drops only its own", () => {
 		const storage = memoryStorage();
 		const key = pendingTokenReturnsKey("test", "addr") as string;
-		savePendingTokenReturns(storage, key, [returned]);
-		assert.deepEqual(loadPendingTokenReturns(storage, key), [returned]);
-		savePendingTokenReturns(storage, key, []);
-		assert.equal(storage.map.has(key), false);
-		assert.deepEqual(loadPendingTokenReturns(storage, key), []);
+		const other: ReturnedToken = { ...returned, txid: "dd".repeat(32) };
+		savePendingTokenReturns(storage, key, [], [returned]);
+		// Another tab adds its own without reading this one's.
+		savePendingTokenReturns(storage, key, [], [other]);
+		assert.deepEqual(
+			loadPendingTokenReturns(storage, key)
+				.map((t) => t.txid)
+				.sort(),
+			[returned.txid, other.txid].sort(),
+		);
+		savePendingTokenReturns(storage, key, [returned.txid], []);
+		assert.deepEqual(loadPendingTokenReturns(storage, key), [other]);
+		savePendingTokenReturns(storage, key, [other.txid], []);
+		assert.equal(storage.map.size, 0);
 	});
 
 	it("drop anything unreadable", () => {
 		const storage = memoryStorage();
-		storage.setItem("k", "not json");
-		assert.deepEqual(loadPendingTokenReturns(storage, "k"), []);
-		storage.setItem(
-			"k",
-			JSON.stringify([returned, { txid: 1 }, { txid: "x", listing: {} }]),
-		);
+		storage.setItem("k:a", "not json");
+		storage.setItem("k:b", JSON.stringify({ txid: 1 }));
+		storage.setItem(`k:${returned.txid}`, JSON.stringify(returned));
+		storage.setItem("other:c", JSON.stringify(returned));
 		assert.deepEqual(loadPendingTokenReturns(storage, "k"), [returned]);
 	});
 

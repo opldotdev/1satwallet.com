@@ -424,6 +424,11 @@ export function MigrationWizard() {
 					listings: offered ? [] : plan.cancel,
 					payKeyCancels: offered,
 					awaitTokens: awaited,
+					readPendingTokens: () => {
+						const now = pendingTokens.read();
+						for (const t of now) owned.add(t.txid);
+						return now;
+					},
 					savePendingTokens: (pending) => {
 						for (const t of pending) owned.add(t.txid);
 						return pendingTokens.update(

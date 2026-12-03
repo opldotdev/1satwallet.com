@@ -937,4 +937,39 @@ describe("cancel listings and continue (first run)", () => {
 		assert.ok(failed instanceof ListingCancelError);
 		assert.deepEqual(cancelledListingOutpoints(failed), [a.outpoint]);
 	});
+
+	it("waits for a return another tab saved before the move", async () => {
+		const w = setup();
+		w.remove([op(2), op(3)]);
+		const late = {
+			txid: "late-tx",
+			listing: {
+				basket: "1sat",
+				outpoint: op(50),
+				id: "late",
+				token: "bsv21" as const,
+				tokenId,
+			},
+		};
+		const checked: string[] = [];
+		await assert.rejects(
+			runFirstRunMigration({
+				...w.deps,
+				readPendingTokens: () => [late],
+				payKeyCancelActions: {
+					...w.cancelActions,
+					tokenStatus: async (_ctx, _id, outpoints) => {
+						checked.push(...outpoints);
+						return outpoints.map((outpoint) => ({ outpoint, state: "queued" }));
+					},
+				},
+				tokenIndexWait: { tries: 1, delayMs: 0 },
+			}),
+			/late-tx\.0: queued/,
+		);
+		assert.deepEqual(checked, ["late-tx.0"]);
+		assert.ok(
+			!w.events.some((e) => e.startsWith("move") || e.startsWith("send")),
+		);
+	});
 });
