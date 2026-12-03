@@ -24,6 +24,7 @@ const empty = (): ScanResult => ({
 	bsv20Tokens: [],
 	locked: [],
 	run: [],
+	twetch: [],
 	listings: [],
 	totalFundingSats: 0,
 });

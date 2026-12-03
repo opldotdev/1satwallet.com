@@ -29,7 +29,8 @@ export function scanResultOutputCount(result: ScanResult): number {
 		result.bsv21Tokens.reduce((sum, t) => sum + t.outputs.length, 0) +
 		result.bsv20Tokens.length +
 		result.locked.length +
-		result.run.length
+		result.run.length +
+		result.twetch.length
 	);
 }
 
@@ -43,6 +44,7 @@ export function mergeScanResults(results: readonly ScanResult[]): ScanResult {
 		bsv20Tokens: results.flatMap((r) => r.bsv20Tokens),
 		locked: results.flatMap((r) => r.locked),
 		run: results.flatMap((r) => r.run),
+		twetch: results.flatMap((r) => r.twetch),
 		listings: results.flatMap((r) => r.listings),
 		totalFundingSats: results.reduce((sum, r) => sum + r.totalFundingSats, 0),
 	};
