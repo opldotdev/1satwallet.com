@@ -941,6 +941,13 @@ export default function MigratePage() {
 			destination="This wallet (your identity key)"
 			bsv20={bsv20Display}
 			onStepChange={setWizardStep}
+			tokenIndexing={{
+				context: toolbox.oneSatContext,
+				pendingTokenIds: pendingTokens
+					.read()
+					.flatMap((t) => (t.listing.tokenId ? [t.listing.tokenId] : [])),
+				onCheckAgain: retryScan,
+			}}
 			auditRecord={audit.record}
 			auditSaveError={audit.saveError}
 		/>

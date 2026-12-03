@@ -57,6 +57,7 @@ import {
 import { reportMigrationFailure } from "@/lib/wallet-migration";
 import { useWallet } from "@/providers/wallet-provider";
 import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
+import { SweepTokenIndexing } from "./sweep/sweep-token-indexing";
 
 type Phase = "input" | "review" | "sweeping" | "done";
 
@@ -672,7 +673,7 @@ export function KeySweepTool() {
 										note={
 											token.isActive
 												? undefined
-												: "Not validated on the token overlay: skipped"
+												: "Needs indexing before it can move"
 										}
 									/>
 								))}
@@ -697,6 +698,18 @@ export function KeySweepTool() {
 										note="Left in place: this tool does not move them"
 									/>
 								)}
+							</div>
+						)}
+						{scanReady && inactiveTokens.length > 0 && (
+							<div className="pt-3">
+								<SweepTokenIndexing
+									tokens={inactiveTokens.map((t) => ({
+										tokenId: t.tokenId,
+										ticker: t.symbol ?? t.tokenId.slice(0, 8),
+									}))}
+									context={toolbox.oneSatContext}
+									onCheckAgain={assets.rescan}
+								/>
 							</div>
 						)}
 						{sweepError && (
