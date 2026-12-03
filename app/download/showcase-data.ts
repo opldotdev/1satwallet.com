@@ -89,7 +89,7 @@ export const chapters: Chapter[] = [
 		id: "pay",
 		eyebrow: "Payments",
 		title: "Pay anyone.",
-		body: "The wallet looks up handles and paymails as you type. Pay an address or identity key directly.",
+		body: "The wallet looks up handles as you type and pays paymails, addresses and identity keys directly, resolving paymails when you confirm.",
 		points: [
 			"PeerPay to an identity key or a PeerPay link",
 			"Receive by handle, address or PeerPay QR code",

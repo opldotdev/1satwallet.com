@@ -1,8 +1,15 @@
 "use client";
 
 import * as Dialog from "@radix-ui/react-dialog";
+import { HotkeyManager } from "@tanstack/react-hotkeys";
 import { ArrowDownRight, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { TESTFLIGHT_URL } from "./links";
 import styles from "./showcase.module.css";
 import { ShowcaseChapters } from "./showcase-chapters";
@@ -18,6 +25,13 @@ export function FeatureShowcase() {
 	const closing = useRef(false);
 	const currentChapter = useRef(0);
 	const scrollSettle = useRef<number | undefined>(undefined);
+
+	useLayoutEffect(() => {
+		if (!open) return;
+		return HotkeyManager.getInstance().activateScope("feature-showcase", {
+			exclusive: true,
+		});
+	}, [open]);
 
 	// The dialog follows the #features hash so a link can open it and Back closes it.
 	useEffect(() => {
