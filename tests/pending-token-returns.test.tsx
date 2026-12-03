@@ -78,13 +78,20 @@ describe("pending token returns", () => {
 		assert.deepEqual(loadPendingTokenReturns(storage, "k"), [returned]);
 	});
 
-	it("keep a copy on the page when the browser can't save them", () => {
+	it("keep a copy in the tab when the browser can't save them", () => {
 		renderToStaticMarkup(<Probe />);
 		assert.ok(probed);
 		const pending = probed as ReturnType<typeof usePendingTokenReturns>;
 		// No browser storage here, so the write fails.
 		assert.equal(pending.save([returned]), false);
 		assert.deepEqual(pending.read(), [returned]);
+		// A screen opened again in the same tab still sees it.
+		renderToStaticMarkup(<Probe />);
+		assert.notEqual(probed, pending);
+		assert.deepEqual(
+			(probed as ReturnType<typeof usePendingTokenReturns>).read(),
+			[returned],
+		);
 		pending.save([]);
 		assert.deepEqual(pending.read(), []);
 	});

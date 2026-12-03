@@ -381,7 +381,18 @@ export function MigrationWizard() {
 			};
 			const ordinalsToSweep = withoutOffered(sweepOrdinals, skip, earlier);
 			const trail = beginAudit(
-				runPlan,
+				// Listings an earlier attempt cancelled aren't left open.
+				{
+					...runPlan,
+					cancel: mergeListingsByOutpoint(
+						runPlan.cancel,
+						earlier.map((outpoint) => ({
+							outpoint,
+							id: null,
+							source: "wallet" as const,
+						})),
+					),
+				},
 				undefined,
 				offered ? offeredListings(offered) : undefined,
 			);
