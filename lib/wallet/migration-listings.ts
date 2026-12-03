@@ -309,6 +309,7 @@ export async function cancelListedAssets(
 	ctx: OneSatContext,
 	listings: ListedAsset[],
 	actions: OrdinalActionSet = canonicalOrdinalActions,
+	onCancelled?: (txid: string) => void,
 ): Promise<{
 	ok: boolean;
 	txids: string[];
@@ -326,6 +327,7 @@ export async function cancelListedAssets(
 			);
 			continue;
 		}
+		let txid: string | undefined;
 		try {
 			const result = await executeOrdinalOperation(
 				ctx,
@@ -335,8 +337,7 @@ export async function cancelListedAssets(
 			if (result.error) {
 				errors.push(`Listing ${item.outpoint}: ${result.error}`);
 			} else if (result.txid) {
-				txids.push(result.txid);
-				cancelled.push(item.outpoint);
+				txid = result.txid;
 			} else {
 				errors.push(
 					`Listing ${item.outpoint}: cancel returned no transaction id`,
@@ -350,6 +351,11 @@ export async function cancelListedAssets(
 			errors.push(
 				`Listing ${item.outpoint}: ${ordinalActionFailureMessage(error)}`,
 			);
+		}
+		if (txid) {
+			txids.push(txid);
+			cancelled.push(item.outpoint);
+			onCancelled?.(txid);
 		}
 	}
 	return { ok: errors.length === 0, txids, errors, cancelled };

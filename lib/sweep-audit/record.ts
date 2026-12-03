@@ -280,7 +280,9 @@ export function finishSweepAudit(
 		steps: outcome.steps ? auditSteps(outcome.steps) : record.steps,
 		txids: result
 			? {
-					cancel: [...(result.cancelTxids ?? [])],
+					cancel: [
+						...new Set([...record.txids.cancel, ...(result.cancelTxids ?? [])]),
+					],
 					transfer: [...(result.transferTxids ?? [])],
 					bsv: [...result.bsvTxids],
 					ordinals: [...result.ordinalTxids],

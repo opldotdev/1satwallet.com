@@ -394,14 +394,6 @@ export default function MigratePage() {
 		[audit.begin, toolbox.chain, legacy, assets, listings, auditIdentity],
 	);
 
-	const runDelist = useCallback(async () => {
-		if (!toolbox.oneSatContext || plan.cancel.length === 0) {
-			return { ok: true, txids: [] as string[], errors: [] as string[] };
-		}
-		setProgress("Cancelling listings...");
-		return cancelListedAssets(toolbox.oneSatContext, plan.cancel);
-	}, [toolbox.oneSatContext, plan.cancel]);
-
 	const runDelistOnly = useCallback(async () => {
 		setListingOffer(null);
 		if (!toolbox.oneSatContext) {
@@ -441,7 +433,13 @@ export default function MigratePage() {
 		);
 		try {
 			trail.stage("cancel");
-			const cancelled = await runDelist();
+			setProgress("Cancelling listings...");
+			const cancelled = await cancelListedAssets(
+				toolbox.oneSatContext,
+				plan.cancel,
+				undefined,
+				trail.cancelled,
+			);
 			if (!cancelled.ok) {
 				console.error("[migration] listing cancel failed", cancelled.errors);
 				setSweepResult(
@@ -517,7 +515,6 @@ export default function MigratePage() {
 		legacy,
 		plan.cancel,
 		plan.sweepListed,
-		runDelist,
 		toolbox,
 		beginAudit,
 	]);
@@ -548,17 +545,22 @@ export default function MigratePage() {
 			// Pay-key listings cancelled here or by an earlier attempt move with
 			// the transfer; the legacy sweep skips them in every input.
 			const skip: PayKeyCancelPlan = offered ?? { cancel: [], stay: [] };
-			const earlier = cancelledEarlier.current;
+			const awaited = pendingTokens.read();
+			const earlier = [
+				...cancelledEarlier.current,
+				...awaited.map((t) => t.listing.outpoint),
+			];
 			const runPlan = {
 				...plan,
-				cancel: offered ? offeredCancels(offered) : plan.cancel,
+				cancel: offered
+					? offeredCancels(offered)
+					: withoutOffered(plan.cancel, skip, earlier),
 				sweepListed: withoutOffered(plan.sweepListed, skip, earlier),
 				sweepBsv21: tokenGroupsWithoutOffered(plan.sweepBsv21, skip, earlier),
 				sweepBsv20: tokenGroupsWithoutOffered(plan.sweepBsv20, skip, earlier),
 			};
 			const ordinalsToSweep = withoutOffered(sweepOrdinals, skip, earlier);
 			// Returned tokens this run waits for, and the ones it adds.
-			const awaited = pendingTokens.read();
 			const owned = new Set(awaited.map((t) => t.txid));
 			const ownedTxids = () => [...owned];
 			const trail = beginAudit(
@@ -639,7 +641,8 @@ export default function MigratePage() {
 				let run: Awaited<ReturnType<typeof runMigrationOnTarget>>;
 				if (legacy.sweepOnly) {
 					run = await runMigrationOnTarget(requireMigrationTarget(toolbox), {
-						listings: plan.cancel,
+						listings: runPlan.cancel,
+						onCancelled: trail.cancelled,
 						sweep: (target) => sweepInto(target, legacy.identityWif),
 						onStage,
 					});
@@ -660,7 +663,8 @@ export default function MigratePage() {
 					// wallet runFirstRunMigration hands back.
 					run = await runFirstRunMigration({
 						current: toolbox,
-						listings: offered ? [] : plan.cancel,
+						listings: offered ? [] : runPlan.cancel,
+						onCancelled: trail.cancelled,
 						payKeyCancels: offered,
 						awaitTokens: awaited,
 						readPendingTokens: () => {

@@ -83,9 +83,10 @@ export async function cancelWalletListings(
 	ctx: OneSatContext,
 	listings: ListedAsset[],
 	cancel: CancelListings = cancelListedAssets,
+	onCancelled?: (txid: string) => void,
 ): Promise<string[]> {
 	if (listings.length === 0) return [];
-	const cancelled = await cancel(ctx, listings);
+	const cancelled = await cancel(ctx, listings, undefined, onCancelled);
 	if (!cancelled.ok) {
 		console.error("[migration] listing cancel failed", cancelled.errors);
 		const error = new ListingCancelError(
@@ -442,7 +443,9 @@ export function cancelledListingOutpoints(error: unknown): string[] {
 			...(error as { [CANCELLED_OUTPOINTS]: string[] })[CANCELLED_OUTPOINTS],
 		];
 	}
-	return [];
+	return error instanceof ListingCancelError
+		? [...error.cancelledOutpoints]
+		: [];
 }
 
 export interface TokenIndexWait {
@@ -603,6 +606,7 @@ export interface FirstRunMigrationDeps extends ReRootDeps {
 	current: Parameters<typeof requireMigrationTarget>[0];
 	listings: ListedAsset[];
 	cancelListings?: CancelListings;
+	onCancelled?: (txid: string) => void;
 	/**
 	 * The person chose "Cancel listings and continue": these pay-key listings
 	 * are cancelled right before the transfer. Unset on a normal run.
@@ -644,9 +648,8 @@ export interface MigrationRun {
 
 /**
  * First migration of an original 1Sat wallet:
- * 1. cancel the wallet's own listings on the wallet that holds them (the
- *    running pay-key wallet), before anything changes, and the pay-key
- *    listings the person chose to cancel after a run stopped on them. A
+ * 1. cancel selected wallet ordinals, and the listings the person chose
+ *    to cancel after a run stopped on them, on the running pay-key wallet. A
  *    failed cancel throws ListingCancelError and nothing else moves;
  * 2. stop, before anything moves, while the pay-key wallet still has a
  *    listing (PayKeyTransferIncompleteError; the screens offer to cancel
@@ -702,13 +705,26 @@ async function firstRunSteps(
 	current: MigrationTarget,
 	done: FirstRunDone,
 ): Promise<MigrationRun> {
-	if (deps.listings.length > 0) {
+	const readListings = deps.readPayKeyListings ?? readPayKeyListings;
+	// Use current listing types and skip cached outpoints already spent.
+	const live =
+		deps.listings.length || deps.payKeyCancels?.cancel.length
+			? await readListings(current.oneSatContext.wallet)
+			: [];
+	const liveByOutpoint = new Map(
+		live.map((listing) => [outpointKey(listing.outpoint), listing]),
+	);
+	const ordinals = deps.listings.filter(
+		(l) => liveByOutpoint.get(outpointKey(l.outpoint))?.token === null,
+	);
+	if (ordinals.length > 0) {
 		deps.onStage?.("cancel");
 		try {
 			done.cancelTxids = await cancelWalletListings(
 				current.oneSatContext,
-				deps.listings,
+				ordinals,
 				deps.cancelListings,
+				deps.onCancelled,
 			);
 		} catch (error) {
 			if (error instanceof ListingCancelError) {
@@ -716,7 +732,9 @@ async function firstRunSteps(
 			}
 			throw error;
 		}
-		done.cancelledOutpoints.push(...deps.listings.map((l) => l.outpoint));
+		done.cancelledOutpoints.push(...ordinals.map((l) => l.outpoint));
+		for (const listing of ordinals)
+			liveByOutpoint.delete(outpointKey(listing.outpoint));
 	}
 
 	const identityPubKey = PrivateKey.fromWif(deps.identityWif)
@@ -727,13 +745,18 @@ async function firstRunSteps(
 	});
 	// A wallet already rooted at the identity key holds nothing to move.
 	if (currentRoot !== identityPubKey) {
-		const payKeyCancels = deps.payKeyCancels;
+		const payKeyCancels = planPayKeyCancels(
+			(deps.payKeyCancels?.cancel ?? [])
+				.map((listing) => liveByOutpoint.get(outpointKey(listing.outpoint)))
+				.filter((listing) => listing !== undefined),
+			deps.payKeyCancelActions,
+		);
 		const stillListed = (error: PayKeyTransferIncompleteError) => {
 			// Cancels that went through still count in the result.
 			error.cancelTxids = [...done.cancelTxids];
 			return error;
 		};
-		if (payKeyCancels && payKeyCancels.cancel.length > 0) {
+		if (payKeyCancels.cancel.length > 0) {
 			deps.onStage?.("cancel");
 			// Each returned token is kept and saved as soon as its cancel goes
 			// through, before the next cancel: a later run waits for it too.
@@ -744,10 +767,12 @@ async function firstRunSteps(
 				deps.payKeyCancelActions,
 				(c) => {
 					done.cancelledOutpoints.push(c.listing.outpoint);
-					if (c.listing.token !== "bsv21") return true;
-					done.unconfirmedTokens.push(c);
-					unsaved =
-						deps.savePendingTokens?.([...done.unconfirmedTokens]) === false;
+					if (c.listing.token === "bsv21") {
+						done.unconfirmedTokens.push(c);
+						unsaved =
+							deps.savePendingTokens?.([...done.unconfirmedTokens]) === false;
+					}
+					deps.onCancelled?.(c.txid);
 					return !unsaved;
 				},
 			);
@@ -788,9 +813,7 @@ async function firstRunSteps(
 		// A listing still open stops the run here, before anything moves, so
 		// the wallet keeps the BSV a cancel needs for its fee.
 		// The transfer reads the same wallet, the context's.
-		const listed = await (deps.readPayKeyListings ?? readPayKeyListings)(
-			current.oneSatContext.wallet,
-		);
+		const listed = await readListings(current.oneSatContext.wallet);
 		if (listed.length > 0) {
 			console.error("[migration] pay-key wallet still has listings", listed);
 			const stays = new Map(
@@ -866,6 +889,7 @@ export async function runMigrationOnTarget(
 	deps: {
 		listings: ListedAsset[];
 		cancelListings?: CancelListings;
+		onCancelled?: (txid: string) => void;
 		sweep: (target: MigrationTarget) => Promise<SweepResult | null>;
 		onStage?: (stage: "cancel" | "sweep") => void;
 	},
@@ -877,6 +901,7 @@ export async function runMigrationOnTarget(
 			target.oneSatContext,
 			deps.listings,
 			deps.cancelListings,
+			deps.onCancelled,
 		);
 	}
 	deps.onStage?.("sweep");

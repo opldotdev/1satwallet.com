@@ -29,6 +29,8 @@ export interface SweepAuditRun {
 	record(): SweepAuditRecord;
 	/** A run stage before the sweep (cancel, transfer, persist, reroot...) */
 	stage(stage: string): void;
+	/** A listing cancel just broadcast. */
+	cancelled(txid: string): void;
 	/** The sweep's progress; saved when steps, txids or errors change */
 	progress(progress: SweepProgress): void;
 	finish(result: SweepResult | null, progress?: SweepProgress | null): void;
@@ -92,6 +94,20 @@ export function startSweepAudit(
 		record: () => current,
 		stage(stage) {
 			current = withSweepStage(current, stage, now());
+			save();
+		},
+		cancelled(txid) {
+			if (current.txids.cancel.includes(txid)) return;
+			current = {
+				...current,
+				txids: { ...current.txids, cancel: [...current.txids.cancel, txid] },
+			};
+			try {
+				deps.store.checkpointCancel?.(current);
+			} catch (error) {
+				console.error("[sweep-audit] could not checkpoint the cancel", error);
+				deps.onSaveError?.(SWEEP_AUDIT_SAVE_ERROR, error);
+			}
 			save();
 		},
 		progress(progress) {

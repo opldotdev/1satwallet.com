@@ -33,6 +33,7 @@ import {
 	unconfirmedTokenReturns,
 	withoutOffered,
 } from "@/lib/wallet/first-run-migration";
+import { listedFromWallet } from "@/lib/wallet/migration-listings";
 import {
 	type PayKeyTransferActions,
 	PayKeyTransferIncompleteError,
@@ -278,8 +279,19 @@ describe("cancel listings and continue (first run)", () => {
 			...deps,
 			listings: [],
 			payKeyCancels: offer.plan,
-			payKeyCancelActions: cancelActions,
+			payKeyCancelActions: {
+				...cancelActions,
+				tokenStatus: async (ctx, id, outpoints) => {
+					assert.deepEqual(trail.record().txids.cancel, [
+						"cancel-ord",
+						"cancel-tok",
+					]);
+					assert.ok(cancelActions.tokenStatus);
+					return cancelActions.tokenStatus(ctx, id, outpoints);
+				},
+			},
 			onStage: (stage) => trail.stage(stage),
+			onCancelled: trail.cancelled,
 		});
 
 		const retry = events.slice(before);
@@ -308,6 +320,40 @@ describe("cancel listings and continue (first run)", () => {
 		assert.deepEqual(record?.txids.cancel, ["cancel-ord", "cancel-tok"]);
 		assert.deepEqual(record?.txids.transfer, run.transferTxids);
 		assert.ok(record?.stages.some((s) => s.stage === "cancel"));
+	});
+
+	it("sends only inventory ordinals to the ordinal canceller and offers the listed BSV-21", async () => {
+		const bsv20 = output(5, { tags: [ORDLOCK_V2_TAG, "bsv20:PEPE"] });
+		const inventory = [listedOrdinal(), listedToken(), bsv20];
+		const w = setup({ "1sat": inventory });
+		const error = await firstAttempt({
+			...w.deps,
+			listings: listedFromWallet(inventory),
+			cancelListings: async (_ctx, listings) => {
+				assert.deepEqual(
+					listings.map((l) => l.outpoint),
+					[op(2)],
+				);
+				w.remove([op(2)]);
+				return { ok: true, txids: ["cancel-ord"], errors: [] };
+			},
+		});
+		assert.ok(error instanceof PayKeyTransferIncompleteError);
+		assert.ok(error.message.includes(op(5)));
+		assert.match(error.message, /BSV-20 listing/);
+		const offer = listingCancelOffer(error);
+		assert.ok(offer);
+		assert.deepEqual(
+			offer.plan.cancel.map((l) => l.outpoint),
+			[op(3)],
+		);
+		assert.deepEqual(
+			offer.plan.stay.map((s) => s.listing.outpoint),
+			[op(5)],
+		);
+		assert.deepEqual(error.cancelTxids, ["cancel-ord"]);
+		assert.deepEqual(w.events, []);
+		assert.deepEqual(w.log, []);
 	});
 
 	it("stops on a failed cancel, names the listing and keeps the earlier txids", async () => {
@@ -908,17 +954,16 @@ describe("cancel listings and continue (first run)", () => {
 	it("remembers the step-1 listings it cancelled, also when one fails", async () => {
 		const a = { outpoint: op(40), id: "a", source: "wallet" as const };
 		const b = { outpoint: op(41), id: "b", source: "wallet" as const };
-		const { deps } = setup();
+		const items = [
+			output(40, { tags: ["ordlock"] }),
+			output(41, { tags: ["ordlock"] }),
+		];
+		const { deps } = setup({ "1sat": items });
 		// Step 1 succeeds, then the open pay-key listings stop the run.
 		const stopped = await firstAttempt({
 			...deps,
 			listings: [a],
-			cancelListings: async () => ({
-				ok: true,
-				txids: ["c-a"],
-				errors: [],
-				cancelled: [a.outpoint],
-			}),
+			cancelListings: async () => ({ ok: true, txids: ["c-a"], errors: [] }),
 		});
 		assert.ok(stopped instanceof PayKeyTransferIncompleteError);
 		assert.deepEqual(cancelledListingOutpoints(stopped), [a.outpoint]);
@@ -936,6 +981,41 @@ describe("cancel listings and continue (first run)", () => {
 		});
 		assert.ok(failed instanceof ListingCancelError);
 		assert.deepEqual(cancelledListingOutpoints(failed), [a.outpoint]);
+	});
+
+	it("retries a cached wallet plan without cancelling already-spent outpoints", async () => {
+		const first = listedOrdinal();
+		const second = output(5, { tags: ["ordlock"] });
+		const inventory = [first, second];
+		const w = setup({ "1sat": inventory });
+		const listings = listedFromWallet(inventory);
+		const failed = await firstAttempt({
+			...w.deps,
+			listings,
+			cancelListings: async (_ctx, selected) => {
+				assert.deepEqual(selected, listings);
+				w.remove([first.outpoint]);
+				return {
+					ok: false,
+					txids: ["first-cancel"],
+					errors: ["declined"],
+					cancelled: [first.outpoint],
+				};
+			},
+		});
+		assert.ok(failed instanceof ListingCancelError);
+
+		const run = await runFirstRunMigration({
+			...w.deps,
+			listings,
+			cancelListings: async (_ctx, selected) => {
+				assert.deepEqual(selected, [listings[1]]);
+				w.remove([second.outpoint]);
+				return { ok: true, txids: ["second-cancel"], errors: [] };
+			},
+		});
+		assert.deepEqual(run.cancelTxids, ["second-cancel"]);
+		assert.deepEqual(w.log, ["persist", "destroy", "init", "sweep"]);
 	});
 
 	it("waits for a return another tab saved before the move", async () => {

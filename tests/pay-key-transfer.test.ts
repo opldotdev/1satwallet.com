@@ -296,4 +296,48 @@ describe("pay-key wallet transfer", () => {
 			},
 		);
 	});
+
+	for (const version of ["BSV-20", "BSV-21"]) {
+		it(`keeps BSV available to retry after a failed ${version} send`, async () => {
+			const token = version === "BSV-20" ? "PEPE" : tokenId;
+			const fees = output(2, { satoshis: 5000 });
+			const deposit = output(3, { satoshis: 1000 });
+			const { ctx, store, remove } = fakeWallet({
+				[version.toLowerCase().replace("-", "")]: [
+					output(1, {
+						tags: [
+							`${version.toLowerCase().replace("-", "")}:${token}`,
+							"amt:5",
+						],
+					}),
+				],
+				default: [fees],
+				"1sat-deposit": [deposit],
+			});
+			const { actions, calls } = recordingActions(remove, store);
+			await assert.rejects(
+				transferPayKeyWallet(ctx, identityWif, {
+					...actions,
+					...(version === "BSV-20"
+						? { move: async () => ({ error: "transfer rejected" }) }
+						: {
+								sendBsv21: async () => {
+									throw new Error("overlay timed out");
+								},
+							}),
+				}),
+				(error: unknown) => {
+					assert.ok(error instanceof PayKeyTransferIncompleteError);
+					assert.ok(error.message.includes(token));
+					assert.match(error.message, /fee balance was left in place/);
+					return true;
+				},
+			);
+			assert.deepEqual(calls, []);
+			assert.deepEqual(store.get("default"), [fees]);
+			assert.deepEqual(store.get("1sat-deposit"), [deposit]);
+			const retry = await transferPayKeyWallet(ctx, identityWif, actions);
+			assert.equal(retry.txids.at(-1), "all-1");
+		});
+	}
 });

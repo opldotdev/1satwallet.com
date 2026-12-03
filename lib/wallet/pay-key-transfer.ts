@@ -460,7 +460,7 @@ export async function transferPayKeyWallet(
 	) => {
 		if (result.txid && !result.error) {
 			txids.push(result.txid);
-			return;
+			return null;
 		}
 		const reason = result.error
 			? `${label} failed: ${result.error}`
@@ -470,11 +470,12 @@ export async function transferPayKeyWallet(
 			outpoints: sources.map((s) => s.output.outpoint),
 		});
 		for (const s of sources) failedReason.set(s.output.outpoint, reason);
+		return reason;
 	};
 
 	const move = async (label: string, sources: Holding[], scripts: string[]) => {
 		try {
-			record(
+			return record(
 				label,
 				sources,
 				await actions.move(ctx.wallet, {
@@ -489,10 +490,23 @@ export async function transferPayKeyWallet(
 				}),
 			);
 		} catch (error) {
-			record(label, sources, {
+			return record(label, sources, {
 				error: error instanceof Error ? error.message : String(error),
 			});
 		}
+	};
+
+	const requireTokenMove = (reason: string | null, sources: Holding[]) => {
+		if (!reason) return;
+		throw new PayKeyTransferIncompleteError(
+			sources.map((h) => ({
+				basket: h.basket,
+				outpoint: h.output.outpoint,
+				reason: `${reason}. The BSV fee balance was left in place so you can retry`,
+			})),
+			txids,
+			errors,
+		);
 	};
 
 	const holdings = await readHoldings(ctx.wallet);
@@ -534,11 +548,13 @@ export async function transferPayKeyWallet(
 	for (const h of bsv20) {
 		const fields = bsv20Fields(h.output);
 		if (!fields) continue;
-		await move(
+		const source = [h];
+		const reason = await move(
 			`Move ${fields.amt} ${fields.tick} (BSV-20) to identity wallet`,
-			[h],
+			source,
 			[BSV20.transfer(fields.tick, fields.amt).lock(destination).toHex()],
 		);
+		requireTokenMove(reason, source);
 	}
 
 	for (const [tokenId, outputs] of bsv21) {
@@ -551,8 +567,9 @@ export async function transferPayKeyWallet(
 		}
 		if (!known || total <= 0n) continue;
 		const label = `Move BSV-21 ${tokenId} to identity wallet`;
+		let reason: string | null;
 		try {
-			record(
+			reason = record(
 				label,
 				outputs,
 				await actions.sendBsv21(ctx, {
@@ -561,10 +578,11 @@ export async function transferPayKeyWallet(
 				}),
 			);
 		} catch (error) {
-			record(label, outputs, {
+			reason = record(label, outputs, {
 				error: error instanceof Error ? error.message : String(error),
 			});
 		}
+		requireTokenMove(reason, outputs);
 	}
 
 	// Funding and deposit BSV is first gathered into wallet change (the way

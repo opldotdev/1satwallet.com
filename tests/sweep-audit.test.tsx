@@ -27,6 +27,7 @@ import {
 	sweepAuditRunsHere,
 } from "../lib/sweep-audit/recorder";
 import {
+	checkpointedSweepAuditStore,
 	indexedDbSweepAuditStore,
 	memorySweepAuditStore,
 	type SweepAuditStore,
@@ -421,6 +422,64 @@ describe("sweep audit storage", () => {
 });
 
 describe("sweep audit recorder", () => {
+	it("recovers broadcast cancels from a tab closed before its audit writes commit", async () => {
+		const memory = memorySweepAuditStore();
+		const entries = new Map<string, string>();
+		const storage = {
+			get length() {
+				return entries.size;
+			},
+			key: (i: number) => [...entries.keys()][i] ?? null,
+			getItem: (key: string) => entries.get(key) ?? null,
+			setItem: (key: string, value: string) => {
+				entries.set(key, value);
+			},
+			removeItem: (key: string) => {
+				entries.delete(key);
+			},
+		};
+		const { promise, resolve } = Promise.withResolvers<void>();
+		const original = checkpointedSweepAuditStore(
+			{
+				...memory,
+				put: async (record) => {
+					await promise;
+					await memory.put(record);
+				},
+			},
+			() => storage,
+		);
+		const run = startSweepAudit(init(), {
+			store: original,
+			newId: () => "cancel-run",
+		});
+		run.stage("cancel");
+		run.cancelled(txid(10));
+		run.cancelled(txid(11));
+		run.cancelled(txid(11));
+		run.stage("tokens");
+
+		const reopened = checkpointedSweepAuditStore(memory, () => storage);
+		const recovered = await reopened.get(IDENTITY, run.id);
+		assert.ok(recovered);
+		assert.equal(
+			effectiveSweepAuditStatus(recovered, new Set()),
+			"interrupted",
+		);
+		assert.deepEqual(recovered.txids.cancel, [txid(10), txid(11)]);
+		assert.equal((await reopened.list(IDENTITY)).length, 1);
+		assert.deepEqual(await reopened.list("another-wallet"), []);
+
+		run.fail(new Error("overlay pending"), { cancelTxids: [txid(11)] });
+		resolve();
+		await run.flushed();
+		assert.equal(entries.size, 0);
+		assert.deepEqual((await reopened.get(IDENTITY, run.id))?.txids.cancel, [
+			txid(10),
+			txid(11),
+		]);
+	});
+
 	it("saves at start and after each change; a closed tab leaves an interrupted run with its txids", async () => {
 		const store = memorySweepAuditStore();
 		const run = startSweepAudit(init(), {

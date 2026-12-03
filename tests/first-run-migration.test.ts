@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { OneSatContext } from "@1sat/actions";
 import type { OneSatServices } from "@1sat/client";
+import { ORDINALS_BASKET } from "@1sat/types";
 import { wifToHex } from "@1sat/utils";
 import { PrivateKey, type WalletInterface } from "@bsv/sdk";
 import { emptySweepResult } from "@/lib/sweep-migration";
@@ -41,6 +42,13 @@ const listing: ListedAsset = {
 	id: "asset-1",
 	source: "wallet",
 };
+const otherListing = { ...listing, outpoint: `${"bb".repeat(32)}.0` };
+const liveListing = (item: ListedAsset) => ({
+	basket: ORDINALS_BASKET,
+	outpoint: item.outpoint,
+	id: item.id ?? "",
+	token: null,
+});
 
 function harness(
 	init: (rootKeyHex: string) => Promise<MigrationTarget | null>,
@@ -50,6 +58,7 @@ function harness(
 	const swept: MigrationTarget[] = [];
 	const cancelledOn: OneSatContext[] = [];
 	const transferredFrom: OneSatContext[] = [];
+	let live = [liveListing(listing)];
 	const deps = {
 		current: legacy,
 		listings: [listing],
@@ -66,10 +75,11 @@ function harness(
 		persistIdentity: async () => {
 			log.push("persist");
 		},
-		readPayKeyListings: async () => [],
+		readPayKeyListings: async () => live,
 		cancelListings: async (ctx: OneSatContext) => {
 			log.push("cancel");
 			cancelledOn.push(ctx);
+			live = [];
 			return { ok: true, txids: ["cancel-1"], errors: [] };
 		},
 		transferPayKeyWallet: async (ctx: OneSatContext, wif: string) => {
@@ -178,7 +188,8 @@ describe("first-run migration re-root", () => {
 		);
 		const partial = {
 			...deps,
-			listings: [listing, { ...listing, outpoint: `${"bb".repeat(32)}.0` }],
+			listings: [listing, otherListing],
+			readPayKeyListings: async () => [listing, otherListing].map(liveListing),
 			cancelListings: async () => ({
 				ok: false,
 				txids: ["cancel-ok"],

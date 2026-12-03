@@ -6,6 +6,8 @@ import type { SweepAuditRecord } from "@/lib/sweep-audit/record";
  * browser; the user exports a record to share it.
  */
 export interface SweepAuditStore {
+	/** Save a broadcast cancel before the asynchronous put can run. */
+	checkpointCancel?(record: SweepAuditRecord): void;
 	put(record: SweepAuditRecord): Promise<void>;
 	/** The run, when it belongs to this wallet. */
 	get(identityKey: string, id: string): Promise<SweepAuditRecord | null>;
@@ -122,8 +124,89 @@ export function memorySweepAuditStore(): SweepAuditStore {
 
 let browserStore: SweepAuditStore | null = null;
 
+const checkpointPrefix = (identityKey: string) =>
+	`1sat-sweep-audit:cancel:${identityKey}:`;
+
+/** Keep broadcast cancels across a tab close during an IndexedDB write. */
+export function checkpointedSweepAuditStore(
+	store: SweepAuditStore,
+	getStorage: () => Pick<
+		Storage,
+		"length" | "key" | "getItem" | "setItem" | "removeItem"
+	>,
+): SweepAuditStore {
+	const keyFor = (record: SweepAuditRecord) =>
+		checkpointPrefix(record.identityKey) + record.id;
+	const read = (key: string): SweepAuditRecord | null => {
+		try {
+			const json = getStorage().getItem(key);
+			return json ? JSON.parse(json) : null;
+		} catch {
+			return null;
+		}
+	};
+	const merge = (
+		saved: SweepAuditRecord,
+		checkpoint: SweepAuditRecord,
+	): SweepAuditRecord => ({
+		...saved,
+		txids: {
+			...saved.txids,
+			cancel: [...new Set([...saved.txids.cancel, ...checkpoint.txids.cancel])],
+		},
+	});
+	return {
+		checkpointCancel(record) {
+			getStorage().setItem(keyFor(record), JSON.stringify(record));
+		},
+		async put(record) {
+			await store.put(record);
+			if (record.txids.cancel.length === 0) return;
+			const key = keyFor(record);
+			const checkpoint = read(key);
+			if (
+				checkpoint?.txids.cancel.every((txid) =>
+					record.txids.cancel.includes(txid),
+				)
+			) {
+				getStorage().removeItem(key);
+			}
+		},
+		async get(identityKey, id) {
+			const checkpoint = read(checkpointPrefix(identityKey) + id);
+			const saved = await store.get(identityKey, id);
+			return saved && checkpoint
+				? merge(saved, checkpoint)
+				: (saved ?? checkpoint);
+		},
+		async list(identityKey) {
+			const prefix = checkpointPrefix(identityKey);
+			const records = new Map<string, SweepAuditRecord>();
+			try {
+				const storage = getStorage();
+				for (let i = 0; i < storage.length; i++) {
+					const key = storage.key(i);
+					if (!key?.startsWith(prefix)) continue;
+					const checkpoint = read(key);
+					if (checkpoint) records.set(checkpoint.id, checkpoint);
+				}
+			} catch {
+				// IndexedDB can still have the full record.
+			}
+			for (const saved of await store.list(identityKey)) {
+				const checkpoint = records.get(saved.id);
+				records.set(saved.id, checkpoint ? merge(saved, checkpoint) : saved);
+			}
+			return [...records.values()].sort(newestFirst);
+		},
+	};
+}
+
 /** The store this browser's pages share. */
 export function sweepAuditStore(): SweepAuditStore {
-	browserStore ??= indexedDbSweepAuditStore();
+	browserStore ??= checkpointedSweepAuditStore(
+		indexedDbSweepAuditStore(),
+		() => window.localStorage,
+	);
 	return browserStore;
 }
