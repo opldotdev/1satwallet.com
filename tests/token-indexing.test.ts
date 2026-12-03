@@ -2,11 +2,18 @@ import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import type { OneSatContext } from "@1sat/actions";
 import type { Bsv21OutputState } from "@1sat/types";
-import { PrivateKey } from "@bsv/sdk";
+import {
+	type ActionStatus,
+	LockingScript,
+	PrivateKey,
+	Transaction,
+	UnlockingScript,
+} from "@bsv/sdk";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { IDBFactory } from "fake-indexeddb";
 import { act, createElement, useState } from "react";
 import type { Root } from "react-dom/client";
+import { toast } from "sonner";
 import type { SweepTokenIndexingProps } from "@/components/wallet/sweep/sweep-token-indexing";
 import type { SweepIndexingPayment } from "@/lib/sweep-audit/record";
 import { sweepAuditStore } from "@/lib/sweep-audit/store";
@@ -14,6 +21,7 @@ import type { ReturnedToken } from "@/lib/wallet/first-run-migration";
 import {
 	payTokenIndexing,
 	quoteTokenIndexing,
+	retryTokenIndexingPayment,
 	tokensNeedingIndex,
 } from "@/lib/wallet/token-indexing";
 
@@ -21,8 +29,6 @@ const tokenId = `${"aa".repeat(32)}_0`;
 const source = `${"bb".repeat(32)}.0`;
 const cancelTxid = "cc".repeat(32);
 const returnOutpoint = `${cancelTxid}.0`;
-const txid = "dd".repeat(32);
-const signedTx = [1, 2, 3];
 const legacy = PrivateKey.fromHex("01").toPublicKey();
 const identity = PrivateKey.fromHex("02").toPublicKey();
 const key = `1sat-indexing-payment:main:${tokenId}`;
@@ -33,6 +39,44 @@ const output = (satoshis = 100_000, hash = "11") => ({
 	lockingScript: `76a914${hash.repeat(20)}88ac`,
 	outputDescription: "Pay token index",
 });
+const networkFee = 75;
+function prepare(outputs = [output()], lockTime = 0) {
+	const tx = new Transaction();
+	const parent = new Transaction();
+	parent.addOutput({
+		satoshis: 500_000,
+		lockingScript: LockingScript.fromHex(output().lockingScript),
+	});
+	tx.addInput({
+		sourceTransaction: parent,
+		sourceOutputIndex: 0,
+		unlockingScript: new UnlockingScript(),
+	});
+	tx.lockTime = lockTime;
+	for (const { satoshis, lockingScript } of outputs) {
+		tx.addOutput({
+			satoshis,
+			lockingScript: LockingScript.fromHex(lockingScript),
+		});
+	}
+	const debit = outputs.reduce(
+		(sum, entry) => sum + entry.satoshis,
+		networkFee,
+	);
+	tx.addOutput({
+		satoshis: 500_000 - debit,
+		lockingScript: LockingScript.fromHex(output(1, "33").lockingScript),
+	});
+	const txid = tx.id("hex");
+	return {
+		txid,
+		tx: tx.toAtomicBEEF(),
+		noSendChange: [`${txid}.${outputs.length}`],
+	};
+}
+const { txid, tx: signedTx } = prepare();
+const approve = async () => true;
+
 const balance = {
 	tokenId,
 	symbol: "TOK",
@@ -50,11 +94,18 @@ const returned: ReturnedToken = {
 	},
 };
 const paymentInStorage = () =>
-	JSON.parse(
-		localStorage.getItem(key) ?? "null",
-	) as SweepIndexingPayment | null;
+	JSON.parse(localStorage.getItem(key) ?? "null") as
+		| (SweepIndexingPayment & {
+				filing?: {
+					tx: number[];
+					auditId: string;
+					identityKey: string;
+					approved: boolean;
+				};
+		  })
+		| null;
 
-function fixture(chain: OneSatContext["chain"] = "main", paymentTxid = txid) {
+function fixture(chain: OneSatContext["chain"] = "main") {
 	const calls: Parameters<OneSatContext["wallet"]["createAction"]>[0][] = [];
 	const checks: string[][] = [];
 	const aborts: string[] = [];
@@ -70,8 +121,11 @@ function fixture(chain: OneSatContext["chain"] = "main", paymentTxid = txid) {
 		refused: false,
 		filingFails: false,
 		abortFailure: null as Error | null,
+		prepared: prepare([output()], chain === "main" ? 0 : 1),
+		walletStatus: "nosend" as ActionStatus,
+		newerActions: 0,
 		broadcast: async () => ({
-			sendWithResults: [{ txid: paymentTxid, status: "unproven" }],
+			sendWithResults: [{ txid: f.prepared.txid, status: "unproven" }],
 		}),
 		calls,
 		checks,
@@ -87,9 +141,32 @@ function fixture(chain: OneSatContext["chain"] = "main", paymentTxid = txid) {
 			getPublicKey: async () => ({ publicKey: f.account }),
 			createAction: async (args: (typeof calls)[number]) => {
 				calls.push(args);
-				if (args.options?.sendWith) return f.broadcast();
-				return { txid: paymentTxid, tx: Uint8Array.from(signedTx) };
+				if (args.options?.sendWith) {
+					const result = await f.broadcast();
+					if (result.sendWithResults[0]?.status === "unproven")
+						f.walletStatus = "unproven";
+					return result;
+				}
+				f.prepared = prepare(f.outputs, chain === "main" ? 0 : 1);
+				f.walletStatus = "nosend";
+				return f.prepared;
 			},
+			listActions: async ({
+				offset = 0,
+				limit = 10,
+			}: Parameters<OneSatContext["wallet"]["listActions"]>[0]) => ({
+				totalActions: 1 + f.newerActions,
+				actions: Array.from(
+					{ length: Math.min(limit, 1 + f.newerActions - offset) },
+					(_, index) =>
+						offset + index === 0
+							? { txid: f.prepared.txid, status: f.walletStatus }
+							: {
+									txid: String(offset + index).padStart(64, "0"),
+									status: "completed",
+								},
+				),
+			}),
 			abortAction: async ({ reference }: { reference: string }) => {
 				aborts.push(reference);
 				if (f.abortFailure) throw f.abortFailure;
@@ -126,12 +203,18 @@ function fixture(chain: OneSatContext["chain"] = "main", paymentTxid = txid) {
 
 let Panel: typeof import("@/components/wallet/sweep/sweep-token-indexing").SweepTokenIndexing;
 
-function Host(props: Omit<SweepTokenIndexingProps, "onCheckAgain">) {
+function Host({
+	onScan,
+	...props
+}: Omit<SweepTokenIndexingProps, "onCheckAgain"> & { onScan?: () => void }) {
 	const [scan, setScan] = useState(0);
 	return createElement(Panel, {
 		...props,
 		key: scan,
-		onCheckAgain: () => setScan((n) => n + 1),
+		onCheckAgain: () => {
+			onScan?.();
+			setScan((n) => n + 1);
+		},
 	});
 }
 
@@ -192,10 +275,11 @@ describe("sweep indexing payment decisions at createAction", () => {
 		context: OneSatContext,
 		tokens = tokensNeedingIndex([balance]),
 		identityKey = audit.identityKey,
+		onScan?: () => void,
 	) =>
 		act(async () =>
 			root.render(
-				createElement(Host, { context, tokens, ...audit, identityKey }),
+				createElement(Host, { context, tokens, ...audit, identityKey, onScan }),
 			),
 		);
 
@@ -218,30 +302,46 @@ describe("sweep indexing payment decisions at createAction", () => {
 		assert.ok(ready(), container.textContent ?? "");
 	};
 	const text = () => container.textContent ?? "";
-	const confirm = () => click("Fund");
+	const confirm = async () => {
+		await click("Fund");
+		await until(() => buttons("Pay").length === 1);
+	};
 
-	it("names the legacy payer, total and recipients; Cancel never creates a payment", async () => {
+	it("shows the overlay outputs, nonzero fee and full wallet debit, and aborts on Cancel", async () => {
 		const { context, f } = fixture();
 		f.outputs = [output(), output(200_000, "22")];
 		await mount(context);
 		await confirm();
-		assert.match(text(), /Pay 0\.003 BSV from the legacy pay-key wallet/);
+		assert.match(text(), /Pay from the legacy pay-key wallet/);
 		assert.ok(text().includes(legacy.toAddress("main")));
 		assert.match(text(), /0\.001 BSV to 1\w+/);
 		assert.match(text(), /0\.002 BSV to 1\w+/);
-		assert.equal(f.calls.length, 0);
+		assert.match(text(), /Network fee 0\.00000075 BSV/);
+		assert.match(text(), /Total wallet debit 0\.00300075 BSV/);
+		assert.equal(f.calls.length, 1);
 		await click("Cancel");
 		assert.equal(buttons("Pay").length, 0);
-		assert.equal(f.calls.length, 0);
+		assert.equal(f.calls.length, 1);
+		assert.deepEqual(f.aborts, [f.prepared.txid]);
+		assert.equal(paymentInStorage(), null);
 	});
 
-	it("only prepares on explicit Pay and checkpoints account, chain, amount and txid before sending", async () => {
+	it("broadcasts the exact approved transaction after saving its signed bytes and audit", async () => {
 		const { context, f } = fixture();
 		f.account = identity.toString();
 		let release: (() => void) | undefined;
 		f.broadcast = async () => {
 			const [record] = await sweepAuditStore().list(audit.identityKey);
-			assert.deepEqual(record.indexingPayment, paymentInStorage());
+			const saved = paymentInStorage();
+			assert.ok(saved);
+			const { filing, ...payment } = saved;
+			assert.deepEqual(filing, {
+				tx: signedTx,
+				auditId: record.id,
+				identityKey: record.identityKey,
+				approved: true,
+			});
+			assert.deepEqual(record.indexingPayment, payment);
 			assert.deepEqual(record.indexingPayment, {
 				account: f.account,
 				chain: "main",
@@ -260,7 +360,7 @@ describe("sweep indexing payment decisions at createAction", () => {
 		await mount(context);
 		await confirm();
 		assert.match(text(), /from the identity-key wallet/);
-		assert.equal(f.calls.length, 0);
+		assert.equal(f.calls.length, 1);
 		await click("Pay");
 		await until(() => release !== undefined);
 		assert.equal(buttons("Check again")[0]?.disabled, true);
@@ -275,6 +375,7 @@ describe("sweep indexing payment decisions at createAction", () => {
 		assert.match(text(), /Payment account was the identity-key wallet/);
 		assert.equal(buttons("Check again")[0]?.disabled, false);
 		f.account = legacy.toString();
+		f.outputs = [];
 		await mount(context, undefined, f.account);
 		assert.match(text(), /Payment account was the identity-key wallet/);
 		assert.ok(text().includes(identity.toAddress("main")));
@@ -292,9 +393,8 @@ describe("sweep indexing payment decisions at createAction", () => {
 		it(`sends nothing when the fresh quote changes the ${name}`, async () => {
 			const { context, f } = fixture();
 			await mount(context);
-			await confirm();
 			f.outputs = [...fresh];
-			await click("Pay");
+			await click("Fund");
 			assert.match(text(), /The indexing quote changed\. Nothing was paid\./);
 			assert.equal(f.calls.length, 0);
 		});
@@ -303,9 +403,8 @@ describe("sweep indexing payment decisions at createAction", () => {
 	it("sends nothing if the wallet now reports a different payer", async () => {
 		const { context, f } = fixture();
 		await mount(context);
-		await confirm();
 		f.account = identity.toString();
-		await click("Pay");
+		await click("Fund");
 		assert.match(text(), /The paying account changed\. Nothing was paid\./);
 		assert.equal(f.calls.length, 0);
 	});
@@ -361,17 +460,14 @@ describe("sweep indexing payment decisions at createAction", () => {
 		);
 		assert.equal(buttons("Fund").length, 0);
 		assert.equal(
-			(await payTokenIndexing(context, quoted.quote, audit)).txid,
+			(await payTokenIndexing(context, quoted.quote, audit, approve))?.txid,
 			txid,
 		);
 		await click("Check again");
-		await until(() => !!container.querySelector('[role="alert"]'));
-		assert.match(
-			container.querySelector('[role="alert"]')?.textContent ?? "",
-			/could not be filed/,
-		);
+		await until(() => f.filings.length === 2);
 		assert.equal(paymentInStorage()?.status, "unfiled");
 		f.states.set(returnOutpoint, "queued");
+		f.outputs = [];
 		f.filingFails = false;
 		await click("Check again");
 		await until(() => text().includes("Payment sent. Waiting for the index."));
@@ -385,34 +481,150 @@ describe("sweep indexing payment decisions at createAction", () => {
 		);
 	});
 
-	for (const [name, broadcast] of [
-		[
-			"an exception",
-			async () => {
-				throw new Error("Broadcast service errored");
-			},
-		],
-		[
-			"an unconfirmed result",
-			async () => ({ sendWithResults: [{ txid, status: "failed" }] }),
-		],
-	] as const) {
-		it(`shows the uncertain payment and txid after ${name} and after rescan`, async () => {
-			const { context, f } = fixture();
-			f.broadcast = broadcast;
-			await mount(context);
-			await confirm();
-			await click("Pay");
-			await until(() => text().includes("Payment may have been sent"));
-			assert.ok(text().includes(txid));
-			await click("Check again");
-			assert.ok(text().includes(txid));
-			assert.match(text(), /Payment may have been sent/);
-			assert.equal(buttons("Fund").length, 0);
-			assert.equal(f.calls.length, 2);
-			assert.equal(f.aborts.length, 0);
+	it("Check again rescans and reports filing failure when outputs have become sweepable", async () => {
+		const { context, f } = fixture();
+		f.filingFails = true;
+		let sweepable = false;
+		await mount(context, undefined, audit.identityKey, () => {
+			sweepable = f.states.get(source) === "valid";
 		});
+		await confirm();
+		await click("Pay");
+		await until(
+			() =>
+				paymentInStorage()?.status === "unfiled" &&
+				!buttons("Check again")[0]?.disabled,
+		);
+		f.states.set(source, "valid");
+		await click("Check again");
+		await until(() => sweepable);
+		assert.equal(f.filings.length, 2);
+		assert.ok(
+			toast
+				.getToasts()
+				.some(
+					(entry) =>
+						"title" in entry &&
+						String(entry.title).includes(
+							`could not be filed with the token index. Transaction ID ${txid}`,
+						),
+				),
+		);
+	});
+
+	for (const accepted of [false, true]) {
+		it(
+			accepted
+				? "reconciles a lost response after acceptance without resending"
+				: "resends the same prepared txid after a pre-broadcast failure",
+			async () => {
+				const { context, f } = fixture();
+				const send = f.broadcast;
+				f.broadcast = async () => {
+					if (accepted) f.walletStatus = "unproven";
+					throw new Error("Broadcast response lost");
+				};
+				await mount(context);
+				await confirm();
+				await click("Pay");
+				await until(() => text().includes("Payment may have been sent"));
+				assert.equal(paymentInStorage()?.status, "uncertain");
+				assert.equal(f.filings.length, 0);
+				f.outputs = [];
+				if (!accepted) f.newerActions = 2_001;
+				f.broadcast = send;
+				await click("Check again");
+				await until(() => paymentInStorage()?.status === "sent");
+				assert.deepEqual(
+					f.calls.slice(1).map((call) => call.options?.sendWith),
+					accepted ? [[txid]] : [[txid], [txid]],
+				);
+				assert.deepEqual(f.filings, [{ token: tokenId, tx: signedTx }]);
+				assert.equal(f.aborts.length, 0);
+			},
+		);
 	}
+
+	it("files the checkpoint after reload immediately following wallet acceptance", async () => {
+		const { context, f } = fixture();
+		const [token] = tokensNeedingIndex([balance]);
+		const decision = await quoteTokenIndexing(context, token);
+		assert.equal(decision.kind, "quote");
+		const store = sweepAuditStore();
+		const closed = new Error(
+			"Tab closed before the first post-broadcast write",
+		);
+		await assert.rejects(
+			payTokenIndexing(context, decision.quote, audit, approve, {
+				store: {
+					put: async (record) => {
+						if (f.walletStatus === "unproven") throw closed;
+						await store.put(record);
+					},
+				},
+			}),
+			{ cause: closed },
+		);
+		assert.equal(paymentInStorage()?.status, "uncertain");
+		assert.deepEqual(paymentInStorage()?.filing?.tx, signedTx);
+		assert.equal(f.filings.length, 0);
+		const reloaded = fixture();
+		reloaded.f.walletStatus = f.walletStatus;
+		reloaded.f.outputs = [];
+		await mount(reloaded.context);
+		assert.match(text(), /Payment may have been sent/);
+		await click("Check again");
+		await until(() => paymentInStorage()?.status === "sent");
+		assert.deepEqual(reloaded.f.filings, [{ token: tokenId, tx: signedTx }]);
+		assert.equal(reloaded.f.calls.length, 0);
+	});
+
+	it("keeps the signed checkpoint when the first post-broadcast storage write fails", async () => {
+		const { context, f } = fixture();
+		const decision = await quoteTokenIndexing(
+			context,
+			tokensNeedingIndex([balance])[0],
+		);
+		assert.equal(decision.kind, "quote");
+		const full = new Error("Storage is full");
+		await assert.rejects(
+			payTokenIndexing(context, decision.quote, audit, approve, {
+				storage: {
+					getItem: (key) => localStorage.getItem(key),
+					removeItem: (key) => localStorage.removeItem(key),
+					setItem: (key, value) => {
+						if (f.walletStatus === "unproven") throw full;
+						localStorage.setItem(key, value);
+					},
+				} as Storage,
+			}),
+			{ cause: full },
+		);
+		assert.equal(paymentInStorage()?.status, "uncertain");
+		assert.deepEqual(paymentInStorage()?.filing?.tx, signedTx);
+		assert.equal(f.filings.length, 0);
+		await retryTokenIndexingPayment(context, tokenId);
+		assert.equal(paymentInStorage()?.status, "sent");
+		assert.equal(f.calls.length, 2);
+		assert.deepEqual(f.filings, [{ token: tokenId, tx: signedTx }]);
+	});
+
+	it("reports a failed Cancel and releases the unapproved action on Check again", async () => {
+		const { context, f } = fixture();
+		await mount(context);
+		await confirm();
+		f.abortFailure = new Error("Wallet did not release inputs");
+		await click("Cancel");
+		await until(() =>
+			text().includes("Releasing the prepared transaction failed"),
+		);
+		assert.equal(paymentInStorage()?.filing?.approved, false);
+		f.abortFailure = null;
+		await click("Check again");
+		await until(() => paymentInStorage() === null);
+		assert.deepEqual(f.aborts, [txid, txid]);
+		assert.equal(f.calls.length, 1);
+	});
 
 	it("keeps a sent payment pending when the quote drops to zero before indexing", async () => {
 		const { context, f } = fixture();
@@ -434,9 +646,8 @@ describe("sweep indexing payment decisions at createAction", () => {
 	it("rechecks a returned output before creating an action if it was indexed during confirmation", async () => {
 		const { context, f } = fixture();
 		await mount(context, tokensNeedingIndex([], [], [returned]));
-		await confirm();
 		f.states.set(returnOutpoint, "valid");
-		await click("Pay");
+		await click("Fund");
 		assert.match(text(), /The indexing quote changed\. Nothing was paid\./);
 		assert.equal(f.calls.length, 0);
 	});
@@ -449,7 +660,7 @@ describe("sweep indexing payment decisions at createAction", () => {
 		);
 		assert.equal(decision.kind, "quote");
 		await assert.rejects(
-			payTokenIndexing(context, decision.quote, audit, {
+			payTokenIndexing(context, decision.quote, audit, approve, {
 				store: {
 					put: async () => {
 						throw new Error("Disk full");
@@ -474,7 +685,7 @@ describe("sweep indexing payment decisions at createAction", () => {
 		const abortFailure = new Error("Inputs are still held");
 		f.abortFailure = abortFailure;
 		await assert.rejects(
-			payTokenIndexing(context, decision.quote, audit, {
+			payTokenIndexing(context, decision.quote, audit, approve, {
 				store: {
 					put: async () => {
 						throw new Error("Disk full");
@@ -504,7 +715,7 @@ describe("sweep indexing payment decisions at createAction", () => {
 		assert.equal(decision.kind, "quote");
 		const cause = new Error("Audit storage is full");
 		await assert.rejects(
-			payTokenIndexing(context, decision.quote, audit, {
+			payTokenIndexing(context, decision.quote, audit, approve, {
 				store: {
 					put: async (record) => {
 						if (record.indexingPayment?.status === "sent") throw cause;
@@ -521,7 +732,7 @@ describe("sweep indexing payment decisions at createAction", () => {
 				return true;
 			},
 		);
-		assert.equal(paymentInStorage()?.status, "sent");
+		assert.equal(paymentInStorage()?.status, "unfiled");
 		assert.equal(f.calls.length, 2);
 		assert.deepEqual(f.filings, [{ token: tokenId, tx: signedTx }]);
 	});
@@ -541,11 +752,11 @@ describe("sweep indexing payment decisions at createAction", () => {
 			tokensNeedingIndex([balance])[0],
 		);
 		assert.equal(decision.kind, "quote");
-		const first = payTokenIndexing(context, decision.quote, audit);
+		const first = payTokenIndexing(context, decision.quote, audit, approve);
 		await Promise.race([started.promise, first]);
 		try {
 			await assert.rejects(
-				payTokenIndexing(context, decision.quote, audit),
+				payTokenIndexing(context, decision.quote, audit, approve),
 				/An indexing payment is already in progress/,
 			);
 		} finally {
@@ -559,25 +770,26 @@ describe("sweep indexing payment decisions at createAction", () => {
 		const { context, f } = fixture();
 		Object.defineProperty(navigator, "locks", { value: undefined });
 		await mount(context);
-		await confirm();
-		await click("Pay");
+		await click("Fund");
 		assert.match(text(), /cross-tab lock required for indexing payments/);
 		assert.equal(f.calls.length, 0);
 	});
 
 	it("keeps payments for the same token ID separate on mainnet and testnet", async () => {
 		const main = fixture();
-		const testTxid = "ee".repeat(32);
-		const test = fixture("test", testTxid);
+		const test = fixture("test");
+		const testTxid = test.f.prepared.txid;
 		const [token] = tokensNeedingIndex([balance]);
 		const mainQuote = await quoteTokenIndexing(main.context, token);
 		const testQuote = await quoteTokenIndexing(test.context, token);
 		assert.equal(mainQuote.kind, "quote");
 		assert.equal(testQuote.kind, "quote");
 		await Promise.all([
-			payTokenIndexing(main.context, mainQuote.quote, audit),
-			payTokenIndexing(test.context, testQuote.quote, audit),
+			payTokenIndexing(main.context, mainQuote.quote, audit, approve),
+			payTokenIndexing(test.context, testQuote.quote, audit, approve),
 		]);
+		main.f.outputs = [];
+		test.f.outputs = [];
 		const mainPending = await quoteTokenIndexing(main.context, token);
 		const testPending = await quoteTokenIndexing(test.context, token);
 		assert.equal(mainPending.kind, "pending");
@@ -598,31 +810,22 @@ describe("sweep indexing payment decisions at createAction", () => {
 		assert.equal(f.calls.length, 0);
 	});
 
-	it("waits for every covered output and excludes outputs the index never queued", async () => {
+	it("offers a refreshed positive quote after the overlay credits a payment whose outputs stay queued", async () => {
 		const { context, f } = fixture();
-		const newOutpoint = `${"ee".repeat(32)}.0`;
-		const token = {
-			tokenId,
-			ticker: "TOK",
-			outpoints: [source, returnOutpoint, newOutpoint],
-		};
-		const decision = await quoteTokenIndexing(context, token);
-		assert.equal(decision.kind, "quote");
-		await payTokenIndexing(context, decision.quote, audit);
-		assert.deepEqual(paymentInStorage()?.outpoints, [source, returnOutpoint]);
-
-		f.states.set(source, "valid");
-		f.states.set(newOutpoint, "queued");
-		const refreshed = { ...token, outpoints: [newOutpoint] };
-		assert.equal(
-			(await quoteTokenIndexing(context, refreshed)).kind,
-			"pending",
-		);
-		f.states.set(returnOutpoint, "spent");
-		const next = await quoteTokenIndexing(context, refreshed);
-		assert.equal(next.kind, "quote");
-		assert.deepEqual(next.quote.token.outpoints, [newOutpoint]);
-		assert.equal(paymentInStorage(), null);
+		await mount(context);
+		await confirm();
+		await click("Pay");
+		await until(() => paymentInStorage()?.status === "sent");
+		assert.deepEqual(f.filings, [{ token: tokenId, tx: signedTx }]);
+		assert.equal(f.states.get(source), "queued");
+		f.outputs = [output(20_000)];
+		await click("Check again");
+		await until(() => buttons("Fund").length === 1);
+		assert.match(text(), /Indexing costs 0\.0002 BSV/);
+		assert.equal(f.calls.length, 2);
+		await confirm();
+		assert.match(text(), /Total wallet debit 0\.00020075 BSV/);
+		await click("Cancel");
 	});
 
 	it("requires actual queued outpoints, including returns and active tokens", async () => {

@@ -5,7 +5,7 @@ import {
 	isValidOutpoint,
 	normalizeOutpoint,
 } from "@1sat/types";
-import { Utils } from "@bsv/sdk";
+import { type ActionStatus, Transaction, Utils } from "@bsv/sdk";
 import { buildInfo } from "@/lib/build-info";
 import {
 	createSweepAuditRecord,
@@ -17,6 +17,7 @@ import {
 import { type SweepAuditStore, sweepAuditStore } from "@/lib/sweep-audit/store";
 import type { SweepLeftBehind } from "@/lib/sweep-migration";
 import type { ReturnedToken } from "@/lib/wallet/first-run-migration";
+import { actionsNewestFirst } from "@/lib/wallet/one-color";
 
 export interface IndexingToken {
 	tokenId: string;
@@ -72,6 +73,11 @@ export interface IndexingQuote {
 	account: string;
 	satoshis: number;
 	outputs: FundingOutput[];
+}
+
+export interface PreparedIndexingQuote extends IndexingQuote {
+	fee: number;
+	totalDebit: number;
 }
 
 export function indexingRecipient(
@@ -161,7 +167,12 @@ async function outputStates(
 }
 
 type SavedPayment = SweepIndexingPayment & {
-	filing?: { tx: number[]; auditId: string; identityKey: string };
+	filing?: {
+		tx: number[];
+		auditId: string;
+		identityKey: string;
+		approved?: boolean;
+	};
 };
 
 function readPayment(
@@ -179,37 +190,31 @@ export async function quoteTokenIndexing(
 ): Promise<IndexingDecision> {
 	const key = paymentKey(ctx.chain, token.tokenId);
 	const payment = readPayment(storage, key);
-	if (payment?.status === "unfiled") return { kind: "pending", payment };
-	const outpoints = [
-		...new Set([...token.outpoints, ...(payment?.outpoints ?? [])]),
-	];
-	const states = await outputStates(ctx, token.tokenId, outpoints);
+	if (payment && payment.status !== "sent") return { kind: "pending", payment };
+	const states = await outputStates(ctx, token.tokenId, token.outpoints);
+	if (token.outpoints.some((outpoint) => !states.has(outpoint))) {
+		throw new Error(quoteFailed);
+	}
 	const eligible = token.outpoints.filter(
 		(outpoint) => states.get(outpoint) === "queued",
 	);
+	const template = eligible.length
+		? await readTemplate(ctx, token.tokenId)
+		: null;
 	if (payment) {
-		const settled = payment.outpoints.every((outpoint) => {
-			const state = states.get(outpoint);
-			return state === "valid" || state === "spent";
-		});
-		if (!settled) return { kind: "pending", payment };
+		if (template?.satoshis === 0) return { kind: "pending", payment };
+		// submitFunding succeeds only after the overlay ingests this exact tx.
 		const latest = await paymentLocks().request(key, () => {
 			const current = readPayment(storage, key);
-			if (current?.txid !== payment.txid || current.status !== payment.status)
+			if (current?.txid !== payment.txid || current.status !== "sent")
 				return current;
 			storage.removeItem(key);
 			return null;
 		});
 		if (latest) return { kind: "pending", payment: latest };
 	}
-	if (token.outpoints.some((outpoint) => !states.has(outpoint))) {
-		throw new Error(quoteFailed);
-	}
-	if (!eligible.length) return { kind: "ineligible" };
-	const [{ publicKey }, template] = await Promise.all([
-		ctx.wallet.getPublicKey({ identityKey: true }),
-		readTemplate(ctx, token.tokenId),
-	]);
+	if (!template) return { kind: "ineligible" };
+	const { publicKey } = await ctx.wallet.getPublicKey({ identityKey: true });
 	return {
 		kind: "quote",
 		quote: {
@@ -257,21 +262,32 @@ async function saveBroadcastPayment(
 	saved: SavedPayment,
 ) {
 	const { filing: _, ...indexingPayment } = saved;
-	const results = await Promise.allSettled([
-		Promise.resolve().then(() => storage.setItem(key, JSON.stringify(saved))),
-		Promise.resolve().then(() => store.put({ ...record, indexingPayment })),
-	]);
-	const failures = results.flatMap((result) =>
-		result.status === "rejected" ? [result.reason] : [],
-	);
-	if (failures.length)
+	try {
+		await store.put({ ...record, indexingPayment });
+		storage.setItem(key, JSON.stringify(saved));
+	} catch (cause) {
 		throw new Error(
 			`The payment was sent, but its record could not be saved. Transaction ID ${saved.txid}.`,
-			{
-				cause:
-					failures.length === 1 ? failures[0] : new AggregateError(failures),
-			},
+			{ cause },
 		);
+	}
+}
+
+async function broadcastPrepared(ctx: OneSatContext, txid: string) {
+	try {
+		const sent = await ctx.wallet.createAction({
+			description: "Send BSV-21 indexing payment",
+			options: { sendWith: [txid], acceptDelayedBroadcast: false },
+		});
+		const result = sent.sendWithResults?.find((entry) => entry.txid === txid);
+		if (result?.status !== "unproven") {
+			throw new Error(`Wallet send status: ${result?.status ?? "missing"}.`);
+		}
+	} catch (cause) {
+		throw new Error(`Payment may have been sent. Transaction ID ${txid}.`, {
+			cause,
+		});
+	}
 }
 
 async function filePayment(
@@ -303,24 +319,87 @@ export async function retryTokenIndexingPayment(
 ) {
 	const storage = localStorage;
 	const key = paymentKey(ctx.chain, tokenId);
-	if (readPayment(storage, key)?.status !== "unfiled") return;
+	const pending = readPayment(storage, key);
+	if (!pending || pending.status === "sent") return;
 	await paymentLocks().request(key, async () => {
 		const saved = readPayment(storage, key);
-		if (saved?.status !== "unfiled") return;
-		const store = sweepAuditStore();
-		let record: SweepAuditRecord | null;
-		try {
-			if (!saved.filing) throw new Error("The saved transaction is missing.");
-			record = await store.get(saved.filing.identityKey, saved.filing.auditId);
-			if (!record) throw new Error("The payment audit is missing.");
-		} catch (cause) {
+		if (!saved || saved.status === "sent") return;
+		const { txid, filing } = saved;
+		if (
+			(await ctx.wallet.getPublicKey({ identityKey: true })).publicKey !==
+			saved.account
+		) {
 			throw new Error(
-				`The payment was sent, but its saved record could not be read. Transaction ID ${saved.txid}.`,
-				{ cause },
+				`Switch to the paying account to recover indexing payment ${txid}.`,
 			);
 		}
-		await filePayment(ctx, storage, key, store, record, saved);
+
+		let resend = false;
+		if (saved.status === "uncertain") {
+			let status: ActionStatus | undefined;
+			for await (const action of actionsNewestFirst(
+				ctx.wallet,
+				{},
+				{
+					cut: false,
+					maxActions: Infinity,
+				},
+			)) {
+				if (action.txid === txid) {
+					status = action.status;
+					break;
+				}
+			}
+			if (status === "nosend" && filing?.approved === false) {
+				await releasePrepared(ctx, txid);
+				storage.removeItem(key);
+				return;
+			}
+			if (filing?.approved !== true) {
+				throw new Error(
+					`The approved indexing transaction ${txid} is missing from storage.`,
+				);
+			}
+			switch (status) {
+				case "nosend":
+				case "unprocessed":
+				case "sending":
+					resend = true;
+					break;
+				case "unproven":
+				case "completed":
+					break;
+				default:
+					throw new Error(
+						`Could not confirm wallet status for payment ${txid} (${status ?? "missing"}).`,
+					);
+			}
+		}
+		const store = sweepAuditStore();
+		const record = await readPaymentAudit(store, saved);
+		const unfiled = { ...saved, status: "unfiled" as const };
+		if (resend) await broadcastPrepared(ctx, txid);
+		if (saved.status === "uncertain") {
+			await saveBroadcastPayment(storage, key, store, record, unfiled);
+		}
+		await filePayment(ctx, storage, key, store, record, unfiled);
 	});
+}
+
+async function readPaymentAudit(
+	store: SweepAuditStore,
+	{ filing, txid }: SavedPayment,
+) {
+	try {
+		if (!filing) throw new Error("The saved transaction is missing.");
+		const record = await store.get(filing.identityKey, filing.auditId);
+		if (!record) throw new Error("The payment audit is missing.");
+		return record;
+	} catch (cause) {
+		throw new Error(`Could not read the saved record for payment ${txid}.`, {
+			cause,
+		});
+	}
 }
 
 /** Build a signed noSend action, checkpoint it, then send that exact txid. */
@@ -328,6 +407,7 @@ export async function payTokenIndexing(
 	ctx: OneSatContext,
 	quote: IndexingQuote,
 	audit: { kind: SweepAuditKind; identityKey: string },
+	approve: (prepared: PreparedIndexingQuote) => Promise<boolean>,
 	{
 		storage = localStorage,
 		store = sweepAuditStore(),
@@ -337,7 +417,7 @@ export async function payTokenIndexing(
 		store?: Pick<SweepAuditStore, "put">;
 		currentContext?: () => OneSatContext | null;
 	} = {},
-): Promise<SweepIndexingPayment> {
+): Promise<SweepIndexingPayment | null> {
 	const { token, account, chain, satoshis } = quote;
 	const key = paymentKey(chain, token.tokenId);
 	const checkPayer = async () => {
@@ -418,79 +498,95 @@ export async function payTokenIndexing(
 			chain,
 			status: "uncertain",
 		};
+		const filing = {
+			tx: Array.from(tx),
+			auditId: record.id,
+			identityKey: record.identityKey,
+			approved: false,
+		};
 		let checkpointed = false;
-		let audited = false;
+		let approved: boolean;
 		try {
-			await checkPayer();
-			try {
-				storage.setItem(key, JSON.stringify(payment));
-				checkpointed = true;
-				await store.put({ ...record, indexingPayment: payment });
-				audited = true;
-			} catch (cause) {
-				throw new Error(
-					"Couldn't save the indexing payment. Nothing was paid.",
-					{ cause },
-				);
-			}
-			await checkPayer();
-		} catch (error) {
-			const cleanup = await Promise.allSettled([
-				releasePrepared(ctx, txid),
-				Promise.resolve().then(() => {
-					if (checkpointed) storage.removeItem(key);
-				}),
-				Promise.resolve().then(() => {
-					if (audited)
-						return store.put({
-							...record,
-							indexingPayment: payment,
-							failure: changedPayer,
-						});
-				}),
-			]);
-			const [release, ...records] = cleanup;
-			const recordFailures = records.flatMap((result) =>
-				result.status === "rejected" ? [result.reason] : [],
-			);
-			if (release.status === "fulfilled" && !recordFailures.length) throw error;
-			const releaseError: Error | null =
-				release.status === "rejected" ? release.reason : null;
-			const recordMessage = recordFailures.length
-				? ` The unsent payment record could not be updated. Transaction ID ${txid}.`
-				: "";
-			throw new AggregateError(
-				[error, ...(releaseError ? [releaseError] : []), ...recordFailures],
-				(releaseError?.message ?? "The payment was not sent.") + recordMessage,
-				{ cause: releaseError ? releaseError.cause : error },
-			);
-		}
-
-		try {
-			const sent = await ctx.wallet.createAction({
-				description: "Send BSV-21 indexing payment",
-				options: { sendWith: [txid], acceptDelayedBroadcast: false },
+			const transaction = Transaction.fromAtomicBEEF(filing.tx);
+			if (transaction.id("hex") !== txid)
+				throw new Error("The prepared transaction ID does not match.");
+			const change = new Set(created.noSendChange);
+			const outputs = transaction.outputs.flatMap((output, index) => {
+				if (change.has(`${txid}.${index}`)) return [];
+				if (output.satoshis === undefined)
+					throw new Error("A prepared output is missing its amount.");
+				return [
+					{
+						lockingScript: output.lockingScript.toHex(),
+						satoshis: output.satoshis,
+						outputDescription: "Pay token index",
+					},
+				];
 			});
 			if (
-				!sent.sendWithResults?.some(
-					(result) => result.txid === txid && result.status === "unproven",
-				)
+				paymentOutputs(outputs).join() !==
+				paymentOutputs(fresh.quote.outputs).join()
 			) {
-				return payment;
+				throw new Error(
+					"The prepared transaction outputs do not match the indexing quote.",
+				);
+			}
+			const fee = transaction.getFee();
+			const totalDebit = outputs.reduce(
+				(total, output) => total + output.satoshis,
+				fee,
+			);
+			if (fee < 0 || !Number.isSafeInteger(totalDebit)) {
+				throw new Error("The prepared indexing payment has an invalid fee.");
+			}
+			storage.setItem(key, JSON.stringify({ ...payment, filing }));
+			checkpointed = true;
+			await checkPayer();
+			approved = await approve({ ...fresh.quote, outputs, fee, totalDebit });
+			if (approved) {
+				try {
+					await store.put({ ...record, indexingPayment: payment });
+				} catch (cause) {
+					throw new Error(
+						"Couldn't save the indexing payment. Nothing was paid.",
+						{ cause },
+					);
+				}
+				await checkPayer();
+				storage.setItem(
+					key,
+					JSON.stringify({
+						...payment,
+						filing: { ...filing, approved: true },
+					}),
+				);
 			}
 		} catch (cause) {
-			throw new Error(`Payment may have been sent. Transaction ID ${txid}.`, {
-				cause,
-			});
+			try {
+				await releasePrepared(ctx, txid);
+				if (checkpointed) storage.removeItem(key);
+			} catch (cleanup) {
+				throw new AggregateError(
+					[cause, cleanup],
+					cleanup instanceof Error ? cleanup.message : String(cleanup),
+					{
+						cause: cleanup instanceof Error ? cleanup.cause : cleanup,
+					},
+				);
+			}
+			throw cause;
 		}
+		if (!approved) {
+			await releasePrepared(ctx, txid);
+			storage.removeItem(key);
+			return null;
+		}
+
+		await broadcastPrepared(ctx, txid);
 		const unfiled: SavedPayment = {
 			...payment,
 			status: "unfiled",
-			filing: {
-				tx: Array.from(tx),
-				auditId: record.id,
-				identityKey: record.identityKey,
-			},
+			filing: { ...filing, approved: true },
 		};
 		await saveBroadcastPayment(storage, key, store, record, unfiled);
 		return filePayment(ctx, storage, key, store, record, unfiled);

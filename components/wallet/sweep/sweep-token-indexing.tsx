@@ -4,6 +4,7 @@ import type { OneSatContext } from "@1sat/actions";
 import { PublicKey } from "@bsv/sdk";
 import { Info, Loader2, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
 	Popover,
@@ -20,6 +21,7 @@ import {
 	type IndexingQuote,
 	type IndexingToken,
 	indexingRecipient,
+	type PreparedIndexingQuote,
 	payTokenIndexing,
 	quoteTokenIndexing,
 	retryTokenIndexingPayment,
@@ -30,13 +32,13 @@ export interface SweepTokenIndexingProps {
 	context: OneSatContext | null;
 	identityKey: string | null;
 	kind: SweepAuditKind;
-	onCheckAgain: () => void;
+	onCheckAgain: () => void | Promise<void>;
 }
 
 type RowState =
 	| IndexingDecision
 	| { kind: "quoting" | "paying" }
-	| { kind: "confirming"; quote: IndexingQuote }
+	| { kind: "confirming"; quote: PreparedIndexingQuote }
 	| { kind: "pay-failed" | "quote-failed"; message: string };
 
 function paymentCaption(payment: SweepIndexingPayment): string {
@@ -62,7 +64,7 @@ function payerCaption(
 export function SweepTokenIndexing(props: SweepTokenIndexingProps) {
 	const { tokens, context, onCheckAgain, identityKey } = props;
 	const [busy, setBusy] = useState(false);
-	const [checkError, setCheckError] = useState("");
+	const [refresh, setRefresh] = useState(0);
 	const [hidden, setHidden] = useState<Record<string, boolean>>({});
 	const paying = useRef(false);
 	const liveContext = useRef(context);
@@ -78,7 +80,6 @@ export function SweepTokenIndexing(props: SweepTokenIndexingProps) {
 		if (paying.current) return;
 		paying.current = true;
 		setBusy(true);
-		setCheckError("");
 		try {
 			const results = await Promise.allSettled(
 				tokens.map(({ tokenId }) =>
@@ -94,10 +95,11 @@ export function SweepTokenIndexing(props: SweepTokenIndexingProps) {
 						]
 					: [],
 			);
-			if (failures.length) setCheckError(failures.join(" "));
-			else await onCheckAgain();
+			for (const message of failures) toast.error(message);
+			setRefresh((n) => n + 1);
+			await onCheckAgain();
 		} catch (error) {
-			setCheckError(error instanceof Error ? error.message : String(error));
+			toast.error(error instanceof Error ? error.message : String(error));
 		} finally {
 			paying.current = false;
 			setBusy(false);
@@ -136,6 +138,7 @@ export function SweepTokenIndexing(props: SweepTokenIndexingProps) {
 						context={context}
 						identityKey={identityKey}
 						busy={busy}
+						refresh={refresh}
 						onVisibility={(visible) =>
 							setHidden((rows) =>
 								!!rows[token.tokenId] === !visible
@@ -143,17 +146,17 @@ export function SweepTokenIndexing(props: SweepTokenIndexingProps) {
 									: { ...rows, [token.tokenId]: !visible },
 							)
 						}
-						onPay={async (quote) => {
+						onPay={async (quote, approve) => {
 							if (paying.current)
 								throw new Error("An indexing payment is already in progress.");
 							paying.current = true;
 							setBusy(true);
-							setCheckError("");
 							try {
 								return await payTokenIndexing(
 									context,
 									quote,
 									{ kind: props.kind, identityKey },
+									approve,
 									{ currentContext: () => liveContext.current },
 								);
 							} finally {
@@ -164,14 +167,7 @@ export function SweepTokenIndexing(props: SweepTokenIndexingProps) {
 					/>
 				))}
 			</div>
-			{checkError && (
-				<p
-					role="alert"
-					className="text-destructive text-xs [overflow-wrap:anywhere]"
-				>
-					{checkError}
-				</p>
-			)}
+
 			<Button
 				variant="outline"
 				size="sm"
@@ -190,6 +186,7 @@ function IndexingRow({
 	context,
 	identityKey,
 	busy,
+	refresh,
 	onVisibility,
 	onPay,
 }: {
@@ -197,11 +194,16 @@ function IndexingRow({
 	context: OneSatContext;
 	identityKey: string;
 	busy: boolean;
+	refresh: number;
 	onVisibility: (visible: boolean) => void;
-	onPay: (quote: IndexingQuote) => Promise<SweepIndexingPayment>;
+	onPay: (
+		quote: IndexingQuote,
+		approve: (prepared: PreparedIndexingQuote) => Promise<boolean>,
+	) => Promise<SweepIndexingPayment | null>;
 }) {
 	const [state, setState] = useState<RowState>({ kind: "quoting" });
 	const [attempt, setAttempt] = useState(0);
+	const review = useRef<((approved: boolean) => void) | null>(null);
 	const { tokenId, ticker } = token;
 	const outpoints = token.outpoints.join(",");
 	// biome-ignore lint/correctness/useExhaustiveDependencies: Retry explicitly requests a fresh quote.
@@ -225,8 +227,10 @@ function IndexingRow({
 			});
 		return () => {
 			current = false;
+			review.current?.(false);
+			review.current = null;
 		};
-	}, [context, tokenId, ticker, outpoints, attempt]);
+	}, [context, tokenId, ticker, outpoints, attempt, refresh]);
 
 	const visible = state.kind !== "ineligible";
 	useEffect(() => {
@@ -236,27 +240,31 @@ function IndexingRow({
 
 	const pay = async (quote: IndexingQuote) => {
 		setState({ kind: "paying" });
+		const { promise, resolve } = Promise.withResolvers<boolean>();
+		review.current = resolve;
 		try {
-			setState({ kind: "pending", payment: await onPay(quote) });
+			const payment = await onPay(quote, (prepared) => {
+				if (review.current === resolve)
+					setState({ kind: "confirming", quote: prepared });
+				return promise;
+			});
+			if (payment) setState({ kind: "pending", payment });
+			else setAttempt((n) => n + 1);
 		} catch (error) {
 			setState({
 				kind: "pay-failed",
 				message: `${error instanceof Error ? error.message : String(error)} Payment account was ${payerCaption(quote, quote.account === identityKey ? "identity" : "legacy")}.`,
 			});
+		} finally {
+			if (review.current === resolve) review.current = null;
 		}
 	};
 	const confirmation = state.kind === "confirming" ? state.quote : null;
-	const recipients = new Map<string, number>();
-	for (const output of confirmation?.outputs ?? []) {
-		const recipient = indexingRecipient(
-			output,
-			confirmation?.chain ?? context.chain,
-		);
-		recipients.set(
-			recipient,
-			(recipients.get(recipient) ?? 0) + output.satoshis,
-		);
-	}
+	const decide = (approved: boolean) => {
+		review.current?.(approved);
+		review.current = null;
+		setState({ kind: "paying" });
+	};
 
 	return (
 		<div className="flex flex-wrap items-center gap-3 px-4 py-3">
@@ -267,11 +275,15 @@ function IndexingRow({
 				</p>
 				{confirmation && (
 					<ul className="mt-1 space-y-1 text-muted-foreground text-xs">
-						{[...recipients].map(([recipient, satoshis]) => (
-							<li key={recipient} className="[overflow-wrap:anywhere]">
-								{formatBsv(satoshis)} BSV to {recipient}
+						{confirmation.outputs.map((output, index) => (
+							// biome-ignore lint/suspicious/noArrayIndexKey: The signed transaction fixes the output order.
+							<li key={index} className="[overflow-wrap:anywhere]">
+								{formatBsv(output.satoshis)} BSV to{" "}
+								{indexingRecipient(output, confirmation.chain)}
 							</li>
 						))}
+						<li>Network fee {formatBsv(confirmation.fee)} BSV</li>
+						<li>Total wallet debit {formatBsv(confirmation.totalDebit)} BSV</li>
 					</ul>
 				)}
 			</div>
@@ -292,28 +304,16 @@ function IndexingRow({
 				</Button>
 			)}
 			{state.kind === "quote" && state.quote.satoshis > 0 && (
-				<Button
-					size="sm"
-					disabled={busy}
-					onClick={() => setState({ kind: "confirming", quote: state.quote })}
-				>
+				<Button size="sm" disabled={busy} onClick={() => void pay(state.quote)}>
 					Fund
 				</Button>
 			)}
 			{confirmation && (
 				<div className="flex gap-2">
-					<Button
-						variant="outline"
-						size="sm"
-						onClick={() => setState({ kind: "quote", quote: confirmation })}
-					>
+					<Button variant="outline" size="sm" onClick={() => decide(false)}>
 						Cancel
 					</Button>
-					<Button
-						size="sm"
-						disabled={busy}
-						onClick={() => void pay(confirmation)}
-					>
+					<Button size="sm" onClick={() => decide(true)}>
 						Pay
 					</Button>
 				</div>
@@ -331,7 +331,7 @@ function caption(state: RowState, identityKey: string): string {
 				? `Indexing costs ${formatBsv(state.quote.satoshis)} BSV`
 				: "Indexing is underway. Check again in a few minutes.";
 		case "confirming": {
-			return `Pay ${formatBsv(state.quote.satoshis)} BSV from ${payerCaption(state.quote, state.quote.account === identityKey ? "identity" : "legacy")}?`;
+			return `Pay from ${payerCaption(state.quote, state.quote.account === identityKey ? "identity" : "legacy")}?`;
 		}
 		case "paying":
 			return "Paying…";
