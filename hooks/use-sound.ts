@@ -4,135 +4,103 @@ import { useEffect } from "react";
 import { isSoundMuted } from "@/hooks/use-sound-settings";
 import { SOUND_VOLUMES, SOUNDS, type SoundName } from "@/lib/sounds";
 
-let audioContext: AudioContext | undefined;
-let resumed: Promise<void> | undefined;
-let listeningForGestures = false;
-const buffers = new Map<SoundName, Promise<AudioBuffer | null>>();
-const activeSounds = new Map<SoundName, AudioBufferSourceNode>();
+/**
+ * One module-level browser audio pool shared across all hook consumers,
+ * so the UI sound assets are created/preloaded once instead of once per
+ * mounted component.
+ */
+const sharedAudioPool = new Map<SoundName, HTMLAudioElement>();
+let poolPreloadStarted = false;
 
-function unlockAudio(): AudioContext | undefined {
-	if (typeof window === "undefined") return;
-	try {
-		const AudioContext =
-			window.AudioContext ??
-			(
-				window as Window & {
-					webkitAudioContext?: typeof globalThis.AudioContext;
-				}
-			).webkitAudioContext;
-		if (!AudioContext) return;
-		audioContext ??= new AudioContext();
-		if (audioContext.state !== "running") {
-			resumed = audioContext.resume().catch(() => {
-				// Playback is skipped if the context is still suspended.
-			});
-		}
-		return audioContext;
-	} catch {
-		// Audio is optional.
+function ensureSharedPoolPreloaded(): void {
+	if (poolPreloadStarted) return;
+	if (typeof window === "undefined" || typeof Audio === "undefined") return;
+	poolPreloadStarted = true;
+
+	for (const [name, path] of Object.entries(SOUNDS)) {
+		if (name === "payChime") continue; // Decoded once for gesture-safe Web Audio playback.
+		const audio = new Audio(path);
+		audio.preload = "auto";
+		audio.volume = SOUND_VOLUMES[name as SoundName];
+		sharedAudioPool.set(name as SoundName, audio);
 	}
 }
 
-function unlockOnGesture(event: Event): void {
-	if (!event.isTrusted) return;
-	// Touch and pen activate on release. Mouse and keyboard activate on press.
-	if (
-		event.type === "pointerdown" &&
-		(event as PointerEvent).pointerType !== "mouse"
-	) {
-		return;
-	}
-	unlockAudio();
-}
-
-function loadBuffer(
-	context: AudioContext,
-	sound: SoundName,
-): Promise<AudioBuffer | null> {
-	let buffer = buffers.get(sound);
-	if (!buffer) {
-		buffer = Promise.resolve()
-			.then(() => fetch(SOUNDS[sound]))
-			.then((response) => {
-				if (!response.ok) throw new Error("Audio unavailable");
-				return response.arrayBuffer();
-			})
-			.then((bytes) => context.decodeAudioData(bytes))
-			.catch(() => {
-				buffers.delete(sound);
-				return null;
-			});
-		buffers.set(sound, buffer);
-	}
-	return buffer;
-}
+// Keep the context alive across the asynchronous send. resume() must be called
+// synchronously from Confirm, before the wallet request yields user activation.
+let payContext: AudioContext | undefined;
+let payReady: Promise<AudioBuffer | null> | undefined;
 
 export function preparePayChime(): void {
-	if (isSoundMuted()) return;
-	// Resume in the Confirm gesture before the asynchronous wallet request.
-	const context = unlockAudio();
-	if (context) void loadBuffer(context, "payChime");
-}
-
-async function playBuffer(
-	context: AudioContext,
-	sound: SoundName,
-	pending: Promise<AudioBuffer | null>,
-	volume: number,
-): Promise<void> {
+	if (isSoundMuted() || typeof window === "undefined") return;
 	try {
-		const buffer = await pending;
-		if (!buffer) return;
-		await resumed;
-		// Mute can change while the context resumes or audio decodes.
-		if (context.state !== "running" || isSoundMuted()) return;
-		const source = context.createBufferSource();
-		const gain = context.createGain();
-		source.buffer = buffer;
-		gain.gain.value = Math.max(0, Math.min(1, volume));
-		source.connect(gain);
-		gain.connect(context.destination);
-		source.onended = () => {
-			source.disconnect();
-			gain.disconnect();
-			if (activeSounds.get(sound) === source) activeSounds.delete(sound);
-		};
-		// Replaying a UI sound restarts it. Payment chimes can play independently.
-		activeSounds.get(sound)?.stop();
-		source.start();
-		if (sound !== "payChime") activeSounds.set(sound, source);
+		payContext ??= new AudioContext();
+		const context = payContext;
+		const resumed = context.resume();
+		const decoded =
+			payReady ??
+			fetch(SOUNDS.payChime)
+				.then((response) => {
+					if (!response.ok) throw new Error("Chime unavailable");
+					return response.arrayBuffer();
+				})
+				.then((bytes) => context.decodeAudioData(bytes));
+		payReady = Promise.all([resumed, decoded])
+			.then(([, buffer]) => buffer)
+			.catch(() => {
+				payReady = undefined;
+				return null;
+			});
 	} catch {
-		// Sound playback is non-fatal.
+		// Audio failure must never prevent a send.
 	}
 }
 
 export async function playPayChime(
 	volume = SOUND_VOLUMES.payChime,
 ): Promise<void> {
-	const payReady = buffers.get("payChime");
-	if (!isSoundMuted() && audioContext && payReady) {
-		await playBuffer(audioContext, "payChime", payReady, volume);
+	if (isSoundMuted()) return;
+	try {
+		const buffer = await payReady;
+		// Mute can change while the send or audio decoding is pending.
+		if (!buffer || !payContext || isSoundMuted()) return;
+		const source = payContext.createBufferSource();
+		const gain = payContext.createGain();
+		source.buffer = buffer;
+		source.loop = false;
+		gain.gain.value = Math.max(0, Math.min(1, volume));
+		source.connect(gain);
+		gain.connect(payContext.destination);
+		source.onended = () => {
+			source.disconnect();
+			gain.disconnect();
+		};
+		source.start();
+	} catch {
+		// Silent, non-fatal; no payment data belongs in audio diagnostics.
 	}
 }
 
-/** Plays UI sounds through a shared browser audio context. */
+/**
+ * Hook for playing UI sounds.
+ *
+ * Uses HTMLAudioElement for UI taps and Web Audio for deferred payment audio.
+ * Sounds are preloaded once into a shared module-level pool for instant playback.
+ * Respects the global mute toggle independently of reduced motion.
+ *
+ * @example
+ * const { play } = useSound();
+ * <button onClick={() => play("click")}>Click me</button>
+ */
 export function useSound() {
+	// Preload the shared pool on mount (once per page, not once per hook)
 	useEffect(() => {
-		if (listeningForGestures) return;
-		listeningForGestures = true;
-		// Capture activation before click handlers or React effects request sound.
-		for (const event of [
-			"pointerdown",
-			"pointerup",
-			"touchend",
-			"keydown",
-			"click",
-		]) {
-			window.addEventListener(event, unlockOnGesture, true);
-		}
+		ensureSharedPoolPreloaded();
 	}, []);
 
-	return { play: playSound, preparePayChime };
+	const play = playSound;
+
+	return { play, preparePayChime };
 }
 
 export const playSound = (sound: SoundName, volumeOverride?: number) => {
@@ -142,18 +110,26 @@ export const playSound = (sound: SoundName, volumeOverride?: number) => {
 		return;
 	}
 
-	// A caller can play from a gesture before the hook effect is installed.
-	// Browsers without userActivation enforce their own autoplay policy.
-	const context =
-		globalThis.navigator?.userActivation?.isActive === false
-			? audioContext
-			: unlockAudio();
-	if (context) {
-		void playBuffer(
-			context,
-			sound,
-			loadBuffer(context, sound),
-			volumeOverride ?? SOUND_VOLUMES[sound],
-		);
+	let audio = sharedAudioPool.get(sound);
+	if (!audio) {
+		// Pool not preloaded yet (e.g. first play before the mount
+		// effect runs); initialize now and keep playing in this same
+		// user gesture instead of returning silently.
+		ensureSharedPoolPreloaded();
+		audio = sharedAudioPool.get(sound);
+		if (!audio) return;
 	}
+
+	// Apply volume override if provided
+	if (volumeOverride !== undefined) {
+		audio.volume = Math.max(0, Math.min(1, volumeOverride));
+	} else {
+		audio.volume = SOUND_VOLUMES[sound];
+	}
+
+	// Reset and play
+	audio.currentTime = 0;
+	audio.play().catch(() => {
+		// Silently fail if audio can't play (user hasn't interacted, etc.)
+	});
 };
