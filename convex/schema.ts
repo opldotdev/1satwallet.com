@@ -91,7 +91,8 @@ export default defineSchema({
 		.index("by_expiresAt", ["expiresAt"]),
 
 	p2pPresenceAnnouncements: defineTable({
-		roomId: v.literal("landing"),
+		// The room the wallet signed for: "landing" (general) or "channel:<name>".
+		roomId: v.string(),
 		userId: v.string(),
 		identityKey: v.string(),
 		chain: v.union(v.literal("main"), v.literal("test")),
@@ -120,8 +121,9 @@ export default defineSchema({
 	// The presence room's read token, kept server-side so only the floor
 	// query uses it. The component hands the same token to every heartbeat
 	// and never rotates it, so clients get nothing from it.
+	// One row per channel: general's room ("landing") or "channel:<name>".
 	p2pFloorRooms: defineTable({
-		roomId: v.literal("landing"),
+		roomId: v.string(),
 		roomToken: v.string(),
 	}).index("by_roomId", ["roomId"]),
 

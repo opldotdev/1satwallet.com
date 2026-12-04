@@ -4,6 +4,8 @@ import { v } from "convex/values";
 import {
 	authenticatePresenceAnnouncement,
 	isActiveWalletPresence,
+	isAnnouncedForRoom,
+	isFloorRoomId,
 	PRESENCE_ROOM_ID,
 	publicPresenceIdentity,
 	truncatePresenceIdentity,
@@ -26,10 +28,11 @@ const presence = new Presence(components.presence);
 const signedArgs = { body: v.string(), signature: v.string() };
 
 // Only a signed-in wallet joins the floor: a visitor without one is not on it
-// and cannot see who is.
+// and cannot see who is. The room is general's or a named channel's.
 function assertVisualPresenceInput(roomId: string, userId: string) {
 	if (
-		roomId !== ROOM_ID ||
+		roomId.length > 64 ||
+		!isFloorRoomId(roomId) ||
 		userId.length > 256 ||
 		!WALLET_USER_ID.test(userId)
 	) {
@@ -40,6 +43,7 @@ function assertVisualPresenceInput(roomId: string, userId: string) {
 async function requireActiveWalletAnnouncement(
 	ctx: MutationCtx,
 	userId: string,
+	roomId: string,
 	now = Date.now(),
 ) {
 	const announcement = await ctx.db
@@ -48,6 +52,10 @@ async function requireActiveWalletAnnouncement(
 		.unique();
 	if (!isActiveWalletPresence(userId, announcement, now)) {
 		throw new Error("Connected presence requires a current wallet signature");
+	}
+	// The wallet signed the room it joins: no one else can put it in another.
+	if (!isAnnouncedForRoom(announcement, roomId)) {
+		throw new Error("The wallet did not sign in to this channel");
 	}
 }
 
@@ -87,7 +95,7 @@ export const announce = mutation({
 			)
 			.unique();
 		const record = {
-			roomId: ROOM_ID as "landing",
+			roomId: announcement.payload.roomId ?? ROOM_ID,
 			userId: announcement.payload.userId,
 			identityKey: announcement.identityKey,
 			chain: announcement.payload.chain,
@@ -153,7 +161,7 @@ export const heartbeat = mutation({
 		if (!sessionId || sessionId.length > 512) {
 			throw new Error("Invalid visual presence session");
 		}
-		await requireActiveWalletAnnouncement(ctx, userId);
+		await requireActiveWalletAnnouncement(ctx, userId, roomId);
 		const tokens = await presence.heartbeat(
 			ctx,
 			roomId,
@@ -163,11 +171,11 @@ export const heartbeat = mutation({
 		);
 		const room = await ctx.db
 			.query("p2pFloorRooms")
-			.withIndex("by_roomId", (q) => q.eq("roomId", ROOM_ID))
+			.withIndex("by_roomId", (q) => q.eq("roomId", roomId))
 			.unique();
 		if (!room) {
 			await ctx.db.insert("p2pFloorRooms", {
-				roomId: ROOM_ID,
+				roomId,
 				roomToken: tokens.roomToken,
 			});
 		} else if (room.roomToken !== tokens.roomToken) {
@@ -191,25 +199,29 @@ export const list = query({
 });
 
 /**
- * Who is on the floor, each with the signed public identity, for a wallet
- * that is on it now: its announcement is current and its session is online
- * in the room. Anyone else gets an empty list.
+ * Who is in one channel of the floor, each with the signed public identity,
+ * for a wallet that is in that channel now: its announcement is current and
+ * its session is online in the channel's room. Anyone else gets an empty
+ * list, so a named channel shows its people only to those who joined it.
+ * Without a room it reads general, as clients from before channels do.
  */
 export const floor = query({
-	args: { userId: v.string() },
-	handler: async (ctx, { userId }) => {
+	args: { userId: v.string(), roomId: v.optional(v.string()) },
+	handler: async (ctx, { userId, roomId = ROOM_ID }) => {
 		if (userId.length > 256 || !WALLET_USER_ID.test(userId)) return [];
+		if (roomId.length > 64 || !isFloorRoomId(roomId)) return [];
 		const now = Date.now();
 		const own = await ctx.db
 			.query("p2pPresenceAnnouncements")
 			.withIndex("by_userId", (q) => q.eq("userId", userId))
 			.unique();
 		if (!isActiveWalletPresence(userId, own, now)) return [];
+		if (!isAnnouncedForRoom(own, roomId)) return [];
 		const rooms = await presence.listUser(ctx, userId, true);
-		if (!rooms.some((room) => room.roomId === ROOM_ID)) return [];
+		if (!rooms.some((room) => room.roomId === roomId)) return [];
 		const room = await ctx.db
 			.query("p2pFloorRooms")
-			.withIndex("by_roomId", (q) => q.eq("roomId", ROOM_ID))
+			.withIndex("by_roomId", (q) => q.eq("roomId", roomId))
 			.unique();
 		if (!room) return [];
 		const entries = await presence.list(ctx, room.roomToken);
@@ -256,7 +268,7 @@ export const updateCursor = mutation({
 	},
 	handler: async (ctx, { roomId, userId, data }) => {
 		assertVisualPresenceInput(roomId, userId);
-		await requireActiveWalletAnnouncement(ctx, userId);
+		await requireActiveWalletAnnouncement(ctx, userId, roomId);
 		if (
 			!Number.isFinite(data.x) ||
 			!Number.isFinite(data.y) ||
