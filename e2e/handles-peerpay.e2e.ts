@@ -352,11 +352,10 @@ async function ensureDiscoverable(
 		remaining(),
 	);
 	await closeDialog(browser, receiveDialog, "Receive");
+	// Each lookup is a round trip to the overlay, which paces the loop; a
+	// lookup's own timeout bounds it.
 	while (Date.now() < deadline) {
 		if (await advertised()) return true;
-		await new Promise((resolve) =>
-			setTimeout(resolve, Math.min(2_000, Math.max(0, deadline - Date.now()))),
-		);
 	}
 	throw new Error(
 		`The overlay did not list wallet A's MessageBox at ${own} within the discovery budget.`,
