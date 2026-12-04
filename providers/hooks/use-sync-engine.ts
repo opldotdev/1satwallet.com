@@ -10,16 +10,17 @@ import {
 import type { AddressManager, OneSatServices } from "@1sat/wallet-browser";
 import type { WalletInterface } from "@bsv/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { endpointsOf, isOneColorAvailable } from "@/lib/chain-endpoints";
+import { isOneColorAvailable } from "@/lib/chain-endpoints";
 import { RECEIVE_ADDRESS_PREFIX } from "@/lib/receive-address-manager";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
 import type { ColorOverlayResolver } from "@/lib/wallet/color-overlay";
-import { createHandleInboxSync } from "@/lib/wallet/handles";
 import {
-	combineInboxResults,
-	paymailSyncFailed,
-	syncAccountPeerPayInbox,
-} from "@/lib/wallet/peerpay-inbox";
+	type AccountMessageboxes,
+	accountMessageboxes,
+	createHandleInboxSync,
+	syncResolvedInboxes,
+} from "@/lib/wallet/handles";
+import { syncAccountPeerPayInbox } from "@/lib/wallet/peerpay-inbox";
 import {
 	openReceiveAddressStore,
 	syncReceiveAddresses,
@@ -323,7 +324,13 @@ export function useSyncEngine({
 			}
 
 			const ctx = createActionContext(wallet, { chain, services });
-			const { messagebox: messageboxUrl } = endpointsOf(chain);
+			// The account's messageboxes, from its handles: read once per run,
+			// by the tasks that need them. No handle, no messagebox.
+			let boxes: Promise<AccountMessageboxes> | null = null;
+			const messageboxes = () => {
+				boxes ??= accountMessageboxes(wallet, chain);
+				return boxes;
+			};
 			const count = addressManager.getAddresses().length || 5;
 			let inboxReceived = false;
 			let oneColorReceived = false;
@@ -342,23 +349,43 @@ export function useSyncEngine({
 							addressManager,
 							openReceiveAddressStore(chain, identityKey),
 						),
-					// PeerPay on every read box first, then paymail on the own box.
 					payments: async () => {
+						const boxes = await messageboxes();
 						const peerPay = await syncAccountPeerPayInbox(
 							wallet,
 							chain,
 							identityKey,
+							boxes.hosts,
 						);
-						let paymail = null;
-						try {
-							paymail = await syncMessages.execute(ctx, { messageboxUrl });
-						} catch (error) {
-							paymailSyncFailed(error);
-						}
-						return combineInboxResults(peerPay, paymail);
+						const paymail = await syncResolvedInboxes(
+							boxes,
+							"paymail",
+							async (messageboxUrl) => {
+								const result = await syncMessages.execute(ctx, {
+									messageboxUrl,
+								});
+								return {
+									processed: result.processed,
+									failed: Math.max(
+										0,
+										result.failed -
+											(peerPay.leftByHost.get(messageboxUrl) ?? 0),
+									),
+								};
+							},
+						);
+						return {
+							processed: peerPay.processed + paymail.processed,
+							failed: peerPay.failed + paymail.failed,
+						};
 					},
-					cosignDeliveries: () =>
-						syncCosignDeliveries.execute(ctx, { messageboxUrl }),
+					cosignDeliveries: async () =>
+						syncResolvedInboxes(
+							await messageboxes(),
+							"cosign",
+							(messageboxUrl) =>
+								syncCosignDeliveries.execute(ctx, { messageboxUrl }),
+						),
 					handleInbox: async () => {
 						// On a 1Color chain the inbox waits for the color context; the
 						// next run after it is set reads the box.

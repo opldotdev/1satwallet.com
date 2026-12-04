@@ -12,20 +12,22 @@ import {
 	Transaction,
 	Utils,
 	type WalletInterface,
-	type WalletProtocol,
 } from "@bsv/sdk";
-import { type Chain, endpointsOf } from "@/lib/chain-endpoints";
+import type { Chain } from "@/lib/chain-endpoints";
 import { reportDiagnostic } from "@/lib/runtime-diagnostics";
 import {
-	messageBoxClientFor,
-	messageboxHostName,
-} from "@/lib/wallet/peerpay-inbox";
+	ADVERTISEMENT_PROTOCOL,
+	readMessageboxAdvertisements,
+} from "./messagebox-advertisements";
+import { messageboxBaseUrl } from "./messagebox-url";
+import { messageBoxClientFor, networkPresetOf } from "./peerpay-inbox";
 
 /**
  * Wallet discovery: an `ls_messagebox` advertisement on the overlay that ties
  * this account's identity key to its own MessageBox host, so a wallet holding
- * only the identity key finds where to deliver PeerPay
- * (`MessageBoxClient.resolveHostForRecipient`). Turning it on mirrors
+ * only the identity key finds where to deliver PeerPay. The own host is the
+ * primary handle's messagebox (`accountMessageboxes`); an account with no
+ * handle has none, so it has nothing to advertise. Turning it on mirrors
  * `MessageBoxClient.anointHost`; turning it off is `revokeHostAdvertisement`.
  * Each is a small on-chain transaction, so they run only on a user's tap.
  *
@@ -76,10 +78,8 @@ export interface DiscoveryDeps {
 	/** The own MessageBox URL. */
 	ownHost: string;
 	lookup: (service: string, query: object) => Promise<LookupAnswer>;
-	client: Pick<
-		MessageBoxClient,
-		"queryAdvertisements" | "revokeHostAdvertisement"
-	>;
+	advertisements: (identityKey: string) => Promise<AdvertisementToken[]>;
+	client: Pick<MessageBoxClient, "revokeHostAdvertisement">;
 	/**
 	 * The wallet's own-box advertisements the overlay doesn't list: paid for
 	 * and refused, so they can be offered again for free. Throws when no
@@ -112,50 +112,22 @@ function logFailure(operation: string, detail: object, error: unknown) {
 	console.error(`[discovery] ${operation} failed`, { ...detail, error });
 }
 
-const namesHost = (token: AdvertisementToken, host: string) =>
-	messageboxHostName(token.host) === messageboxHostName(host);
-
-/**
- * The account's advertisements. Throws `DiscoveryError` when no overlay host
- * answered, so "off" is never shown for "couldn't check".
- */
+/** The account's verified advertisements, compared by full base URL. */
 export async function discoveryStatus(
 	deps: DiscoveryDeps,
 	identityKey: string,
 ): Promise<DiscoveryStatus> {
-	let listed: LookupAnswer;
 	try {
-		listed = await deps.lookup("ls_messagebox", { identityKey });
+		const own = messageboxBaseUrl(deps.ownHost);
+		const tokens = await deps.advertisements(identityKey);
+		return {
+			own: tokens.filter((t) => messageboxBaseUrl(t.host) === own),
+			other: tokens.filter((t) => messageboxBaseUrl(t.host) !== own),
+		};
 	} catch (error) {
 		logFailure("lookup", { identityKey }, error);
 		throw new DiscoveryError(DISCOVERY_MESSAGE.unchecked, { cause: error });
 	}
-	if (listed.outputs === 0) {
-		if (!listed.answered) {
-			logFailure(
-				"lookup",
-				{ identityKey },
-				new Error("No overlay host answered the advertisement lookup"),
-			);
-			throw new DiscoveryError(DISCOVERY_MESSAGE.unchecked);
-		}
-		return { own: [], other: [] };
-	}
-	const tokens = await deps.client.queryAdvertisements(identityKey);
-	if (tokens.length === 0) {
-		// Listed a moment ago, so an empty read here is the client's swallowed
-		// lookup failure, not "off".
-		logFailure(
-			"lookup",
-			{ identityKey, listed: listed.outputs },
-			new Error("Listed advertisements could not be read"),
-		);
-		throw new DiscoveryError(DISCOVERY_MESSAGE.unchecked);
-	}
-	return {
-		own: tokens.filter((t) => namesHost(t, deps.ownHost)),
-		other: tokens.filter((t) => !namesHost(t, deps.ownHost)),
-	};
 }
 
 /** What the overlay hosts answered a submission. */
@@ -270,6 +242,7 @@ export async function turnOnDiscovery(
 		advertisement = await deps.createAdvertisement();
 	} catch (error) {
 		logFailure("create", { host: deps.ownHost }, error);
+		if (error instanceof DiscoveryError) throw error;
 		throw new DiscoveryError(DISCOVERY_MESSAGE.failedOn, { cause: error });
 	}
 	if (await submitLogged(deps, advertisement, "new")) {
@@ -307,12 +280,8 @@ export async function turnOffDiscovery(
 	}
 }
 
-const networkPresetOf = (chain: Chain) =>
-	chain === "test" ? ("testnet" as const) : ("mainnet" as const);
-
 /** The wallet basket `anointHost` keeps advertisements in. */
 const ADVERTISEMENT_BASKET = "overlay advertisements";
-const ADVERTISEMENT_PROTOCOL: WalletProtocol = [1, "messagebox advertisement"];
 
 const outpointOf = (txid: string, outputIndex: number) =>
 	`${txid}.${outputIndex}`;
@@ -332,53 +301,76 @@ const advertisementOf = (transaction: Transaction): Advertisement => ({
 	fee: feeOf(transaction),
 });
 
-/** The identity key and host a PushDrop advertisement names, if it is one. */
-function advertisedBy(
-	transaction: Transaction,
-	outputIndex: number,
-): { identityKey: string; host: string } | null {
-	const script = transaction.outputs[outputIndex]?.lockingScript;
-	if (!script) return null;
-	try {
-		const [identityKey, host] = PushDrop.decode(script).fields;
-		if (!identityKey || !host) return null;
-		return {
-			identityKey: Utils.toHex(identityKey),
-			host: Utils.toUTF8(host),
-		};
-	} catch {
-		return null;
-	}
+/** Spendable MessageBox advertisements this wallet already knows about. */
+async function walletAdvertisements(
+	wallet: WalletInterface,
+	identityKey: string,
+) {
+	const basket = await wallet.listOutputs({
+		basket: ADVERTISEMENT_BASKET,
+		include: "entire transactions",
+		limit: 10_000,
+	});
+	const outputs = basket.outputs.filter((output) => output.spendable);
+	if (outputs.length === 0) return [];
+	if (!basket.BEEF)
+		throw new Error("The wallet omitted advertisement transactions");
+	const beef = Beef.fromBinary(basket.BEEF);
+	return outputs.flatMap((output) => {
+		const [txid, index] = output.outpoint.split(".");
+		const outputIndex = Number(index);
+		const transaction = beef.findAtomicTransaction(txid);
+		const script = transaction?.outputs[outputIndex]?.lockingScript;
+		if (!transaction || !script)
+			throw new Error(`Unreadable advertisement output ${output.outpoint}`);
+		const [key, host] = PushDrop.decode(script).fields;
+		if (!key || !host || Utils.toHex(key) !== identityKey) return [];
+		return [
+			{
+				host: messageboxBaseUrl(Utils.toUTF8(host)),
+				txid,
+				outputIndex,
+				lockingScript: script,
+				beef: transaction.toBEEF(),
+				transaction,
+			},
+		];
+	});
 }
 
 /**
  * Makes and broadcasts a new own-box advertisement, as `anointHost` does:
- * the account's listed advertisements this wallet can spend are spent in
+ * the account's spendable advertisements are spent in
  * the same transaction, so one box stays advertised.
  */
 async function createAdvertisement(
 	wallet: WalletInterface,
-	client: DiscoveryDeps["client"],
+	read: DiscoveryDeps["advertisements"],
 	ownHost: string,
 ): Promise<Advertisement> {
 	const { publicKey: identityKey } = await wallet.getPublicKey({
 		identityKey: true,
 	});
-	const listed = await client.queryAdvertisements(identityKey);
-	const basket = await wallet.listOutputs({
-		basket: ADVERTISEMENT_BASKET,
-		limit: 10_000,
-	});
+	const listed = await read(identityKey);
+	const toSpend = await walletAdvertisements(wallet, identityKey);
 	const spendable = new Set(
-		basket.outputs.filter((o) => o.spendable).map((o) => o.outpoint),
+		toSpend.map((token) => outpointOf(token.txid, token.outputIndex)),
 	);
-	const toSpend = listed.filter((t) =>
-		spendable.has(outpointOf(t.txid, t.outputIndex)),
-	);
+	if (
+		listed.some(
+			(token) =>
+				token.host !== ownHost &&
+				!spendable.has(outpointOf(token.txid, token.outputIndex)),
+		)
+	) {
+		throw new DiscoveryError(
+			"An older advertisement must be revoked from the wallet that created it before you can update discovery.",
+		);
+	}
 	const pushdrop = new PushDrop(wallet);
 	const script = await pushdrop.lock(
 		[Utils.toArray(identityKey, "hex"), Utils.toArray(ownHost, "utf8")],
-		ADVERTISEMENT_PROTOCOL,
+		[...ADVERTISEMENT_PROTOCOL],
 		"1",
 		"anyone",
 		true,
@@ -415,11 +407,12 @@ async function createAdvertisement(
 		const partial = Transaction.fromAtomicBEEF(created.signableTransaction.tx);
 		const spends: Record<number, { unlockingScript: string }> = {};
 		for (const [i, t] of toSpend.entries()) {
-			const sourceSatoshis =
-				Transaction.fromBEEF(t.beef).outputs[t.outputIndex]?.satoshis ?? 1;
+			const sourceSatoshis = t.transaction.outputs[t.outputIndex].satoshis;
+			if (sourceSatoshis === undefined)
+				throw new Error("Advertisement output has no amount");
 			const unlocking = await pushdrop
 				.unlock(
-					ADVERTISEMENT_PROTOCOL,
+					[...ADVERTISEMENT_PROTOCOL],
 					"1",
 					"anyone",
 					"all",
@@ -456,46 +449,22 @@ async function unlistedAdvertisements(
 	const { publicKey: identityKey } = await wallet.getPublicKey({
 		identityKey: true,
 	});
-	const { answer, progress } = await resolver.queryDetailed({
-		service: "ls_messagebox",
-		query: { identityKey },
-	});
-	if (progress.successfulHosts === 0) {
-		throw new Error("No overlay host answered the advertisement lookup");
-	}
-	const listed = new Set<string>();
-	if (answer.type === "output-list") {
-		for (const output of answer.outputs) {
-			try {
-				const txid = Transaction.fromBEEF(output.beef).id("hex");
-				listed.add(outpointOf(txid, output.outputIndex));
-			} catch {
-				// An output that can't be read can't be ours to match.
-			}
-		}
-	}
-	const basket = await wallet.listOutputs({
-		basket: ADVERTISEMENT_BASKET,
-		include: "entire transactions",
-		limit: 10_000,
-	});
-	if (!basket.BEEF) return [];
-	const beef = Beef.fromBinary(basket.BEEF);
-	const found: Advertisement[] = [];
-	for (const output of basket.outputs) {
-		if (!output.spendable || listed.has(output.outpoint)) continue;
-		const [txid, index] = output.outpoint.split(".");
-		const transaction = beef.findAtomicTransaction(txid);
-		if (!transaction) continue;
-		const named = advertisedBy(transaction, Number(index));
-		if (
-			named?.identityKey === identityKey &&
-			messageboxHostName(named.host) === messageboxHostName(ownHost)
-		) {
-			found.push(advertisementOf(transaction));
-		}
-	}
-	return found;
+	const [listed, local] = await Promise.all([
+		readMessageboxAdvertisements(resolver, identityKey),
+		walletAdvertisements(wallet, identityKey),
+	]);
+	// A retry can publish the same transaction. Replacing an older box
+	// requires a new transaction that spends the old outputs.
+	if ([...listed, ...local].some((token) => token.host !== ownHost)) return [];
+	const listedOutpoints = new Set(
+		listed.map((token) => outpointOf(token.txid, token.outputIndex)),
+	);
+	return local
+		.filter(
+			(token) =>
+				!listedOutpoints.has(outpointOf(token.txid, token.outputIndex)),
+		)
+		.map((token) => advertisementOf(token.transaction));
 }
 
 /** Offers a transaction to the topic's hosts, keeping each host's answer. */
@@ -535,21 +504,30 @@ async function submitAdvertisement(
 	};
 }
 
-/** Live deps for one account on its chain's own box. */
+/** Live deps for one account on its own box (its primary handle's messagebox). */
 export function liveDiscoveryDeps(
 	wallet: WalletInterface,
 	chain: Chain,
+	ownHost: string,
 ): DiscoveryDeps {
-	const ownHost = endpointsOf(chain).messagebox;
 	const networkPreset = networkPresetOf(chain);
 	const resolver = new LookupResolver({ networkPreset });
-	const client = messageBoxClientFor(wallet, chain, ownHost);
+	const advertisements = (identityKey: string) =>
+		readMessageboxAdvertisements(resolver, identityKey);
+	ownHost = messageboxBaseUrl(ownHost);
 	return {
 		ownHost,
-		client,
+		advertisements,
+		client: {
+			revokeHostAdvertisement: (token) =>
+				messageBoxClientFor(wallet, chain, ownHost).revokeHostAdvertisement(
+					token,
+				),
+		},
 		unlistedAdvertisements: () =>
 			unlistedAdvertisements(wallet, resolver, ownHost),
-		createAdvertisement: () => createAdvertisement(wallet, client, ownHost),
+		createAdvertisement: () =>
+			createAdvertisement(wallet, advertisements, ownHost),
 		submit: (transaction) =>
 			submitAdvertisement(transaction, resolver, networkPreset),
 		lookup: async (service, query) => {

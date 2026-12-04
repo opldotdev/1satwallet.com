@@ -60,9 +60,10 @@ Values without that prefix remain server-only.
 | `NEXT_PUBLIC_CONVEX_URL`            | Public endpoint        | CWI redirect store; separate Preview and Production deployments                                  |
 | `CWI_REDIRECT_SECRET`               | **Server secret**      | CWI redirect encryption; unique long random values for Preview and Production                    |
 
-`messagebox.1sat.app` is part of the wider 1Sat infrastructure, but this
-checkout does not currently read a message-box environment variable. Add one
-only when a shipped code path consumes it.
+No messagebox is configured, by environment variable or otherwise: each
+account's messageboxes come from resolving the BRC-169 handles it holds
+(`accountMessageboxes` in `lib/wallet/handles.ts`). An account with no handle
+has none.
 
 The historical Vercel inventory showed separate Preview and
 Production/`omega` Convex configuration, but one `CWI_REDIRECT_SECRET` entry
@@ -102,9 +103,9 @@ issues, commits, or screenshots.
 - Redirect initialization and token exchange reflect only syntactically valid
   HTTPS origins (or loopback HTTP in development), do not allow credentials,
   and require the request origin to exactly match `redirect_uri`.
-- The declared production 1Sat network endpoints use HTTPS: `api.1sat.app`,
-  `wallet.1sat.app`, and `messagebox.1sat.app`. This checkout currently consumes
-  the first two; message-box integration is not yet a website runtime path.
+- The declared production 1Sat network endpoints use HTTPS: `api.1sat.app`
+  and `wallet.1sat.app`. Messageboxes are whatever the account's handles
+  resolve to (BRC-169 requires https).
   Public testnet routing is still blocked under OPL-3992, so the example
   testnet URL is not certified. The chosen Convex URL must be an HTTPS
   `*.convex.cloud` deployment. Service reachability and service-owned browser

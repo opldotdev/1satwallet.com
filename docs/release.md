@@ -168,8 +168,9 @@ only in the restricted evidence location approved by the release owner.
 - For every advertised capability, exercise only typed `@1sat/client` or
   `@1sat/actions` paths. For every absent capability, prove the UI disables the
   action without falling back to a legacy endpoint.
-- Validate `api.1sat.app`, `wallet.1sat.app`, `messagebox.1sat.app`, and the
-  target-specific Convex CWI store from the browser path that consumes them.
+- Validate `api.1sat.app`, `wallet.1sat.app`, the messagebox the test
+  account's handle resolves to, and the target-specific Convex CWI store from
+  the browser path that consumes them.
 - Treat the public testnet host as unavailable until OPL-3992 is resolved.
 - Confirm Preview has its own Convex deployment, deploy key, and
   `CWI_REDIRECT_SECRET`; do not print or download secret values into evidence.

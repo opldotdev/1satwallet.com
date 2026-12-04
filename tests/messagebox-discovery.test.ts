@@ -1,7 +1,19 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { AdvertisementToken } from "@bsv/message-box-client";
-import type { Transaction } from "@bsv/sdk";
+import {
+	LookupResolver,
+	PrivateKey,
+	ProtoWallet,
+	PushDrop,
+	Transaction,
+	Utils,
+} from "@bsv/sdk";
+import { sentStorageKey } from "@/components/wallet/wallet-discovery";
+import {
+	ADVERTISEMENT_PROTOCOL,
+	readMessageboxAdvertisements,
+} from "@/lib/wallet/messagebox-advertisements";
 import {
 	type Advertisement,
 	DISCOVERY_MESSAGE,
@@ -24,7 +36,7 @@ afterEach(() => {
 });
 
 const identityKey = `02${"a".repeat(64)}`;
-const OWN = "https://messagebox.1sat.app";
+const OWN = "https://box.primary.example/new";
 
 const token = (host: string, txid = "b".repeat(64)): AdvertisementToken =>
 	({
@@ -53,7 +65,7 @@ const refused: SubmitResult = {
 
 function fakeDeps(over: {
 	lookup?: Record<string, LookupAnswer | Error>;
-	tokens?: AdvertisementToken[];
+	tokens?: AdvertisementToken[] | Error;
 	unlisted?: Advertisement[] | Error;
 	create?: () => Promise<Advertisement>;
 	submit?: (txid: string) => Promise<SubmitResult>;
@@ -68,11 +80,12 @@ function fakeDeps(over: {
 			if (answer instanceof Error) throw answer;
 			return answer;
 		},
+		advertisements: async () => {
+			calls.push("query");
+			if (over.tokens instanceof Error) throw over.tokens;
+			return over.tokens ?? [];
+		},
 		client: {
-			queryAdvertisements: async () => {
-				calls.push("query");
-				return over.tokens ?? [];
-			},
 			revokeHostAdvertisement: async (t: AdvertisementToken) => {
 				calls.push(`revoke:${t.host}`);
 				return (over.revoke ?? (async () => ({ txid: "d".repeat(64) })))(t);
@@ -99,6 +112,61 @@ function fakeDeps(over: {
 const rejectsWith = (message: string) => (error: unknown) =>
 	error instanceof DiscoveryError && error.userMessage === message;
 
+describe("overlay advertisement reader", () => {
+	it("verifies signed advertisements and rejects malformed receipts the resolver omits", async () => {
+		const wallet = new ProtoWallet(PrivateKey.fromRandom());
+		const { publicKey } = await wallet.getPublicKey({ identityKey: true });
+		const script = await new PushDrop(wallet).lock(
+			[Utils.toArray(publicKey, "hex"), Utils.toArray(`${OWN}/`, "utf8")],
+			[...ADVERTISEMENT_PROTOCOL],
+			"1",
+			"anyone",
+			true,
+		);
+		const transaction = new Transaction();
+		transaction.addOutput({ lockingScript: script, satoshis: 1 });
+		const valid = { beef: transaction.toBEEF(), outputIndex: 0 };
+		let outputs = [valid];
+		let offline = false;
+		const resolver = new LookupResolver({
+			hostOverrides: { ls_messagebox: ["https://overlay.example"] },
+			facilitator: {
+				lookup: async () => {
+					if (offline) throw new Error("offline");
+					return { type: "output-list", outputs };
+				},
+			},
+		});
+		const [listed] = await readMessageboxAdvertisements(resolver, publicKey);
+		assert.equal(listed.host, OWN);
+		assert.equal(listed.txid, transaction.id("hex"));
+
+		outputs = [valid, { beef: [1, 2, 3], outputIndex: 0 }];
+		await assert.rejects(readMessageboxAdvertisements(resolver, publicKey));
+		outputs = [];
+		assert.deepEqual(
+			await readMessageboxAdvertisements(resolver, publicKey),
+			[],
+		);
+		offline = true;
+		await assert.rejects(
+			readMessageboxAdvertisements(resolver, publicKey),
+			/could not verify/,
+		);
+	});
+
+	it("scopes pending markers to canonical box URLs", () => {
+		assert.equal(
+			sentStorageKey("test", identityKey, OWN),
+			sentStorageKey("test", identityKey, `${OWN}/`),
+		);
+		assert.notEqual(
+			sentStorageKey("test", identityKey, OWN),
+			sentStorageKey("test", identityKey, "https://box.primary.example/old"),
+		);
+	});
+});
+
 describe("discovery status", () => {
 	it("is off only when an overlay host answered with nothing", async () => {
 		const { deps, calls } = fakeDeps({});
@@ -106,12 +174,12 @@ describe("discovery status", () => {
 			own: [],
 			other: [],
 		});
-		assert.deepEqual(calls, ["lookup:ls_messagebox"]);
+		assert.deepEqual(calls, ["query"]);
 	});
 
 	it("can't be checked when no overlay host answered", async () => {
 		const { deps } = fakeDeps({
-			lookup: { ls_messagebox: { outputs: 0, answered: false } },
+			tokens: new Error("No overlay host answered"),
 		});
 		await assert.rejects(
 			discoveryStatus(deps, identityKey),
@@ -121,7 +189,7 @@ describe("discovery status", () => {
 
 	it("can't be checked when the lookup throws", async () => {
 		const { deps } = fakeDeps({
-			lookup: { ls_messagebox: new Error("No competent hosts") },
+			tokens: new Error("No competent hosts"),
 		});
 		await assert.rejects(
 			discoveryStatus(deps, identityKey),
@@ -131,9 +199,8 @@ describe("discovery status", () => {
 
 	it("splits listed advertisements by the own box", async () => {
 		const own = token(`${OWN}/`);
-		const other = token("https://messagebox.bsvblockchain.tech");
+		const other = token("https://box.primary.example/old");
 		const { deps } = fakeDeps({
-			lookup: { ls_messagebox: { outputs: 2, answered: true } },
 			tokens: [own, other],
 		});
 		assert.deepEqual(await discoveryStatus(deps, identityKey), {
@@ -144,8 +211,7 @@ describe("discovery status", () => {
 
 	it("never reads listed-but-unread as off", async () => {
 		const { deps } = fakeDeps({
-			lookup: { ls_messagebox: { outputs: 1, answered: true } },
-			tokens: [],
+			tokens: new Error("Invalid advertisement signature"),
 		});
 		await assert.rejects(
 			discoveryStatus(deps, identityKey),

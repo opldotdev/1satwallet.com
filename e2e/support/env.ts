@@ -15,11 +15,11 @@ export const TESTNET_FAUCET_URL = endpointsOf("test").faucet;
 /** A URL's host; a bare domain (such as `handleDomain`) is already one. */
 const hostOf = (url: string) => (url.includes("://") ? new URL(url).host : url);
 
-/** Mainnet backends a testnet account must never call. */
-export const MAINNET_ONLY_HOSTS = [
-	endpointsOf("main").storage,
-	endpointsOf("main").messagebox,
-].map(hostOf);
+/**
+ * Mainnet backends a testnet account must never call. Its messagebox is
+ * whatever its testnet handle resolves to, so no messagebox is listed here.
+ */
+export const MAINNET_ONLY_HOSTS = [endpointsOf("main").storage].map(hostOf);
 
 /** Testnet backends a mainnet visitor must never call. */
 export const TESTNET_HOSTS = Object.values(endpointsOf("test"))

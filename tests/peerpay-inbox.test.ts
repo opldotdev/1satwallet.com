@@ -12,14 +12,13 @@ import {
 	WERR_REVIEW_ACTIONS,
 } from "@bsv/sdk";
 import { sdk as toolbox } from "@bsv/wallet-toolbox-client";
-import { type Chain, messageboxReadHostsOf } from "@/lib/chain-endpoints";
+import type { Chain } from "@/lib/chain-endpoints";
 import {
 	type InboxSyncOutcome,
 	loadIncomingPayments,
 	saveInboxSync,
 } from "@/lib/wallet/incoming-payments";
 import {
-	combineInboxResults,
 	type InboxClient,
 	type InboxWallet,
 	MAX_WINDOWS,
@@ -28,12 +27,14 @@ import {
 	peerPayPaymentOf,
 	permanentRefusalOf,
 	RETRY_REASON,
+	syncAccountPeerPayInbox,
 	syncPeerPayInbox,
 	UNREADABLE_REASON,
 } from "@/lib/wallet/peerpay-inbox";
 
-const OWN = "https://messagebox.1sat.app";
-const EXTRA = "https://messagebox.bsvblockchain.tech";
+// An account's boxes, as its handles resolve them: own (primary) first.
+const OWN = "https://box.primary.example";
+const EXTRA = "https://box.second.example";
 const senderKey = PrivateKey.fromRandom();
 const sender = senderKey.toPublicKey().toString();
 const senderWallet = new ProtoWallet(senderKey);
@@ -173,11 +174,27 @@ async function sync(
 }
 
 describe("PeerPay inbox", () => {
-	it("reads the own box first, then the chain's extra read boxes", () => {
-		assert.deepEqual(messageboxReadHostsOf("main"), [OWN, EXTRA]);
-		assert.deepEqual(messageboxReadHostsOf("test"), [
-			"https://testnet.messagebox.1sat.app",
-		]);
+	it("reads nothing, and records nothing, for an account with no messagebox", async () => {
+		const wallet = {
+			getPublicKey: async () => {
+				throw new Error("not called without a box");
+			},
+			internalizeAction: async () => {
+				throw new Error("not called without a box");
+			},
+		} as unknown as WalletInterface;
+		const result = await syncAccountPeerPayInbox(
+			wallet,
+			"test",
+			recipientKey.toPublicKey().toString(),
+			[],
+		);
+		assert.deepEqual(result, {
+			processed: 0,
+			failed: 0,
+			leftByHost: new Map(),
+			unreachableHosts: [],
+		});
 	});
 
 	it("reads PeerPay tokens and leaves paymail messages to syncMessages", async () => {
@@ -214,7 +231,7 @@ describe("PeerPay inbox", () => {
 		assert.deepEqual(run.result, {
 			processed: 2,
 			failed: 0,
-			leftOnOwnHost: 0,
+			leftByHost: new Map(),
 			unreachableHosts: [],
 		});
 		assert.deepEqual(
@@ -248,7 +265,7 @@ describe("PeerPay inbox", () => {
 		);
 		assert.deepEqual(run.acknowledged, []);
 		assert.equal(run.result.failed, 1);
-		assert.equal(run.result.leftOnOwnHost, 1);
+		assert.equal(run.result.leftByHost.get(OWN), 1);
 		const [record] = run.outcome.updates;
 		assert.equal(record?.status, "failed");
 		assert.equal(record?.reason, RETRY_REASON.wallet);
@@ -261,11 +278,6 @@ describe("PeerPay inbox", () => {
 		assert.equal(detail.messageId, "own-1");
 		assert.equal(detail.sender, sender);
 		assert.match(String(detail.error), /storage unavailable: 503/);
-		// syncMessages fails the same leftover message: counted once.
-		assert.deepEqual(
-			combineInboxResults(run.result, { processed: 0, failed: 1 }),
-			{ processed: 0, failed: 1 },
-		);
 	});
 
 	it("treats a failed key lookup as retryable", async () => {
@@ -301,13 +313,9 @@ describe("PeerPay inbox", () => {
 			assert.equal(internalized.length, 0, msg.messageId);
 			assert.deepEqual(run.acknowledged, [], msg.messageId);
 			assert.equal(run.result.failed, 0, msg.messageId);
-			assert.equal(run.result.leftOnOwnHost, 1, msg.messageId);
+			assert.equal(run.result.leftByHost.get(OWN), 1, msg.messageId);
 			assert.equal(run.outcome.updates[0]?.status, "unreadable", msg.messageId);
 			assert.equal(run.outcome.updates[0]?.reason, reason, msg.messageId);
-			assert.deepEqual(
-				combineInboxResults(run.result, { processed: 0, failed: 1 }),
-				{ processed: 0, failed: 0 },
-			);
 		}
 	});
 
@@ -391,7 +399,7 @@ describe("PeerPay inbox", () => {
 		});
 		assert.equal(internalized.length, 1);
 		assert.deepEqual(run.acknowledged, [{ host: OWN, messageIds: ["late"] }]);
-		assert.equal(run.result.leftOnOwnHost, 0);
+		assert.equal(run.result.leftByHost.has(OWN), false);
 	});
 
 	it("keeps reading after a window cut short by a repeated message", async () => {
@@ -728,7 +736,7 @@ describe("PeerPay inbox", () => {
 		assert.deepEqual(run.acknowledged, [
 			{ host: EXTRA, messageIds: ["extra-1"] },
 		]);
-		assert.equal(run.result.leftOnOwnHost, 1);
+		assert.equal(run.result.leftByHost.get(OWN), 1);
 		assert.equal(feeLogs(run.logged), 1);
 		const again = await sync(boxes, wallet);
 		assert.deepEqual(again.acknowledged, [
@@ -752,16 +760,6 @@ describe("PeerPay inbox", () => {
 		);
 		assert.deepEqual(run.result.unreachableHosts, [OWN]);
 		assert.equal(run.result.failed, 1);
-	});
-
-	it("keeps the PeerPay result when the paymail sync threw", () => {
-		assert.deepEqual(
-			combineInboxResults(
-				{ processed: 2, failed: 0, leftOnOwnHost: 0, unreachableHosts: [] },
-				null,
-			),
-			{ processed: 2, failed: 1 },
-		);
 	});
 });
 

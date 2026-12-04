@@ -177,7 +177,7 @@ export class Browser {
 	 */
 	constructor(
 		private readonly secrets: readonly string[] = [],
-		private readonly budgetEnd = Number.POSITIVE_INFINITY,
+		public budgetEnd = Number.POSITIVE_INFINITY,
 	) {}
 
 	redact(text: string): string {
@@ -232,6 +232,17 @@ export class Browser {
 		return dropped > 0
 			? [`(${dropped} older lines not shown)`, ...shown]
 			: shown;
+	}
+
+	/** Bound the waits for a phase while retaining the session's overall budget. */
+	async withTimeBudget<T>(ms: number, run: () => Promise<T>): Promise<T> {
+		const previous = this.budgetEnd;
+		this.budgetEnd = Math.min(previous, Date.now() + ms);
+		try {
+			return await run();
+		} finally {
+			this.budgetEnd = previous;
+		}
 	}
 
 	/** Runs one command; throws with the CLI's own error when it fails. */

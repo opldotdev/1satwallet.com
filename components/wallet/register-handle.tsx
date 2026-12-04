@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Notice } from "@/components/ui/notice";
 import { Skeleton } from "@/components/ui/skeleton";
+import { accountMessageboxesQueryKey } from "@/hooks/use-account-messageboxes";
 import { useSound } from "@/hooks/use-sound";
 import { walletHandlesQueryKey } from "@/hooks/use-wallet-handles";
 import { endpointsOf } from "@/lib/chain-endpoints";
@@ -264,9 +265,14 @@ export function RegisterHandle() {
 			play("success");
 			// The handle list replaces this form once it refetches, so the
 			// form keeps its state until then rather than flashing back.
-			await queryClient.invalidateQueries({
-				queryKey: walletHandlesQueryKey(chain, identityKey),
-			});
+			await Promise.all([
+				queryClient.invalidateQueries({
+					queryKey: walletHandlesQueryKey(chain, identityKey),
+				}),
+				queryClient.invalidateQueries({
+					queryKey: accountMessageboxesQueryKey(chain, identityKey),
+				}),
+			]);
 			setName("");
 			setChecked(null);
 			setExisting(null);
