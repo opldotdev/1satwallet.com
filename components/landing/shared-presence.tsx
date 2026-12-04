@@ -15,6 +15,7 @@ import {
 import {
 	createContext,
 	type ReactNode,
+	type RefObject,
 	useCallback,
 	useContext,
 	useEffect,
@@ -160,7 +161,7 @@ function isCursorData(value: unknown): value is CursorData {
 }
 
 function copyChannelLink(channel: string) {
-	const link = floorChannelLink(window.location.href, channel);
+	const link = floorChannelLink(window.location.origin, channel);
 	void navigator.clipboard.writeText(link).then(
 		() =>
 			toast.success(
@@ -248,6 +249,7 @@ export function useLandingFloor(): LandingFloor {
 	const [attempt, setAttempt] = useState(0);
 	const [announced, setAnnounced] = useState<{
 		userId: string;
+		roomId: string;
 		wallet: unknown;
 		displayName: string | null;
 	} | null>(null);
@@ -262,24 +264,32 @@ export function useLandingFloor(): LandingFloor {
 	// react-doctor-disable-next-line react-hooks-js/set-state-in-effect -- the session id, the Leave flag and the saved wallet mode are read after hydration so server and client markup match.
 	useEffect(() => {
 		setSessionId(crypto.randomUUID());
-		// A channel in the link opens the floor in that channel, even after
-		// Leave; without one the tab keeps the channel it was in.
+		// A channel in the link opens the floor in that channel. After Leave it
+		// only picks the channel: Rejoin joins it, the link alone does not.
 		const linked = floorChannelFromSearch(window.location.search);
-		if (linked) {
-			writeFloorChannel(linked);
-			writeFloorLeft(false);
-			setChannel(linked);
-			setLeft(false);
-		} else {
-			setChannel(readFloorChannel());
-			setLeft(readFloorLeft());
-		}
+		if (linked) writeFloorChannel(linked);
+		setChannel(linked ?? readFloorChannel());
+		setLeft(readFloorLeft());
 		setSavedExternal(readSavedExternalWallet());
 		const timer = setTimeout(() => setResumeGrace(false), RESUME_GRACE_MS);
 		return () => clearTimeout(timer);
 	}, []);
 
+	// Back and Forward keep the floor mounted; a channel in the address they
+	// land on moves the floor there. An address without one keeps the channel.
+	useEffect(() => {
+		const follow = () => {
+			const linked = floorChannelFromSearch(window.location.search);
+			if (!linked) return;
+			writeFloorChannel(linked);
+			setChannel(linked);
+		};
+		window.addEventListener("popstate", follow);
+		return () => window.removeEventListener("popstate", follow);
+	}, []);
+
 	const convexConfigured = Boolean(process.env.NEXT_PUBLIC_CONVEX_URL);
+	const roomId = floorChannelRoomId(channel);
 	const userId = sessionId
 		? getPresenceUserId(identityKey, sessionId, chain)
 		: null;
@@ -327,6 +337,7 @@ export function useLandingFloor(): LandingFloor {
 					chain,
 					sessionId,
 					userId,
+					roomId,
 					...(publicProfile ? { publicProfile } : {}),
 					...(handleRef.current ? { handle: handleRef.current } : {}),
 				});
@@ -335,6 +346,7 @@ export function useLandingFloor(): LandingFloor {
 					setAnnounceError(null);
 					setAnnounced({
 						userId,
+						roomId,
 						wallet,
 						displayName: publicProfile?.displayName ?? null,
 					});
@@ -379,13 +391,17 @@ export function useLandingFloor(): LandingFloor {
 		canJoin,
 		chain,
 		hasContext,
+		roomId,
 		sessionId,
 		userId,
 		wallet,
 	]);
 
+	// Each channel is its own signed announcement: a new channel joins anew.
 	const isAnnounced =
-		announced?.wallet === wallet && announced.userId === userId;
+		announced?.wallet === wallet &&
+		announced.userId === userId &&
+		announced.roomId === roomId;
 	// An error belongs to the wallet and session that hit it; a new wallet or
 	// an unlock starts over at joining.
 	const currentError =
@@ -584,11 +600,13 @@ function ChannelDialog({
 	onOpenChange,
 	channel,
 	onJoin,
+	returnFocusTo,
 }: {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	channel: string;
 	onJoin: (channel: string) => void;
+	returnFocusTo: RefObject<HTMLButtonElement | null>;
 }) {
 	const [draft, setDraft] = useState("");
 	const name = draft ? normalizeFloorChannel(draft) : null;
@@ -600,7 +618,14 @@ function ChannelDialog({
 	};
 	return (
 		<SoundDialog onOpenChange={onOpenChange} open={open}>
-			<DialogContent className="sm:max-w-md">
+			<DialogContent
+				className="sm:max-w-md"
+				onCloseAutoFocus={(event) => {
+					// The Channel button opens this without being its trigger.
+					event.preventDefault();
+					returnFocusTo.current?.focus();
+				}}
+			>
 				<DialogHeader>
 					<DialogTitle>Floor channel</DialogTitle>
 					<DialogDescription>
@@ -711,6 +736,7 @@ function LiveFloor({
 	const { wallet, identityKey } = useWalletToolbox();
 	const [peersOpen, setPeersOpen] = useState(false);
 	const [channelOpen, setChannelOpen] = useState(false);
+	const channelButtonRef = useRef<HTMLButtonElement>(null);
 	const [confirming, setConfirming] = useState<PeerIdentity | null>(null);
 	const [requesting, setRequesting] = useState(false);
 
@@ -880,6 +906,7 @@ function LiveFloor({
 				</div>
 				<Button
 					aria-label="Change channel"
+					ref={channelButtonRef}
 					className="max-md:min-w-11 shrink-0"
 					onClick={() => setChannelOpen(true)}
 					size="sm"
@@ -982,6 +1009,7 @@ function LiveFloor({
 				channel={channel}
 				onJoin={onJoinChannel}
 				onOpenChange={setChannelOpen}
+				returnFocusTo={channelButtonRef}
 				open={channelOpen}
 			/>
 
@@ -1067,7 +1095,14 @@ export function SharedPresence({ floor }: { floor: LandingFloor }) {
 		return (
 			<FloorBar>
 				<p className="min-w-0 flex-1 text-left text-sm text-muted-foreground">
-					You left the floor. No one can see you.
+					{floor.channel === GENERAL_FLOOR_CHANNEL ? (
+						"You left the floor. No one can see you."
+					) : (
+						<>
+							You're off the floor. Rejoin to enter{" "}
+							<span className="font-mono">#{floor.channel}</span>.
+						</>
+					)}
 				</p>
 				<Button className="shrink-0" onClick={floor.rejoin} size="sm">
 					Rejoin

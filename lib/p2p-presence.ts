@@ -57,6 +57,12 @@ export interface PresenceAnnouncementPayload {
 	chain: PresenceChain;
 	sessionId: string;
 	userId: string;
+	/**
+	 * The floor room this session joins: general's or a named channel's.
+	 * Signed, so no one else can place the wallet in a room it didn't pick.
+	 * Announcements from before channels carry none and mean general.
+	 */
+	roomId?: string;
 	publicProfile?: PublicProfileClaim;
 	/**
 	 * The wallet's BRC-169 handle (`name@domain`), as the wallet claims it.
@@ -86,6 +92,8 @@ export interface PublicPresenceIdentity {
 }
 
 export interface StoredPresenceAnnouncement {
+	/** The room the wallet signed for; absent means general. */
+	roomId?: string;
 	identityKey: string;
 	chain: PresenceChain;
 	sessionId: string;
@@ -222,6 +230,16 @@ export function parseWalletPresenceUserId(userId: string): {
 	return { chain, identityKey, sessionId };
 }
 
+/** Whether a stored announcement was signed for this floor room. */
+export function isAnnouncedForRoom(
+	announcement: Pick<StoredPresenceAnnouncement, "roomId"> | null,
+	roomId: string,
+): boolean {
+	return Boolean(
+		announcement && (announcement.roomId ?? PRESENCE_ROOM_ID) === roomId,
+	);
+}
+
 export function isActiveWalletPresence(
 	userId: string,
 	announcement: StoredPresenceAnnouncement | null,
@@ -245,7 +263,7 @@ export function parsePresenceAnnouncementPayload(
 	const payload = object(value, "Invalid presence announcement");
 	exactKeys(
 		payload,
-		["chain", "sessionId", "userId", "publicProfile", "handle"],
+		["chain", "sessionId", "userId", "roomId", "publicProfile", "handle"],
 		"Invalid presence announcement",
 	);
 	if (payload.chain !== "main" && payload.chain !== "test") {
@@ -266,10 +284,17 @@ export function parsePresenceAnnouncementPayload(
 	if (userId !== expectedUserId) {
 		throw new Error("Presence identity does not match the command signer");
 	}
+	if (
+		payload.roomId !== undefined &&
+		(typeof payload.roomId !== "string" || !isFloorRoomId(payload.roomId))
+	) {
+		throw new Error("Invalid trading floor channel");
+	}
 	return {
 		chain: payload.chain,
 		sessionId,
 		userId,
+		...(payload.roomId === undefined ? {} : { roomId: payload.roomId }),
 		...(payload.publicProfile === undefined
 			? {}
 			: { publicProfile: parsePublicProfile(payload.publicProfile) }),

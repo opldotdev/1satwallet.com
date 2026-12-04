@@ -15,8 +15,11 @@ import {
 import {
 	floorChannelRoomId,
 	GENERAL_FLOOR_CHANNEL,
+	getWalletPresenceUserId,
+	isAnnouncedForRoom,
 	isFloorRoomId,
 	PRESENCE_ROOM_ID,
+	parsePresenceAnnouncementPayload,
 } from "../lib/p2p-presence";
 
 function memoryStorage() {
@@ -48,6 +51,41 @@ describe("trading floor channels", () => {
 		assert.equal(isFloorRoomId("other"), false);
 	});
 
+	it("binds a wallet's presence to the channel it signed for", () => {
+		const key = `02${"a".repeat(64)}`;
+		const sessionId = "11111111-1111-4111-8111-111111111111";
+		const base = {
+			chain: "main",
+			sessionId,
+			userId: getWalletPresenceUserId(key, "main", sessionId),
+		};
+		assert.equal(parsePresenceAnnouncementPayload(base, key).roomId, undefined);
+		assert.equal(
+			parsePresenceAnnouncementPayload(
+				{ ...base, roomId: "channel:desk-42" },
+				key,
+			).roomId,
+			"channel:desk-42",
+		);
+		for (const roomId of ["channel:general", "elsewhere", 7]) {
+			assert.throws(() =>
+				parsePresenceAnnouncementPayload({ ...base, roomId }, key),
+			);
+		}
+		// Before channels, an announcement meant general.
+		assert.equal(isAnnouncedForRoom({}, PRESENCE_ROOM_ID), true);
+		assert.equal(isAnnouncedForRoom({}, "channel:desk-42"), false);
+		assert.equal(
+			isAnnouncedForRoom({ roomId: "channel:desk-42" }, "channel:desk-42"),
+			true,
+		);
+		assert.equal(
+			isAnnouncedForRoom({ roomId: "channel:desk-42" }, PRESENCE_ROOM_ID),
+			false,
+		);
+		assert.equal(isAnnouncedForRoom(null, PRESENCE_ROOM_ID), false);
+	});
+
 	it("turns a typed name into a channel, or refuses it", () => {
 		assert.equal(normalizeFloorChannel("#My Desk"), "my-desk");
 		assert.equal(normalizeFloorChannel("  trade_room "), "trade-room");
@@ -72,9 +110,10 @@ describe("trading floor channels", () => {
 		assert.equal(floorChannelFromSearch("?floor=general"), "general");
 		assert.equal(floorChannelFromSearch("?floor=%3Cb%3E"), null);
 		assert.equal(floorChannelFromSearch("?tab=tokens"), null);
+		// Only the channel: never the query of the page it was copied from.
 		assert.equal(
-			floorChannelLink("https://1satwallet.com/wallet?tab=a#x", "desk-42"),
-			"https://1satwallet.com/wallet?tab=a&floor=desk-42",
+			floorChannelLink("https://1satwallet.com", "desk-42"),
+			"https://1satwallet.com/?floor=desk-42",
 		);
 	});
 

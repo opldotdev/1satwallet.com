@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import {
 	authenticatePresenceAnnouncement,
 	isActiveWalletPresence,
+	isAnnouncedForRoom,
 	isFloorRoomId,
 	PRESENCE_ROOM_ID,
 	publicPresenceIdentity,
@@ -42,6 +43,7 @@ function assertVisualPresenceInput(roomId: string, userId: string) {
 async function requireActiveWalletAnnouncement(
 	ctx: MutationCtx,
 	userId: string,
+	roomId: string,
 	now = Date.now(),
 ) {
 	const announcement = await ctx.db
@@ -50,6 +52,10 @@ async function requireActiveWalletAnnouncement(
 		.unique();
 	if (!isActiveWalletPresence(userId, announcement, now)) {
 		throw new Error("Connected presence requires a current wallet signature");
+	}
+	// The wallet signed the room it joins: no one else can put it in another.
+	if (!isAnnouncedForRoom(announcement, roomId)) {
+		throw new Error("The wallet did not sign in to this channel");
 	}
 }
 
@@ -89,7 +95,7 @@ export const announce = mutation({
 			)
 			.unique();
 		const record = {
-			roomId: ROOM_ID as "landing",
+			roomId: announcement.payload.roomId ?? ROOM_ID,
 			userId: announcement.payload.userId,
 			identityKey: announcement.identityKey,
 			chain: announcement.payload.chain,
@@ -155,7 +161,7 @@ export const heartbeat = mutation({
 		if (!sessionId || sessionId.length > 512) {
 			throw new Error("Invalid visual presence session");
 		}
-		await requireActiveWalletAnnouncement(ctx, userId);
+		await requireActiveWalletAnnouncement(ctx, userId, roomId);
 		const tokens = await presence.heartbeat(
 			ctx,
 			roomId,
@@ -210,6 +216,7 @@ export const floor = query({
 			.withIndex("by_userId", (q) => q.eq("userId", userId))
 			.unique();
 		if (!isActiveWalletPresence(userId, own, now)) return [];
+		if (!isAnnouncedForRoom(own, roomId)) return [];
 		const rooms = await presence.listUser(ctx, userId, true);
 		if (!rooms.some((room) => room.roomId === roomId)) return [];
 		const room = await ctx.db
@@ -261,7 +268,7 @@ export const updateCursor = mutation({
 	},
 	handler: async (ctx, { roomId, userId, data }) => {
 		assertVisualPresenceInput(roomId, userId);
-		await requireActiveWalletAnnouncement(ctx, userId);
+		await requireActiveWalletAnnouncement(ctx, userId, roomId);
 		if (
 			!Number.isFinite(data.x) ||
 			!Number.isFinite(data.y) ||

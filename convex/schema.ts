@@ -91,7 +91,8 @@ export default defineSchema({
 		.index("by_expiresAt", ["expiresAt"]),
 
 	p2pPresenceAnnouncements: defineTable({
-		roomId: v.literal("landing"),
+		// The room the wallet signed for: "landing" (general) or "channel:<name>".
+		roomId: v.string(),
 		userId: v.string(),
 		identityKey: v.string(),
 		chain: v.union(v.literal("main"), v.literal("test")),

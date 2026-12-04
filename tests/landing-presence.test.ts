@@ -260,7 +260,7 @@ describe("landing presence restoration", () => {
 			/cancelled = true;\s*if \(timer\) clearTimeout\(timer\)/,
 		);
 		assert.match(presence, /export function useLandingFloor/);
-		assert.match(presence, /setAnnounced\(\{\s*userId,\s*wallet,/);
+		assert.match(presence, /setAnnounced\(\{\s*userId,\s*roomId,\s*wallet,/);
 		assert.match(presence, /announced\?\.wallet === wallet/);
 	});
 

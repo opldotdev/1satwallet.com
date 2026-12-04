@@ -187,11 +187,13 @@ export function floorChannelFromSearch(search: string): string | null {
 	return value === null ? null : normalizeFloorChannel(value);
 }
 
-/** The link that opens the floor in a channel on this page. */
-export function floorChannelLink(href: string, channel: string): string {
-	const url = new URL(href);
+/**
+ * The invite link: the site's home with only the channel, never the page it
+ * was copied from (its query can name a pending request).
+ */
+export function floorChannelLink(origin: string, channel: string): string {
+	const url = new URL("/", origin);
 	url.searchParams.set(FLOOR_CHANNEL_PARAM, channel);
-	url.hash = "";
 	return url.toString();
 }
 
