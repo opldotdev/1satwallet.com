@@ -627,11 +627,12 @@ function LiveFloor({
 
 	return (
 		<>
-			{/* Two layers at the same place. The drawing sits above everything on the page,
-			    dialogs (z-50) included, so a peer's cursor is never hidden under text or a
-			    control, and takes no clicks, so a peer can't park it over a button and take
-			    yours. The click target to request a trade stays below page content (z-30),
-			    above the logo and tagline (z-20), so it is clickable only where nothing else is. */}
+			{/* Two layers at the same place. The drawing sits above every page layer (z-45, over
+			    the wallet content and hero buttons at z-40), so a peer's cursor is never hidden
+			    under text or a control; it stays below dialogs and sheets (z-50), so a peer's
+			    name can't pose as part of a confirmation. It takes no clicks, so a peer can't
+			    park it over a button and take yours. The click target to request a trade stays
+			    below page content (z-30), above the logo and tagline (z-20). */}
 			<div
 				ref={containerRef}
 				className="absolute inset-0 z-30 overflow-hidden pointer-events-none"
@@ -658,7 +659,7 @@ function LiveFloor({
 			</div>
 			<div
 				aria-hidden="true"
-				className="absolute inset-0 z-[60] overflow-hidden pointer-events-none"
+				className="absolute inset-0 z-[45] overflow-hidden pointer-events-none"
 				data-testid="peer-cursor-art"
 			>
 				{cursors.map(({ peer, name, color, left, top, avatarUrl }) => (

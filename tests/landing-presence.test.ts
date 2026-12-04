@@ -269,9 +269,10 @@ describe("landing presence restoration", () => {
 		const hero = read("components/landing/hero.tsx");
 		const zOf = (source: string) =>
 			[...source.matchAll(/\bz-\[?(\d+)\]?/g)].map((match) => Number(match[1]));
-		const pageZ = [...zOf(frame), ...zOf(hero), 50]; // dialogs and sheets: z-50
+		const pageZ = [...zOf(frame), ...zOf(hero)];
 
-		// The drawing: above every page layer and dialog, inert, with no controls in it.
+		// The drawing: above every page layer, below dialogs and sheets (z-50) so a peer's
+		// name can't pose as part of one; inert, with no controls in it.
 		const art = presence.match(
 			/<div\s+aria-hidden="true"\s+className="([^"]*)"\s+data-testid="peer-cursor-art"\s*>([\s\S]*?)\n\t\t\t<\/div>/,
 		);
@@ -281,6 +282,7 @@ describe("landing presence restoration", () => {
 		for (const z of pageZ) {
 			assert.ok(artZ > z, `cursor drawing z-${artZ} must be above z-${z}`);
 		}
+		assert.ok(artZ < 50, `cursor drawing z-${artZ} must stay below dialogs (z-50)`);
 		assert.match(artClass, /pointer-events-none/);
 		assert.doesNotMatch(
 			artBody,
