@@ -262,4 +262,44 @@ describe("landing presence restoration", () => {
 		assert.match(presence, /setAnnounced\(\{\s*userId,\s*wallet,/);
 		assert.match(presence, /announced\?\.wallet === wallet/);
 	});
+
+	it("draws peer cursors on top, but never lets one take a click meant for the page", () => {
+		const presence = read("components/landing/shared-presence.tsx");
+		const frame = read("components/landing/floor-provider.tsx");
+		const hero = read("components/landing/hero.tsx");
+		const zOf = (source: string) =>
+			[...source.matchAll(/\bz-\[?(\d+)\]?/g)].map((match) => Number(match[1]));
+		const pageZ = [...zOf(frame), ...zOf(hero)];
+
+		// The drawing: above every page layer, below dialogs and sheets (z-50) so a peer's
+		// name can't pose as part of one; inert, with no controls in it.
+		const art = presence.match(
+			/<div\s+aria-hidden="true"\s+className="([^"]*)"\s+data-testid="peer-cursor-art"\s*>([\s\S]*?)\n\t\t\t<\/div>/,
+		);
+		assert.ok(art, "the cursor drawing has its own layer");
+		const [, artClass, artBody] = art;
+		const artZ = Number(artClass.match(/\bz-\[?(\d+)\]?/)?.[1]);
+		for (const z of pageZ) {
+			assert.ok(artZ > z, `cursor drawing z-${artZ} must be above z-${z}`);
+		}
+		assert.ok(
+			artZ < 50,
+			`cursor drawing z-${artZ} must stay below dialogs (z-50)`,
+		);
+		assert.match(artClass, /pointer-events-none/);
+		assert.doesNotMatch(
+			artBody,
+			/<button|onClick|pointer-events-auto|PeerContextMenu/,
+		);
+
+		// The click target: below wallet content, the hero's buttons and dialogs.
+		const hit = presence.match(
+			/ref=\{containerRef\}\s*className="[^"]*\bz-\[?(\d+)\]?/,
+		);
+		assert.ok(hit, "the click layer sets a z-index");
+		assert.ok(
+			Number(hit[1]) < 40,
+			`click layer z-${hit[1]} must be below page controls (z-40)`,
+		);
+	});
 });
