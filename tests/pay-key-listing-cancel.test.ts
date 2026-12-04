@@ -13,6 +13,7 @@ import {
 	type WalletOutput,
 } from "@bsv/sdk";
 import { IDBFactory } from "fake-indexeddb";
+import { Window } from "happy-dom";
 import {
 	beginMigrationRun,
 	endMigrationRun,
@@ -231,11 +232,21 @@ async function firstAttempt(deps: Parameters<typeof runFirstRunMigration>[0]) {
 
 describe("cancel listings and continue (first run)", () => {
 	const originalError = console.error;
+	const window = new Window();
+	let priorStorage: PropertyDescriptor | undefined;
 	beforeEach(() => {
 		console.error = () => undefined;
+		priorStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+		Object.defineProperty(globalThis, "localStorage", {
+			configurable: true,
+			value: window.localStorage,
+		});
 	});
 	afterEach(() => {
 		console.error = originalError;
+		if (priorStorage)
+			Object.defineProperty(globalThis, "localStorage", priorStorage);
+		else Reflect.deleteProperty(globalThis, "localStorage");
 	});
 
 	it("uses the installed SDK's cancelTokenListing for token listings", () => {

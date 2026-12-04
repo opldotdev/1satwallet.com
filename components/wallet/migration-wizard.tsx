@@ -64,6 +64,7 @@ import {
 	sweepScreenFor,
 	type WizardStepId,
 } from "@/lib/wallet/sweep-summary";
+import { tokensNeedingIndex } from "@/lib/wallet/token-indexing";
 import {
 	detectMigrationStatus,
 	type MigrationStatus,
@@ -826,6 +827,16 @@ export function MigrationWizard() {
 						destination="This wallet, upgraded to your identity key"
 						bsv20={bsv20Display}
 						onStepChange={setWizardStep}
+						tokenIndexing={{
+							context: toolbox.oneSatContext,
+							identityKey: auditIdentity,
+							tokens: tokensNeedingIndex(
+								assets.bsv21Tokens,
+								sweepResult?.leftBehind,
+								pendingTokens.read(),
+							),
+							onCheckAgain: retryFailed,
+						}}
 						auditRecord={audit.record}
 						auditSaveError={audit.saveError}
 					/>

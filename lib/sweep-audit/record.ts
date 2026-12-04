@@ -91,6 +91,17 @@ export interface ListingCancelCheckpoint {
 	tokenReturn?: PayKeyListing;
 }
 
+export interface SweepIndexingPayment {
+	tokenId: string;
+	outpoints: string[];
+	txid: string;
+	satoshis: number;
+	account: string;
+	payer?: "identity" | "legacy";
+	chain: SweepAuditInit["chain"];
+	status: "sent" | "uncertain" | "unfiled";
+}
+
 export interface SweepAuditRecord {
 	format: typeof SWEEP_AUDIT_FORMAT;
 	version: typeof SWEEP_AUDIT_VERSION;
@@ -120,6 +131,7 @@ export interface SweepAuditRecord {
 	 */
 	requests?: SweepRequest[];
 	listingCancels?: ListingCancelCheckpoint[];
+	indexingPayment?: SweepIndexingPayment;
 	cancelWalletKey?: string;
 	/** Listed legacy outputs whose listing was cancelled inside a sweep spend */
 	cancelledListings: string[];
@@ -405,6 +417,7 @@ const plural = (n: number, one: string, many = `${one}s`) =>
 
 /** "2 transactions, 3 left behind" */
 export function sweepAuditSummary(record: SweepAuditRecord): string {
+	if (record.indexingPayment) return "Token indexing payment";
 	const txs = sweepAuditTransactions(record).length;
 	const left = record.leftBehind.length;
 	return `${plural(txs, "transaction")}, ${left.toLocaleString("en-US")} left behind`;
@@ -453,6 +466,19 @@ export function sweepAuditReportText(
 		`Destination: ${record.destination}`,
 	);
 	if (record.failure) lines.push(`Stopped with: ${record.failure}`);
+
+	if (record.indexingPayment) {
+		const payment = record.indexingPayment;
+		section("Token indexing payment");
+		lines.push(
+			`- Token: ${payment.tokenId}`,
+			`- Transaction: ${payment.txid}`,
+			`- Amount: ${payment.satoshis} sats`,
+			`- Paying account: ${payment.account}`,
+			`- Broadcast: ${record.failure ? "not sent" : payment.status === "unfiled" ? "sent" : payment.status}`,
+		);
+		if (payment.status === "unfiled") lines.push("- Index filing: pending");
+	}
 
 	section("Sources");
 	for (const source of record.sources) {

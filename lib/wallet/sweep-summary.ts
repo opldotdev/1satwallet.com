@@ -113,7 +113,12 @@ export interface SweepSummary {
 	/** Tokens the sweep moves: validated BSV-21 and indexed BSV-20. */
 	tokens: SweepTokenLine[];
 	/** BSV-21 tokens not validated on the overlay: the sweep skips them. */
-	inactiveTokens: { key: string; ticker: string; outputCount: number }[];
+	inactiveTokens: {
+		key: string;
+		tokenId: string;
+		ticker: string;
+		outputCount: number;
+	}[];
 	/** BSV-20 outputs the sweep leaves at the old address. */
 	bsv20Unconfirmed: string[];
 	locked: string[];
@@ -180,6 +185,7 @@ export function buildSweepSummary(
 			.filter((t) => !t.isActive)
 			.map((t) => ({
 				key: `inactive:${t.tokenId}`,
+				tokenId: t.tokenId,
 				ticker: tokenTicker(t),
 				outputCount: t.outputs.length,
 			})),

@@ -23,6 +23,7 @@ import {
 	transferPayKeyWallet,
 	uniqueListings,
 } from "@/lib/wallet/pay-key-transfer";
+import { reconcileIndexingPayments } from "@/lib/wallet/token-indexing";
 
 /** A live BRC-100 wallet a migration step runs against. */
 export interface MigrationTarget {
@@ -734,6 +735,15 @@ async function firstRunSteps(
 	current: MigrationTarget,
 	done: FirstRunDone,
 ): Promise<MigrationRun> {
+	const identityPubKey = PrivateKey.fromWif(deps.identityWif)
+		.toPublicKey()
+		.toString();
+	const { publicKey: currentRoot } = await current.wallet.getPublicKey({
+		identityKey: true,
+	});
+	if (currentRoot !== identityPubKey) {
+		await reconcileIndexingPayments(current.oneSatContext);
+	}
 	const readListings = deps.readPayKeyListings ?? readPayKeyListings;
 	// Use current listing types and skip cached outpoints already spent.
 	const live =
@@ -768,12 +778,6 @@ async function firstRunSteps(
 			liveByOutpoint.delete(outpointKey(listing.outpoint));
 	}
 
-	const identityPubKey = PrivateKey.fromWif(deps.identityWif)
-		.toPublicKey()
-		.toString();
-	const { publicKey: currentRoot } = await current.wallet.getPublicKey({
-		identityKey: true,
-	});
 	// A wallet already rooted at the identity key holds nothing to move.
 	if (currentRoot !== identityPubKey) {
 		const payKeyCancels = planPayKeyCancels(

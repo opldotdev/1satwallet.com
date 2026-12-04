@@ -7,6 +7,7 @@ import type { OneSatServices } from "@1sat/client";
 import { ORDINALS_BASKET } from "@1sat/types";
 import { wifToHex } from "@1sat/utils";
 import { PrivateKey, type WalletInterface } from "@bsv/sdk";
+import { Window } from "happy-dom";
 import { emptySweepResult } from "@/lib/sweep-migration";
 import {
 	ListingCancelError,
@@ -101,11 +102,21 @@ describe("first-run migration re-root", () => {
 	// The failure paths log in full; keep test output (and Next's patched
 	// console in a full run) out of it.
 	const originalError = console.error;
+	const window = new Window();
+	let priorStorage: PropertyDescriptor | undefined;
 	beforeEach(() => {
 		console.error = () => undefined;
+		priorStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+		Object.defineProperty(globalThis, "localStorage", {
+			configurable: true,
+			value: window.localStorage,
+		});
 	});
 	afterEach(() => {
 		console.error = originalError;
+		if (priorStorage)
+			Object.defineProperty(globalThis, "localStorage", priorStorage);
+		else Reflect.deleteProperty(globalThis, "localStorage");
 	});
 
 	it("sweeps into the wallet initializeWallet returned, never the destroyed one", async () => {

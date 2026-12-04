@@ -70,6 +70,7 @@ import {
 	sweepScreenFor,
 	type WizardStepId,
 } from "@/lib/wallet/sweep-summary";
+import { tokensNeedingIndex } from "@/lib/wallet/token-indexing";
 import {
 	detectMigrationStatus,
 	type MigrationStatus,
@@ -276,6 +277,8 @@ export default function MigratePage() {
 	// scan still finds at the legacy addresses.
 	const sweepableLegacy = countSweepableLegacyAssets(assets);
 
+	const pendingReturnCount = pendingTokens.read().length;
+
 	// Transition from scan once the scan of the current legacy addresses has
 	// finished. Nothing is ever shown as "already migrated" before that.
 	useEffect(() => {
@@ -289,7 +292,7 @@ export default function MigratePage() {
 			scanned: assets.scanned,
 			loading: assets.loading,
 			balanceLoading: toolbox.isBalanceLoading,
-			sweepable: sweepableLegacy,
+			sweepable: sweepableLegacy + pendingReturnCount,
 			listings: listings.length,
 		});
 		if (decision === "wait") return;
@@ -307,6 +310,7 @@ export default function MigratePage() {
 		assets.loading,
 		assets.error,
 		sweepableLegacy,
+		pendingReturnCount,
 		listings.length,
 		toolbox.isBalanceLoading,
 	]);
@@ -315,13 +319,15 @@ export default function MigratePage() {
 	useEffect(() => {
 		if (phase !== "complete" || sweepResult) return;
 		if (assets.loading || !assets.scanned) return;
-		if (sweepableLegacy > 0 || listings.length > 0) setPhase("preview");
+		if (sweepableLegacy + pendingReturnCount > 0 || listings.length > 0)
+			setPhase("preview");
 	}, [
 		phase,
 		sweepResult,
 		assets.loading,
 		assets.scanned,
 		sweepableLegacy,
+		pendingReturnCount,
 		listings.length,
 	]);
 
@@ -941,6 +947,16 @@ export default function MigratePage() {
 			destination="This wallet (your identity key)"
 			bsv20={bsv20Display}
 			onStepChange={setWizardStep}
+			tokenIndexing={{
+				context: toolbox.oneSatContext,
+				identityKey: auditIdentity,
+				tokens: tokensNeedingIndex(
+					assets.bsv21Tokens,
+					sweepResult?.leftBehind,
+					pendingTokens.read(),
+				),
+				onCheckAgain: retryScan,
+			}}
 			auditRecord={audit.record}
 			auditSaveError={audit.saveError}
 		/>

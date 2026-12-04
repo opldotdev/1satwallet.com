@@ -161,7 +161,7 @@ export const ONE_COLOR_SCAN_MAX = 2000;
 const SCAN_MAX = ONE_COLOR_SCAN_MAX;
 
 /**
- * The wallet's actions newest first, at most `SCAN_MAX` of them.
+ * The wallet's actions newest first, up to `scan.maxActions` (default `SCAN_MAX`).
  * `listActions` answers in storage (insertion) order, oldest first, so the
  * total is probed and pages are read backwards from the end. Stop early by
  * leaving the loop. `scan.cut` is set when the cap ends the scan with older
@@ -169,14 +169,19 @@ const SCAN_MAX = ONE_COLOR_SCAN_MAX;
  */
 export async function* actionsNewestFirst(
 	wallet: Pick<WalletInterface, "listActions">,
-	include: Omit<ListActionsArgs, "labels" | "limit" | "offset">,
-	scan: { cut: boolean } = { cut: false },
+	include: Omit<ListActionsArgs, "labels" | "limit" | "offset"> & {
+		labels?: ListActionsArgs["labels"];
+	},
+	scan: { cut: boolean; maxActions?: number } = { cut: false },
 ): AsyncGenerator<WalletAction> {
-	const probe = await wallet.listActions({ labels: [], limit: 1, offset: 0 });
+	const labels = include.labels ?? [];
+	const probe = await wallet.listActions({ labels, limit: 1, offset: 0 });
 	let end = probe.totalActions;
 	let scanned = 0;
-	while (end > 0 && scanned < SCAN_MAX) {
-		const start = Math.max(0, end - SCAN_PAGE);
+	const maxActions = scan.maxActions ?? SCAN_MAX;
+	while (end > 0 && scanned < maxActions) {
+		const page = Math.min(SCAN_PAGE, maxActions - scanned);
+		const start = Math.max(0, end - page);
 		const { actions } = await wallet.listActions({
 			labels: [],
 			...include,

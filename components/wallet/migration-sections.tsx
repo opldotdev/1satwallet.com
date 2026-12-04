@@ -20,6 +20,10 @@ import { SweepStepLine } from "@/components/wallet/sweep/sweep-step-line";
 import { SweepStepReview } from "@/components/wallet/sweep/sweep-step-review";
 import { SweepStepStays } from "@/components/wallet/sweep/sweep-step-stays";
 import { SweepStepTokens } from "@/components/wallet/sweep/sweep-step-tokens";
+import {
+	SweepTokenIndexing,
+	type SweepTokenIndexingProps,
+} from "@/components/wallet/sweep/sweep-token-indexing";
 import { SweepWizard } from "@/components/wallet/sweep/sweep-wizard";
 import { SweepSupportReport } from "@/components/wallet/sweep-audit-view";
 import type { SweepAuditRecord } from "@/lib/sweep-audit/record";
@@ -104,6 +108,11 @@ export interface MigrationSweepFlowProps {
 	auditRecord?: SweepAuditRecord | null;
 	/** Why that record could not be saved in this browser, if it could not. */
 	auditSaveError?: string | null;
+	/**
+	 * Lets the person pay the token index for BSV-21 tokens it hasn't checked,
+	 * so the sweep can move them instead of waiting on them for good.
+	 */
+	tokenIndexing?: Omit<SweepTokenIndexingProps, "kind">;
 }
 
 const plural = (n: number, one: string, many = `${one}s`) =>
@@ -162,6 +171,9 @@ export function MigrationSweepFlow(props: MigrationSweepFlowProps) {
 	const selectedOrdinalCount = props.ordinals.filter((o) =>
 		props.selectedOrdinals.has(o.outpoint),
 	).length;
+	const indexing = props.tokenIndexing ? (
+		<SweepTokenIndexing {...props.tokenIndexing} kind="migration" />
+	) : null;
 	const rows = staysRows(summary);
 	const bsv20Line = bsv20StaysLine(summary.bsv20Unconfirmed.length);
 	const otherStays = staysCount(summary) - summary.bsv20Unconfirmed.length;
@@ -379,6 +391,7 @@ export function MigrationSweepFlow(props: MigrationSweepFlowProps) {
 					{props.sweepResult && outcome.rows.length > 0 && (
 						<SweepOutcome outcome={{ ...outcome, notes: [], remaining: 0 }} />
 					)}
+					{indexing}
 					{supportReport}
 				</>,
 			);
@@ -412,6 +425,7 @@ export function MigrationSweepFlow(props: MigrationSweepFlowProps) {
 			},
 			<>
 				<SweepOutcome outcome={outcome} stayLines={stayLines} />
+				{indexing}
 				{supportReport}
 			</>,
 		);
@@ -536,7 +550,8 @@ export function MigrationSweepFlow(props: MigrationSweepFlowProps) {
 			);
 		}
 		case "stays": {
-			const onlyListings = rows.every((r) => r.kind === "listings");
+			const onlyListings =
+				rows.length > 0 && rows.every((r) => r.kind === "listings");
 			return wizard(
 				{
 					...frame,
@@ -545,18 +560,21 @@ export function MigrationSweepFlow(props: MigrationSweepFlowProps) {
 						? "These listings are being retired. Cancelling returns each ordinal to your wallet."
 						: "Still yours, at your old address. This wallet keeps the keys.",
 				},
-				<SweepStepStays
-					rows={rows}
-					bsv20={props.bsv20}
-					listingsIncluded={selectedTypes.has("listings")}
-					onListingsIncludedChange={
-						canSweep ? (on) => setType("listings", on) : undefined
-					}
-					onCancelListingsOnly={
-						canSweep ? props.onCancelListingsOnly : undefined
-					}
-					cancelListingsOnlyLabel={cancelListingsOnlyLabel}
-				/>,
+				<>
+					<SweepStepStays
+						rows={rows}
+						bsv20={props.bsv20}
+						listingsIncluded={selectedTypes.has("listings")}
+						onListingsIncludedChange={
+							canSweep ? (on) => setType("listings", on) : undefined
+						}
+						onCancelListingsOnly={
+							canSweep ? props.onCancelListingsOnly : undefined
+						}
+						cancelListingsOnlyLabel={cancelListingsOnlyLabel}
+					/>
+					{indexing}
+				</>,
 			);
 		}
 		default:
@@ -571,15 +589,18 @@ export function MigrationSweepFlow(props: MigrationSweepFlowProps) {
 								? "Nothing to move. Upgrading still sets up your wallet's identity key."
 								: "Nothing is selected. Go back to include something.",
 				},
-				<SweepStepReview
-					lines={reviewLines(summary, selectedTypes, selectedOrdinalCount)}
-					itemCount={props.plannedTotal}
-					notes={stayNotes}
-					onJump={(target) => {
-						const to = steps.indexOf(target);
-						if (to >= 0) go(to);
-					}}
-				/>,
+				<>
+					<SweepStepReview
+						lines={reviewLines(summary, selectedTypes, selectedOrdinalCount)}
+						itemCount={props.plannedTotal}
+						notes={stayNotes}
+						onJump={(target) => {
+							const to = steps.indexOf(target);
+							if (to >= 0) go(to);
+						}}
+					/>
+					{!steps.includes("stays") && indexing}
+				</>,
 			);
 	}
 }
