@@ -282,7 +282,10 @@ describe("landing presence restoration", () => {
 		for (const z of pageZ) {
 			assert.ok(artZ > z, `cursor drawing z-${artZ} must be above z-${z}`);
 		}
-		assert.ok(artZ < 50, `cursor drawing z-${artZ} must stay below dialogs (z-50)`);
+		assert.ok(
+			artZ < 50,
+			`cursor drawing z-${artZ} must stay below dialogs (z-50)`,
+		);
 		assert.match(artClass, /pointer-events-none/);
 		assert.doesNotMatch(
 			artBody,
