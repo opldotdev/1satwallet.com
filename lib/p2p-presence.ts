@@ -3,8 +3,36 @@ import { HANDLE_NAME, shortIdentityKey } from "./display-name";
 import type { SignedP2PCommand } from "./p2p-auth";
 import { isIdentityKey, verifyP2PCommand } from "./p2p-auth";
 
+/** The general channel's room: every wallet on the floor that picked no channel. */
 export const PRESENCE_ROOM_ID = "landing";
 export const PRESENCE_ANNOUNCEMENT_REFRESH_MS = 60_000;
+
+/** The general channel's name, as the floor shows it and as a link carries it. */
+export const GENERAL_FLOOR_CHANNEL = "general";
+/** A named channel: 3 to 32 lowercase letters, digits and inner hyphens. */
+const FLOOR_CHANNEL_NAME = /^[a-z0-9](?:[a-z0-9-]{1,30})[a-z0-9]$/;
+const CHANNEL_ROOM_PREFIX = "channel:";
+
+export function isFloorChannelName(name: string): boolean {
+	return FLOOR_CHANNEL_NAME.test(name) && !name.includes("--");
+}
+
+/** A channel's presence room. General keeps the floor's original room. */
+export function floorChannelRoomId(channel: string): string {
+	if (channel === GENERAL_FLOOR_CHANNEL) return PRESENCE_ROOM_ID;
+	if (!isFloorChannelName(channel)) {
+		throw new Error("Invalid trading floor channel");
+	}
+	return `${CHANNEL_ROOM_PREFIX}${channel}`;
+}
+
+/** Whether a room id is the general room or a valid channel's room. */
+export function isFloorRoomId(roomId: string): boolean {
+	if (roomId === PRESENCE_ROOM_ID) return true;
+	if (!roomId.startsWith(CHANNEL_ROOM_PREFIX)) return false;
+	const name = roomId.slice(CHANNEL_ROOM_PREFIX.length);
+	return name !== GENERAL_FLOOR_CHANNEL && isFloorChannelName(name);
+}
 
 const UUID =
 	/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;

@@ -139,6 +139,7 @@ describe("landing presence restoration", () => {
 			"0.4.0",
 		);
 		assert.match(server, /const ROOM_ID = PRESENCE_ROOM_ID/);
+		assert.match(server, /isFloorRoomId/);
 		assert.match(server, /const HEARTBEAT_INTERVAL = 10_000/);
 		assert.match(server, /const WALLET_USER_ID/);
 		assert.doesNotMatch(server, /anon:/);

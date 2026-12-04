@@ -120,8 +120,9 @@ export default defineSchema({
 	// The presence room's read token, kept server-side so only the floor
 	// query uses it. The component hands the same token to every heartbeat
 	// and never rotates it, so clients get nothing from it.
+	// One row per channel: general's room ("landing") or "channel:<name>".
 	p2pFloorRooms: defineTable({
-		roomId: v.literal("landing"),
+		roomId: v.string(),
 		roomToken: v.string(),
 	}).index("by_roomId", ["roomId"]),
 
