@@ -456,6 +456,45 @@ type FloorEntry = {
 	identity?: PeerIdentity | null;
 };
 
+/** A peer's cursor: the arrow and a name tag. Drawn once in the top layer; the click
+ * target below repeats it, invisible, so it has the same size and shape. */
+function PeerCursorArt({
+	color,
+	name,
+	avatarUrl,
+}: {
+	color: string;
+	name: string;
+	avatarUrl: string | undefined;
+}) {
+	return (
+		<div className="relative">
+			<MousePointer2
+				className="size-6 -rotate-12 drop-shadow-lg"
+				fill="currentColor"
+				strokeWidth={1}
+			/>
+			{/* Every cursor color is a light or mid tone, so the
+			    label text is near-black for contrast. */}
+			<div
+				className="absolute top-6 left-6 inline-flex w-max max-w-48 items-center gap-1.5 rounded-full py-1 pr-2.5 pl-1 text-xs font-semibold leading-4 text-zinc-950 shadow-lg ring-1 ring-black/20"
+				style={{ backgroundColor: color }}
+			>
+				{avatarUrl ? (
+					<img
+						alt=""
+						className="size-4 shrink-0 rounded-full bg-black/10 object-cover"
+						src={avatarUrl}
+					/>
+				) : (
+					<span className="size-1" />
+				)}
+				<span className="min-w-0 truncate">{name}</span>
+			</div>
+		</div>
+	);
+}
+
 function LiveFloor({
 	userId,
 	selfName,
@@ -574,67 +613,63 @@ function LiveFloor({
 		setConfirming(peer);
 	};
 
+	const cursors = peers.map((peer, index) => {
+		const data = isCursorData(peer.data) ? peer.data : { x: 50, y: 50 };
+		return {
+			peer,
+			name: peerName(peer.identity),
+			color: CURSOR_COLORS[index % CURSOR_COLORS.length],
+			avatarUrl: peer.identity.profile?.avatarUrl,
+			left: `${Math.max(0, Math.min(100, data.x))}%`,
+			top: `${Math.max(0, Math.min(100, data.y))}%`,
+		};
+	});
+
 	return (
 		<>
-			{/* Above the logo and tagline (z-20) so a peer's cursor stays clickable there,
-			    below the hero's call-to-action (z-40); the layer itself lets clicks through. */}
+			{/* Two layers at the same place. The drawing sits above everything on the page,
+			    dialogs (z-50) included, so a peer's cursor is never hidden under text or a
+			    control, and takes no clicks, so a peer can't park it over a button and take
+			    yours. The click target to request a trade stays below page content (z-30),
+			    above the logo and tagline (z-20), so it is clickable only where nothing else is. */}
 			<div
 				ref={containerRef}
 				className="absolute inset-0 z-30 overflow-hidden pointer-events-none"
 			>
-				{peers.map((peer, index) => {
-					const data = isCursorData(peer.data) ? peer.data : { x: 50, y: 50 };
-					const color = CURSOR_COLORS[index % CURSOR_COLORS.length];
-					const name = peerName(peer.identity);
-					const avatarUrl = peer.identity.profile?.avatarUrl;
-					return (
-						<PeerContextMenu
-							displayName={name}
-							identityKey={peer.identity.identityKey}
-							key={peer.userId}
-							onTrade={() => askToTrade(peer.identity)}
+				{cursors.map(({ peer, name, color, left, top, avatarUrl }) => (
+					<PeerContextMenu
+						displayName={name}
+						identityKey={peer.identity.identityKey}
+						key={peer.userId}
+						onTrade={() => askToTrade(peer.identity)}
+					>
+						<button
+							aria-label={`Request a trade with ${name}`}
+							className="absolute hidden border-none bg-transparent p-0 opacity-0 pointer-events-auto md:block motion-safe:transition-[left,top] motion-safe:duration-100 motion-safe:ease-out [@media(pointer:coarse)]:hidden"
+							onClick={() => askToTrade(peer.identity)}
+							style={{ left, top, transform: "translate(-2px, -2px)" }}
+							title="Wallet signature verified"
+							type="button"
 						>
-							<button
-								aria-label={`Request a trade with ${name}`}
-								className="group absolute z-30 hidden border-none bg-transparent p-0 pointer-events-auto md:block motion-safe:transition-[left,top,transform] motion-safe:duration-100 motion-safe:ease-out hover:scale-110 [@media(pointer:coarse)]:hidden"
-								onClick={() => askToTrade(peer.identity)}
-								style={{
-									color,
-									left: `${Math.max(0, Math.min(100, data.x))}%`,
-									top: `${Math.max(0, Math.min(100, data.y))}%`,
-									transform: "translate(-2px, -2px)",
-								}}
-								title="Wallet signature verified"
-								type="button"
-							>
-								<div className="relative">
-									<MousePointer2
-										className="size-6 -rotate-12 drop-shadow-lg"
-										fill="currentColor"
-										strokeWidth={1}
-									/>
-									{/* Every cursor color is a light or mid tone, so the
-									    label text is near-black for contrast. */}
-									<div
-										className="absolute top-6 left-6 inline-flex w-max max-w-48 items-center gap-1.5 rounded-full py-1 pr-2.5 pl-1 text-xs font-semibold leading-4 text-zinc-950 shadow-lg ring-1 ring-black/20"
-										style={{ backgroundColor: color }}
-									>
-										{avatarUrl ? (
-											<img
-												alt=""
-												className="size-4 shrink-0 rounded-full bg-black/10 object-cover"
-												src={avatarUrl}
-											/>
-										) : (
-											<span className="size-1" />
-										)}
-										<span className="min-w-0 truncate">{name}</span>
-									</div>
-								</div>
-							</button>
-						</PeerContextMenu>
-					);
-				})}
+							<PeerCursorArt avatarUrl={avatarUrl} color={color} name={name} />
+						</button>
+					</PeerContextMenu>
+				))}
+			</div>
+			<div
+				aria-hidden="true"
+				className="absolute inset-0 z-[60] overflow-hidden pointer-events-none"
+				data-testid="peer-cursor-art"
+			>
+				{cursors.map(({ peer, name, color, left, top, avatarUrl }) => (
+					<div
+						className="absolute hidden md:block motion-safe:transition-[left,top] motion-safe:duration-100 motion-safe:ease-out [@media(pointer:coarse)]:hidden"
+						key={peer.userId}
+						style={{ color, left, top, transform: "translate(-2px, -2px)" }}
+					>
+						<PeerCursorArt avatarUrl={avatarUrl} color={color} name={name} />
+					</div>
+				))}
 			</div>
 
 			<FloorBar>

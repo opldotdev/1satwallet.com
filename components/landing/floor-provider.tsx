@@ -51,7 +51,7 @@ export function WalletFloorFrame({ children }: { children: ReactNode }) {
 			<FloorBarInline.Provider value={true}>
 				<SharedPresence floor={floor} />
 			</FloorBarInline.Provider>
-			{/* Above the peer cursors (z-30) so a cursor never takes a click. */}
+			{/* Below the peer cursors, which stay on top of everything. */}
 			<div className="relative z-40 flex min-h-0 flex-1 flex-col">
 				{children}
 			</div>
