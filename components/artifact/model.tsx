@@ -1,6 +1,12 @@
 "use client";
 
-import { Html, OrbitControls, useGLTF } from "@react-three/drei";
+import {
+	Bounds,
+	Center,
+	Html,
+	OrbitControls,
+	useGLTF,
+} from "@react-three/drei";
 import { Canvas } from "@react-three/fiber";
 import { Loader2 } from "lucide-react";
 import { Suspense, useState } from "react";
@@ -42,7 +48,13 @@ const ModelArtifact = ({ src, className }: ModelArtifactProps) => {
 						</Html>
 					}
 				>
-					<Model src={src} />
+					{/* Bounds frames the model in the view whatever its own size
+					and origin, so it sits centered and whole. */}
+					<Bounds fit clip observe margin={1.2}>
+						<Center>
+							<Model src={src} />
+						</Center>
+					</Bounds>
 				</Suspense>
 				{/* no Environment preset — it fetches an HDR from a third-party
 				CDN at runtime and throws when unreachable */}

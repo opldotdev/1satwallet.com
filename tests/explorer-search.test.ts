@@ -202,7 +202,8 @@ describe("typed explorer search", () => {
 		assert.match(sources[2], /stackContentUrl/);
 		assert.doesNotMatch(sources[2], /\/content\//);
 		assert.match(sources[4], /fetchStackCapabilities/);
-		assert.match(sources[4], /ORDFS is unavailable/);
+		assert.match(sources[4], /available\.has\("ordfs"\) \?/);
+		assert.match(sources[4], /Preview unavailable right now/);
 		assert.match(read("app/(main)/search/loading.tsx"), /role="status"/);
 		assert.match(
 			read("app/(main)/outpoint/[outpoint]/loading.tsx"),
