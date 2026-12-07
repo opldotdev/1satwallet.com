@@ -3,8 +3,36 @@ import { HANDLE_NAME, shortIdentityKey } from "./display-name";
 import type { SignedP2PCommand } from "./p2p-auth";
 import { isIdentityKey, verifyP2PCommand } from "./p2p-auth";
 
+/** The general channel's room: every wallet on the floor that picked no channel. */
 export const PRESENCE_ROOM_ID = "landing";
 export const PRESENCE_ANNOUNCEMENT_REFRESH_MS = 60_000;
+
+/** The general channel's name, as the floor shows it and as a link carries it. */
+export const GENERAL_FLOOR_CHANNEL = "general";
+/** A named channel: 3 to 32 lowercase letters, digits and inner hyphens. */
+const FLOOR_CHANNEL_NAME = /^[a-z0-9](?:[a-z0-9-]{1,30})[a-z0-9]$/;
+const CHANNEL_ROOM_PREFIX = "channel:";
+
+export function isFloorChannelName(name: string): boolean {
+	return FLOOR_CHANNEL_NAME.test(name) && !name.includes("--");
+}
+
+/** A channel's presence room. General keeps the floor's original room. */
+export function floorChannelRoomId(channel: string): string {
+	if (channel === GENERAL_FLOOR_CHANNEL) return PRESENCE_ROOM_ID;
+	if (!isFloorChannelName(channel)) {
+		throw new Error("Invalid trading floor channel");
+	}
+	return `${CHANNEL_ROOM_PREFIX}${channel}`;
+}
+
+/** Whether a room id is the general room or a valid channel's room. */
+export function isFloorRoomId(roomId: string): boolean {
+	if (roomId === PRESENCE_ROOM_ID) return true;
+	if (!roomId.startsWith(CHANNEL_ROOM_PREFIX)) return false;
+	const name = roomId.slice(CHANNEL_ROOM_PREFIX.length);
+	return name !== GENERAL_FLOOR_CHANNEL && isFloorChannelName(name);
+}
 
 const UUID =
 	/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -29,6 +57,12 @@ export interface PresenceAnnouncementPayload {
 	chain: PresenceChain;
 	sessionId: string;
 	userId: string;
+	/**
+	 * The floor room this session joins: general's or a named channel's.
+	 * Signed, so no one else can place the wallet in a room it didn't pick.
+	 * Announcements from before channels carry none and mean general.
+	 */
+	roomId?: string;
 	publicProfile?: PublicProfileClaim;
 	/**
 	 * The wallet's BRC-169 handle (`name@domain`), as the wallet claims it.
@@ -58,6 +92,8 @@ export interface PublicPresenceIdentity {
 }
 
 export interface StoredPresenceAnnouncement {
+	/** The room the wallet signed for; absent means general. */
+	roomId?: string;
 	identityKey: string;
 	chain: PresenceChain;
 	sessionId: string;
@@ -194,6 +230,16 @@ export function parseWalletPresenceUserId(userId: string): {
 	return { chain, identityKey, sessionId };
 }
 
+/** Whether a stored announcement was signed for this floor room. */
+export function isAnnouncedForRoom(
+	announcement: Pick<StoredPresenceAnnouncement, "roomId"> | null,
+	roomId: string,
+): boolean {
+	return Boolean(
+		announcement && (announcement.roomId ?? PRESENCE_ROOM_ID) === roomId,
+	);
+}
+
 export function isActiveWalletPresence(
 	userId: string,
 	announcement: StoredPresenceAnnouncement | null,
@@ -217,7 +263,7 @@ export function parsePresenceAnnouncementPayload(
 	const payload = object(value, "Invalid presence announcement");
 	exactKeys(
 		payload,
-		["chain", "sessionId", "userId", "publicProfile", "handle"],
+		["chain", "sessionId", "userId", "roomId", "publicProfile", "handle"],
 		"Invalid presence announcement",
 	);
 	if (payload.chain !== "main" && payload.chain !== "test") {
@@ -238,10 +284,17 @@ export function parsePresenceAnnouncementPayload(
 	if (userId !== expectedUserId) {
 		throw new Error("Presence identity does not match the command signer");
 	}
+	if (
+		payload.roomId !== undefined &&
+		(typeof payload.roomId !== "string" || !isFloorRoomId(payload.roomId))
+	) {
+		throw new Error("Invalid trading floor channel");
+	}
 	return {
 		chain: payload.chain,
 		sessionId,
 		userId,
+		...(payload.roomId === undefined ? {} : { roomId: payload.roomId }),
 		...(payload.publicProfile === undefined
 			? {}
 			: { publicProfile: parsePublicProfile(payload.publicProfile) }),

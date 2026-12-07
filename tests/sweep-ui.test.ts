@@ -68,10 +68,21 @@ describe("sweep components", () => {
 		assert.doesNotMatch(flow, /@\/providers\/|@\/lib\/hooks\//);
 	});
 
-	it("show txids and outpoints only in the Details sheet", () => {
+	it("keep sweep transaction IDs in Details, except for payment issues", () => {
 		for (const f of sweepFiles.filter((f) => f !== "sweep-details.tsx")) {
 			// An outpoint may key a row; it is never rendered as text.
-			assert.doesNotMatch(src(f), /txid/i, f);
+			const source = src(f);
+			const uncertainPayment = `Payment may have been sent. Transaction ID \${payment.txid}.`;
+			const unfiledPayment = `The payment was sent, but could not be filed with the token index. Transaction ID \${payment.txid}.`;
+			if (f === "sweep-token-indexing.tsx") {
+				assert.ok(source.includes(uncertainPayment));
+				assert.ok(source.includes(unfiledPayment));
+			}
+			assert.doesNotMatch(
+				source.replace(uncertainPayment, "").replace(unfiledPayment, ""),
+				/txid/i,
+				f,
+			);
 			assert.doesNotMatch(src(f), />\s*\{[\w.]*outpoints?\}/, f);
 		}
 		for (const host of [page, wizard, flow]) {

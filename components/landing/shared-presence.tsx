@@ -5,6 +5,8 @@ import { useMutation, useQuery } from "convex/react";
 import {
 	ArrowRightLeft,
 	Copy,
+	Hash,
+	Link2,
 	LogOut,
 	MousePointer2,
 	RefreshCw,
@@ -13,6 +15,7 @@ import {
 import {
 	createContext,
 	type ReactNode,
+	type RefObject,
 	useCallback,
 	useContext,
 	useEffect,
@@ -29,6 +32,7 @@ import {
 	ContextMenuSeparator,
 	ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import { Input } from "@/components/ui/input";
 import {
 	Sheet,
 	SheetContent,
@@ -47,6 +51,14 @@ import {
 	SoundAlertDialogCancel,
 } from "@/components/ui/sound-alert-dialog";
 import {
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+	SoundDialog,
+} from "@/components/ui/sound-dialog";
+import {
 	type PresenceClaim,
 	useDisplayNames,
 	useOwnHandle,
@@ -60,18 +72,27 @@ import {
 } from "@/lib/display-name";
 import { signP2PCommand } from "@/lib/p2p-auth";
 import {
+	FLOOR_CHANNEL_PARAM,
 	type FloorState,
+	floorChannelFromSearch,
+	floorChannelLink,
 	floorCountLabel,
 	floorPeers,
 	landingFloorState,
+	normalizeFloorChannel,
+	randomFloorChannel,
+	readFloorChannel,
 	readFloorLeft,
 	readSavedExternalWallet,
+	withoutFloorChannel,
+	writeFloorChannel,
 	writeFloorLeft,
 } from "@/lib/p2p-floor";
 import {
+	floorChannelRoomId,
+	GENERAL_FLOOR_CHANNEL,
 	getWalletPresenceUserId,
 	PRESENCE_ANNOUNCEMENT_REFRESH_MS,
-	PRESENCE_ROOM_ID,
 } from "@/lib/p2p-presence";
 import { publicProfileClaimFromWallet } from "@/lib/p2p-public-profile";
 import { reportFailure } from "@/lib/runtime-diagnostics";
@@ -95,7 +116,6 @@ interface PeerIdentity {
 	handle?: string;
 }
 
-const ROOM_ID = PRESENCE_ROOM_ID;
 const HEARTBEAT_INTERVAL = 10_000;
 /** How long the relay may take to record a signed announcement. */
 const ANNOUNCE_TIMEOUT_MS = 15_000;
@@ -140,6 +160,22 @@ function isCursorData(value: unknown): value is CursorData {
 	return Number.isFinite(data.x) && Number.isFinite(data.y);
 }
 
+function copyChannelLink(channel: string) {
+	const link = floorChannelLink(window.location.origin, channel);
+	void navigator.clipboard.writeText(link).then(
+		() =>
+			toast.success(
+				channel === GENERAL_FLOOR_CHANNEL
+					? "Floor link copied."
+					: `Link to #${channel} copied. Anyone with it can join.`,
+			),
+		(error) => {
+			console.warn("[p2p-floor] clipboard write failed", error);
+			toast.error("Could not copy the link.");
+		},
+	);
+}
+
 function copyIdentityKey(identityKey: string) {
 	void navigator.clipboard.writeText(identityKey).then(
 		() => toast.success("Identity key copied."),
@@ -180,6 +216,10 @@ export interface LandingFloor {
 	userId: string | null;
 	selfName: string | null;
 	chain: "main" | "test";
+	/** The channel this tab is in: "general" or a name the user picked. */
+	channel: string;
+	/** Moves this tab to a channel (and onto the floor, if it had left). */
+	joinChannel: (channel: string) => void;
 	leave: () => void;
 	rejoin: () => void;
 	retry: () => void;
@@ -205,9 +245,11 @@ export function useLandingFloor(): LandingFloor {
 	const announce = useMutation(api.presence.announce);
 	const [sessionId, setSessionId] = useState<string | null>(null);
 	const [left, setLeft] = useState(false);
+	const [channel, setChannel] = useState(GENERAL_FLOOR_CHANNEL);
 	const [attempt, setAttempt] = useState(0);
 	const [announced, setAnnounced] = useState<{
 		userId: string;
+		roomId: string;
 		wallet: unknown;
 		displayName: string | null;
 	} | null>(null);
@@ -222,13 +264,32 @@ export function useLandingFloor(): LandingFloor {
 	// react-doctor-disable-next-line react-hooks-js/set-state-in-effect -- the session id, the Leave flag and the saved wallet mode are read after hydration so server and client markup match.
 	useEffect(() => {
 		setSessionId(crypto.randomUUID());
+		// A channel in the link opens the floor in that channel. After Leave it
+		// only picks the channel: Rejoin joins it, the link alone does not.
+		const linked = floorChannelFromSearch(window.location.search);
+		if (linked) writeFloorChannel(linked);
+		setChannel(linked ?? readFloorChannel());
 		setLeft(readFloorLeft());
 		setSavedExternal(readSavedExternalWallet());
 		const timer = setTimeout(() => setResumeGrace(false), RESUME_GRACE_MS);
 		return () => clearTimeout(timer);
 	}, []);
 
+	// Back and Forward keep the floor mounted; a channel in the address they
+	// land on moves the floor there. An address without one keeps the channel.
+	useEffect(() => {
+		const follow = () => {
+			const linked = floorChannelFromSearch(window.location.search);
+			if (!linked) return;
+			writeFloorChannel(linked);
+			setChannel(linked);
+		};
+		window.addEventListener("popstate", follow);
+		return () => window.removeEventListener("popstate", follow);
+	}, []);
+
 	const convexConfigured = Boolean(process.env.NEXT_PUBLIC_CONVEX_URL);
+	const roomId = floorChannelRoomId(channel);
 	const userId = sessionId
 		? getPresenceUserId(identityKey, sessionId, chain)
 		: null;
@@ -276,6 +337,7 @@ export function useLandingFloor(): LandingFloor {
 					chain,
 					sessionId,
 					userId,
+					roomId,
 					...(publicProfile ? { publicProfile } : {}),
 					...(handleRef.current ? { handle: handleRef.current } : {}),
 				});
@@ -284,6 +346,7 @@ export function useLandingFloor(): LandingFloor {
 					setAnnounceError(null);
 					setAnnounced({
 						userId,
+						roomId,
 						wallet,
 						displayName: publicProfile?.displayName ?? null,
 					});
@@ -328,13 +391,17 @@ export function useLandingFloor(): LandingFloor {
 		canJoin,
 		chain,
 		hasContext,
+		roomId,
 		sessionId,
 		userId,
 		wallet,
 	]);
 
+	// Each channel is its own signed announcement: a new channel joins anew.
 	const isAnnounced =
-		announced?.wallet === wallet && announced.userId === userId;
+		announced?.wallet === wallet &&
+		announced.userId === userId &&
+		announced.roomId === roomId;
 	// An error belongs to the wallet and session that hit it; a new wallet or
 	// an unlock starts over at joining.
 	const currentError =
@@ -374,10 +441,39 @@ export function useLandingFloor(): LandingFloor {
 					})
 				: null,
 		chain,
+		channel,
+		joinChannel: (next) => {
+			const name = normalizeFloorChannel(next);
+			if (!name) return;
+			writeFloorChannel(name);
+			writeFloorLeft(false);
+			setChannel(name);
+			setAnnounceError(null);
+			setLeft(false);
+			// The address names the channel, so it can be copied or reloaded.
+			const url = new URL(window.location.href);
+			if (name === GENERAL_FLOOR_CHANNEL) {
+				url.searchParams.delete(FLOOR_CHANNEL_PARAM);
+			} else {
+				url.searchParams.set(FLOOR_CHANNEL_PARAM, name);
+			}
+			window.history.replaceState(
+				window.history.state,
+				"",
+				`${url.pathname}${url.search}${url.hash}`,
+			);
+		},
 		leave: () => {
 			writeFloorLeft(true);
+			writeFloorChannel(GENERAL_FLOOR_CHANNEL);
 			setLeft(true);
+			setChannel(GENERAL_FLOOR_CHANNEL);
 			setAnnounced(null);
+			// Leaving drops the channel from the address too.
+			const cleared = withoutFloorChannel(window.location.href);
+			if (cleared) {
+				window.history.replaceState(window.history.state, "", cleared);
+			}
 		},
 		rejoin: () => {
 			writeFloorLeft(false);
@@ -456,24 +552,182 @@ type FloorEntry = {
 	identity?: PeerIdentity | null;
 };
 
+/** A peer's cursor: the arrow and a name tag. Drawn once in the top layer; the click
+ * target below repeats it, invisible, so it has the same size and shape. */
+function PeerCursorArt({
+	color,
+	name,
+	avatarUrl,
+}: {
+	color: string;
+	name: string;
+	avatarUrl: string | undefined;
+}) {
+	return (
+		<div className="relative">
+			<MousePointer2
+				className="size-6 -rotate-12 drop-shadow-lg"
+				fill="currentColor"
+				strokeWidth={1}
+			/>
+			{/* Every cursor color is a light or mid tone, so the
+			    label text is near-black for contrast. */}
+			<div
+				className="absolute top-6 left-6 inline-flex w-max max-w-48 items-center gap-1.5 rounded-full py-1 pr-2.5 pl-1 text-xs font-semibold leading-4 text-zinc-950 shadow-lg ring-1 ring-black/20"
+				style={{ backgroundColor: color }}
+			>
+				{avatarUrl ? (
+					<img
+						alt=""
+						className="size-4 shrink-0 rounded-full bg-black/10 object-cover"
+						src={avatarUrl}
+					/>
+				) : (
+					<span className="size-1" />
+				)}
+				<span className="min-w-0 truncate">{name}</span>
+			</div>
+		</div>
+	);
+}
+
+/**
+ * Pick the floor's channel. General is everyone on the network; a named
+ * channel shows you only to people who join it by name or link.
+ */
+function ChannelDialog({
+	open,
+	onOpenChange,
+	channel,
+	onJoin,
+	returnFocusTo,
+}: {
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
+	channel: string;
+	onJoin: (channel: string) => void;
+	returnFocusTo: RefObject<HTMLButtonElement | null>;
+}) {
+	const [draft, setDraft] = useState("");
+	const name = draft ? normalizeFloorChannel(draft) : null;
+	const invalid = draft.length > 0 && !name;
+	const join = (next: string) => {
+		onJoin(next);
+		setDraft("");
+		onOpenChange(false);
+	};
+	return (
+		<SoundDialog onOpenChange={onOpenChange} open={open}>
+			<DialogContent
+				className="sm:max-w-md"
+				onCloseAutoFocus={(event) => {
+					// The Channel button opens this without being its trigger.
+					event.preventDefault();
+					returnFocusTo.current?.focus();
+				}}
+			>
+				<DialogHeader>
+					<DialogTitle>Floor channel</DialogTitle>
+					<DialogDescription>
+						You're in <span className="font-mono">#{channel}</span>. General
+						shows you to every wallet on your network. A named channel shows you
+						only to people who join it, so pick a name that's hard to guess and
+						share its link.
+					</DialogDescription>
+				</DialogHeader>
+				<form
+					className="flex flex-col gap-2"
+					onSubmit={(event) => {
+						event.preventDefault();
+						if (name && name !== channel) join(name);
+					}}
+				>
+					<label className="text-sm font-medium" htmlFor="floor-channel">
+						Channel name
+					</label>
+					<div className="flex gap-2">
+						<Input
+							aria-describedby="floor-channel-hint"
+							aria-invalid={invalid}
+							autoComplete="off"
+							id="floor-channel"
+							maxLength={40}
+							onChange={(event) => setDraft(event.target.value)}
+							placeholder="e.g. room-7f3a9c"
+							spellCheck={false}
+							value={draft}
+						/>
+						<Button
+							onClick={() => setDraft(randomFloorChannel())}
+							type="button"
+							variant="secondary"
+						>
+							Random
+						</Button>
+					</div>
+					<p
+						className={
+							invalid
+								? "text-xs text-destructive"
+								: "text-xs text-muted-foreground"
+						}
+						id="floor-channel-hint"
+					>
+						3 to 32 letters, numbers and hyphens.
+					</p>
+					<DialogFooter className="mt-2 gap-2 sm:justify-between">
+						<div className="flex gap-2">
+							<Button
+								onClick={() => copyChannelLink(channel)}
+								type="button"
+								variant="ghost"
+							>
+								<Link2 className="size-4" data-icon="inline-start" />
+								Copy link
+							</Button>
+							{channel !== GENERAL_FLOOR_CHANNEL ? (
+								<Button
+									onClick={() => join(GENERAL_FLOOR_CHANNEL)}
+									type="button"
+									variant="ghost"
+								>
+									Back to general
+								</Button>
+							) : null}
+						</div>
+						<Button disabled={!name || name === channel} type="submit">
+							Join channel
+						</Button>
+					</DialogFooter>
+				</form>
+			</DialogContent>
+		</SoundDialog>
+	);
+}
+
 function LiveFloor({
 	userId,
 	selfName,
 	chain,
+	channel,
+	onJoinChannel,
 	onLeave,
 }: {
 	userId: string;
 	selfName: string;
 	chain: "main" | "test";
+	channel: string;
+	onJoinChannel: (channel: string) => void;
 	onLeave: () => void;
 }) {
+	const roomId = floorChannelRoomId(channel);
 	const containerRef = useRef<HTMLDivElement>(null);
 	const lastUpdateRef = useRef(0);
 	const updateInFlightRef = useRef(false);
 	// The hook keeps this tab on the floor (heartbeats); the floor query reads
 	// who else is on it, for this wallet only.
-	usePresence(api.presence, ROOM_ID, userId, HEARTBEAT_INTERVAL);
-	const floorEntries = useQuery(api.presence.floor, { userId }) as
+	usePresence(api.presence, roomId, userId, HEARTBEAT_INTERVAL);
+	const floorEntries = useQuery(api.presence.floor, { userId, roomId }) as
 		| FloorEntry[]
 		| undefined;
 	const updateCursor = useMutation(api.presence.updateCursor);
@@ -481,6 +735,8 @@ function LiveFloor({
 	const { play } = useSound();
 	const { wallet, identityKey } = useWalletToolbox();
 	const [peersOpen, setPeersOpen] = useState(false);
+	const [channelOpen, setChannelOpen] = useState(false);
+	const channelButtonRef = useRef<HTMLButtonElement>(null);
 	const [confirming, setConfirming] = useState<PeerIdentity | null>(null);
 	const [requesting, setRequesting] = useState(false);
 
@@ -503,7 +759,7 @@ function LiveFloor({
 			);
 
 			updateInFlightRef.current = true;
-			void updateCursor({ roomId: ROOM_ID, userId, data: { x, y } })
+			void updateCursor({ roomId, userId, data: { x, y } })
 				.catch((error) => {
 					// Cursors are decoration; a dropped move is logged, not shown.
 					console.warn("[p2p-floor] cursor update failed", error);
@@ -512,7 +768,7 @@ function LiveFloor({
 					updateInFlightRef.current = false;
 				});
 		},
-		[updateCursor, userId],
+		[roomId, updateCursor, userId],
 	);
 
 	useEffect(() => {
@@ -574,67 +830,64 @@ function LiveFloor({
 		setConfirming(peer);
 	};
 
+	const cursors = peers.map((peer, index) => {
+		const data = isCursorData(peer.data) ? peer.data : { x: 50, y: 50 };
+		return {
+			peer,
+			name: peerName(peer.identity),
+			color: CURSOR_COLORS[index % CURSOR_COLORS.length],
+			avatarUrl: peer.identity.profile?.avatarUrl,
+			left: `${Math.max(0, Math.min(100, data.x))}%`,
+			top: `${Math.max(0, Math.min(100, data.y))}%`,
+		};
+	});
+
 	return (
 		<>
-			{/* Above the logo and tagline (z-20) so a peer's cursor stays clickable there,
-			    below the hero's call-to-action (z-40); the layer itself lets clicks through. */}
+			{/* Two layers at the same place. The drawing sits above every page layer (z-45, over
+			    the wallet content and hero buttons at z-40), so a peer's cursor is never hidden
+			    under text or a control; it stays below dialogs and sheets (z-50), so a peer's
+			    name can't pose as part of a confirmation. It takes no clicks, so a peer can't
+			    park it over a button and take yours. The click target to request a trade stays
+			    below page content (z-30), above the logo and tagline (z-20). */}
 			<div
 				ref={containerRef}
 				className="absolute inset-0 z-30 overflow-hidden pointer-events-none"
 			>
-				{peers.map((peer, index) => {
-					const data = isCursorData(peer.data) ? peer.data : { x: 50, y: 50 };
-					const color = CURSOR_COLORS[index % CURSOR_COLORS.length];
-					const name = peerName(peer.identity);
-					const avatarUrl = peer.identity.profile?.avatarUrl;
-					return (
-						<PeerContextMenu
-							displayName={name}
-							identityKey={peer.identity.identityKey}
-							key={peer.userId}
-							onTrade={() => askToTrade(peer.identity)}
+				{cursors.map(({ peer, name, color, left, top, avatarUrl }) => (
+					<PeerContextMenu
+						displayName={name}
+						identityKey={peer.identity.identityKey}
+						key={peer.userId}
+						onTrade={() => askToTrade(peer.identity)}
+					>
+						<button
+							aria-label={`Request a trade with ${name}`}
+							className="absolute hidden border-none bg-transparent p-0 opacity-0 pointer-events-auto md:block motion-safe:transition-[left,top] motion-safe:duration-100 motion-safe:ease-out [@media(pointer:coarse)]:hidden"
+							onClick={() => askToTrade(peer.identity)}
+							style={{ left, top, transform: "translate(-2px, -2px)" }}
+							title="Wallet signature verified"
+							type="button"
 						>
-							<button
-								aria-label={`Request a trade with ${name}`}
-								className="group absolute z-30 hidden border-none bg-transparent p-0 pointer-events-auto md:block motion-safe:transition-[left,top,transform] motion-safe:duration-100 motion-safe:ease-out hover:scale-110 [@media(pointer:coarse)]:hidden"
-								onClick={() => askToTrade(peer.identity)}
-								style={{
-									color,
-									left: `${Math.max(0, Math.min(100, data.x))}%`,
-									top: `${Math.max(0, Math.min(100, data.y))}%`,
-									transform: "translate(-2px, -2px)",
-								}}
-								title="Wallet signature verified"
-								type="button"
-							>
-								<div className="relative">
-									<MousePointer2
-										className="size-6 -rotate-12 drop-shadow-lg"
-										fill="currentColor"
-										strokeWidth={1}
-									/>
-									{/* Every cursor color is a light or mid tone, so the
-									    label text is near-black for contrast. */}
-									<div
-										className="absolute top-6 left-6 inline-flex w-max max-w-48 items-center gap-1.5 rounded-full py-1 pr-2.5 pl-1 text-xs font-semibold leading-4 text-zinc-950 shadow-lg ring-1 ring-black/20"
-										style={{ backgroundColor: color }}
-									>
-										{avatarUrl ? (
-											<img
-												alt=""
-												className="size-4 shrink-0 rounded-full bg-black/10 object-cover"
-												src={avatarUrl}
-											/>
-										) : (
-											<span className="size-1" />
-										)}
-										<span className="min-w-0 truncate">{name}</span>
-									</div>
-								</div>
-							</button>
-						</PeerContextMenu>
-					);
-				})}
+							<PeerCursorArt avatarUrl={avatarUrl} color={color} name={name} />
+						</button>
+					</PeerContextMenu>
+				))}
+			</div>
+			<div
+				aria-hidden="true"
+				className="absolute inset-0 z-[45] overflow-hidden pointer-events-none"
+				data-testid="peer-cursor-art"
+			>
+				{cursors.map(({ peer, name, color, left, top, avatarUrl }) => (
+					<div
+						className="absolute hidden md:block motion-safe:transition-[left,top] motion-safe:duration-100 motion-safe:ease-out [@media(pointer:coarse)]:hidden"
+						key={peer.userId}
+						style={{ color, left, top, transform: "translate(-2px, -2px)" }}
+					>
+						<PeerCursorArt avatarUrl={avatarUrl} color={color} name={name} />
+					</div>
+				))}
 			</div>
 
 			<FloorBar>
@@ -644,12 +897,24 @@ function LiveFloor({
 				</span>
 				<div className="min-w-0 flex-1 text-left">
 					<p className="truncate text-sm font-medium">
-						Live floor · {floorCountLabel(peers.length)}
+						<span className="font-mono">#{channel}</span> ·{" "}
+						{floorCountLabel(peers.length)}
 					</p>
 					<p className="truncate text-xs text-muted-foreground">
 						You're visible as <span className="font-mono">{selfName}</span>
 					</p>
 				</div>
+				<Button
+					aria-label="Change channel"
+					ref={channelButtonRef}
+					className="max-md:min-w-11 shrink-0"
+					onClick={() => setChannelOpen(true)}
+					size="sm"
+					variant="ghost"
+				>
+					<Hash className="size-4" />
+					<span className="hidden sm:inline">Channel</span>
+				</Button>
 				<Button
 					className="shrink-0"
 					onClick={() => setPeersOpen(true)}
@@ -679,8 +944,9 @@ function LiveFloor({
 					<SheetHeader>
 						<SheetTitle>On the floor</SheetTitle>
 						<SheetDescription>
-							Everyone here signed in with a wallet on the same network as you.
-							Pick someone to ask for a trade.
+							Everyone in <span className="font-mono">#{channel}</span> signed
+							in with a wallet on the same network as you. Pick someone to ask
+							for a trade.
 						</SheetDescription>
 					</SheetHeader>
 					<ul className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
@@ -739,6 +1005,14 @@ function LiveFloor({
 				</SheetContent>
 			</Sheet>
 
+			<ChannelDialog
+				channel={channel}
+				onJoin={onJoinChannel}
+				onOpenChange={setChannelOpen}
+				returnFocusTo={channelButtonRef}
+				open={channelOpen}
+			/>
+
 			<SoundAlertDialog
 				onOpenChange={(open) => {
 					if (!open && !requesting) setConfirming(null);
@@ -783,7 +1057,9 @@ export function SharedPresence({ floor }: { floor: LandingFloor }) {
 		return (
 			<LiveFloor
 				chain={floor.chain}
-				key={floor.userId}
+				channel={floor.channel}
+				key={`${floor.userId}:${floor.channel}`}
+				onJoinChannel={floor.joinChannel}
 				onLeave={floor.leave}
 				selfName={floor.selfName}
 				userId={floor.userId}
@@ -819,7 +1095,14 @@ export function SharedPresence({ floor }: { floor: LandingFloor }) {
 		return (
 			<FloorBar>
 				<p className="min-w-0 flex-1 text-left text-sm text-muted-foreground">
-					You left the floor. No one can see you.
+					{floor.channel === GENERAL_FLOOR_CHANNEL ? (
+						"You left the floor. No one can see you."
+					) : (
+						<>
+							You're off the floor. Rejoin to enter{" "}
+							<span className="font-mono">#{floor.channel}</span>.
+						</>
+					)}
 				</p>
 				<Button className="shrink-0" onClick={floor.rejoin} size="sm">
 					Rejoin

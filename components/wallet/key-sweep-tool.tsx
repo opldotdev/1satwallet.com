@@ -49,6 +49,7 @@ import {
 	type SweepInput,
 	unlockSweepBackup,
 } from "@/lib/wallet/sweep-keys";
+import { tokensNeedingIndex } from "@/lib/wallet/token-indexing";
 import {
 	backupRestoreErrorMessage,
 	classifyBackupRestoreError,
@@ -57,6 +58,7 @@ import {
 import { reportMigrationFailure } from "@/lib/wallet-migration";
 import { useWallet } from "@/providers/wallet-provider";
 import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
+import { SweepTokenIndexing } from "./sweep/sweep-token-indexing";
 
 type Phase = "input" | "review" | "sweeping" | "done";
 
@@ -392,6 +394,7 @@ export function KeySweepTool() {
 		setInputError(null);
 		setSweepError(null);
 		setProgress(null);
+		setRuns([]);
 		setShowAddresses(false);
 		setPhase("input");
 	};
@@ -670,9 +673,7 @@ export function KeySweepTool() {
 										name={token.symbol ?? token.tokenId.slice(0, 8)}
 										amount={formatAmount(token.totalAmount, token.decimals)}
 										note={
-											token.isActive
-												? undefined
-												: "Not validated on the token overlay: skipped"
+											token.isActive ? undefined : "Inactive on the token index"
 										}
 									/>
 								))}
@@ -797,6 +798,19 @@ export function KeySweepTool() {
 						/>
 					</CardContent>
 				</Card>
+			)}
+
+			{scanReady && (phase === "review" || phase === "done") && (
+				<SweepTokenIndexing
+					tokens={tokensNeedingIndex(
+						plan.sweepBsv21,
+						lastRun?.result.leftBehind,
+					)}
+					context={toolbox.oneSatContext}
+					identityKey={auditIdentity}
+					kind="key-sweep"
+					onCheckAgain={assets.rescan}
+				/>
 			)}
 
 			{phase !== "input" && (

@@ -4,6 +4,7 @@
  * connected and unlocked; then the wallet signs its presence and the floor
  * shows the peers on the same network.
  */
+import { GENERAL_FLOOR_CHANNEL, isFloorChannelName } from "@/lib/p2p-presence";
 import { WALLET_CONNECTION_MODE_KEY } from "@/lib/wallet-chain";
 import type { WalletConnectionStatus } from "@/lib/wallet-connection-status";
 
@@ -148,5 +149,89 @@ export function readSavedExternalWallet(): boolean {
 			error instanceof Error ? error.message : String(error),
 		);
 		return false;
+	}
+}
+
+/** The link parameter that names a channel and opens the floor in it. */
+export const FLOOR_CHANNEL_PARAM = "floor";
+/** The tab's channel, kept across reloads and page moves; Leave clears it. */
+export const FLOOR_CHANNEL_KEY = "1sat-floor-channel";
+
+/**
+ * A typed channel name as the floor keeps it: lowercase, spaces and
+ * underscores as hyphens. Returns null when it is not a valid name.
+ */
+export function normalizeFloorChannel(input: string): string | null {
+	const name = input
+		.toLowerCase()
+		.replace(/^#/, "")
+		.replace(/[\s_]+/g, "-")
+		.replace(/^-+|-+$/g, "");
+	if (name === GENERAL_FLOOR_CHANNEL) return name;
+	return isFloorChannelName(name) ? name : null;
+}
+
+/** A hard-to-guess channel name, for a room only invited people find. */
+export function randomFloorChannel(
+	bytes: Uint8Array = crypto.getRandomValues(new Uint8Array(6)),
+): string {
+	const suffix = Array.from(bytes, (byte) =>
+		byte.toString(16).padStart(2, "0"),
+	).join("");
+	return `room-${suffix}`;
+}
+
+/** The channel a link names, or null when it names none or an invalid one. */
+export function floorChannelFromSearch(search: string): string | null {
+	const value = new URLSearchParams(search).get(FLOOR_CHANNEL_PARAM);
+	return value === null ? null : normalizeFloorChannel(value);
+}
+
+/**
+ * The invite link: the site's home with only the channel, never the page it
+ * was copied from (its query can name a pending request).
+ */
+export function floorChannelLink(origin: string, channel: string): string {
+	const url = new URL("/", origin);
+	url.searchParams.set(FLOOR_CHANNEL_PARAM, channel);
+	return url.toString();
+}
+
+/** The same address without the channel parameter, or null when it has none. */
+export function withoutFloorChannel(href: string): string | null {
+	const url = new URL(href);
+	if (!url.searchParams.has(FLOOR_CHANNEL_PARAM)) return null;
+	url.searchParams.delete(FLOOR_CHANNEL_PARAM);
+	return `${url.pathname}${url.search}${url.hash}`;
+}
+
+export function readFloorChannel(
+	storage: SessionFlags | null = sessionFlags(),
+): string {
+	try {
+		const saved = storage?.getItem(FLOOR_CHANNEL_KEY);
+		return (saved && normalizeFloorChannel(saved)) || GENERAL_FLOOR_CHANNEL;
+	} catch (error) {
+		console.warn(
+			"[p2p-floor] could not read the floor channel",
+			error instanceof Error ? error.message : String(error),
+		);
+		return GENERAL_FLOOR_CHANNEL;
+	}
+}
+
+export function writeFloorChannel(
+	channel: string,
+	storage: SessionFlags | null = sessionFlags(),
+) {
+	try {
+		if (channel === GENERAL_FLOOR_CHANNEL)
+			storage?.removeItem(FLOOR_CHANNEL_KEY);
+		else storage?.setItem(FLOOR_CHANNEL_KEY, channel);
+	} catch (error) {
+		console.warn(
+			"[p2p-floor] could not save the floor channel",
+			error instanceof Error ? error.message : String(error),
+		);
 	}
 }
