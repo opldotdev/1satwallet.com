@@ -208,6 +208,12 @@ function CardView({ card }: { card: OutpointCard }) {
 					{card.action} {card.amount}
 				</p>
 			)}
+			{!card.confirmed && (
+				<p className="max-w-xs text-xs">
+					Not confirmed by the token index. The inscription alone doesn’t prove
+					an amount.
+				</p>
+			)}
 			{card.tokenId && (
 				<Link
 					href={`/market/bsv21/${card.tokenId}`}

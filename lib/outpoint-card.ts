@@ -1,6 +1,10 @@
 import { bsv21IconSrc } from "@/lib/bsv21-icon";
 import { reportFailureAs } from "@/lib/runtime-diagnostics";
-import { createStackServices, stackContentUrl } from "@/lib/stack";
+import {
+	createStackServices,
+	stackContentUrl,
+	toUrlOutpoint,
+} from "@/lib/stack";
 import { ArtifactType, artifactTypeOf } from "@/lib/util/artifact";
 import {
 	parseTokenInscription,
@@ -13,7 +17,16 @@ import {
  * and an output with nothing inscribed says so.
  */
 export type OutpointCard =
-	| ({ kind: "token"; iconSrc?: string } & TokenInscription)
+	| ({
+			kind: "token";
+			iconSrc?: string;
+			/**
+			 * The token index lists this output as a real token output. Anyone
+			 * can inscribe token JSON with any amount, so an unconfirmed card
+			 * shows no amount and no indexed symbol or icon.
+			 */
+			confirmed: boolean;
+	  } & TokenInscription)
 	| { kind: "name"; name: string }
 	| { kind: "empty" };
 
@@ -27,6 +40,22 @@ const readSmallText = async (origin: string): Promise<string | null> => {
 	if (!response.ok) throw new Error(`content HTTP ${response.status}`);
 	return response.text();
 };
+
+/**
+ * True when the BSV-21 index has this output as part of the token (valid
+ * now, or valid and since spent). BSV-20 tickers have no index here, so they
+ * are never confirmed.
+ */
+async function confirmTokenOutput(
+	tokenId: string,
+	outpoint: string,
+): Promise<boolean> {
+	const states = await createStackServices()
+		.bsv21.getOutputStatus(tokenId, [toUrlOutpoint(outpoint)])
+		.catch(reportFailureAs("outpoint.tokenStatus", null));
+	const state = states?.[0]?.state;
+	return state === "valid" || state === "spent";
+}
 
 /**
  * `outpoint` is this output; `origin` is where its inscription began. A token
@@ -57,8 +86,24 @@ export async function readOutpointCard(
 		return name ? { kind: "name", name } : null;
 	}
 
-	let token = parseTokenInscription(text, source);
-	if (!token) return null;
+	const parsed = parseTokenInscription(text, source);
+	if (!parsed) return null;
+	const confirmed = parsed.tokenId
+		? await confirmTokenOutput(parsed.tokenId, source)
+		: false;
+	if (!confirmed) {
+		return {
+			kind: "token",
+			...parsed,
+			amount: undefined,
+			icon: undefined,
+			// No link to a real token's page from an output it doesn't list.
+			tokenId: undefined,
+			confirmed: false,
+		};
+	}
+
+	let token = parsed;
 	// A transfer names its token but not the symbol or decimals: read them
 	// from the indexed token, so the amount is right.
 	if (token.tokenId && token.action === "Holds") {
@@ -82,5 +127,5 @@ export async function readOutpointCard(
 	const iconSrc = token.tokenId
 		? bsv21IconSrc(token.tokenId, token.icon, 192)
 		: undefined;
-	return { kind: "token", ...token, iconSrc };
+	return { kind: "token", ...token, iconSrc, confirmed: true };
 }

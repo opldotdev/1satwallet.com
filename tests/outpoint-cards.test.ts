@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, test } from "node:test";
 import { parseTokenInscription } from "../lib/util/token-inscription";
 
@@ -71,6 +73,28 @@ describe("token inscriptions in plain words", () => {
 				DEPLOY,
 			)?.amount,
 			undefined,
+		);
+	});
+});
+
+describe("token cards trust the token index, not the inscription", () => {
+	const card = readFileSync(
+		join(process.cwd(), "lib/outpoint-card.ts"),
+		"utf8",
+	);
+
+	test("amounts show only for outputs the index lists as valid or spent", () => {
+		assert.match(
+			card,
+			/getOutputStatus\(tokenId, \[toUrlOutpoint\(outpoint\)\]\)/,
+		);
+		assert.match(card, /state === "valid" \|\| state === "spent"/);
+	});
+
+	test("an unconfirmed card drops the amount, icon and token link", () => {
+		assert.match(
+			card,
+			/if \(!confirmed\) \{[\s\S]*amount: undefined,[\s\S]*icon: undefined,[\s\S]*tokenId: undefined,[\s\S]*confirmed: false/,
 		);
 	});
 });
