@@ -49,8 +49,10 @@ const ModelArtifact = ({ src, className }: ModelArtifactProps) => {
 					}
 				>
 					{/* Bounds frames the model in the view whatever its own size
-					and origin, so it sits centered and whole. */}
-					<Bounds fit clip observe margin={1.2}>
+					and origin, so it sits centered and whole. The margin leaves
+					room for depth: fit measures the bounding sphere's silhouette,
+					and a deep model's front corners come closer to the camera. */}
+					<Bounds fit clip observe margin={1.6}>
 						<Center>
 							<Model src={src} />
 						</Center>

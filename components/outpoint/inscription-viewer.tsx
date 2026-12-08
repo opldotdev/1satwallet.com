@@ -2,8 +2,11 @@
 
 import { FileText, Loader2, Music } from "lucide-react";
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { type SyntheticEvent, useEffect, useState } from "react";
+import Markdown from "react-markdown";
 import { BitPlanArtifact } from "@/components/artifact/bitplan";
+import type { OutpointCard } from "@/lib/outpoint-card";
 import { stackContentUrl } from "@/lib/stack";
 import {
 	ArtifactType,
@@ -23,6 +26,20 @@ const ModelArtifact = dynamic(() => import("@/components/artifact/model"), {
 
 /** Text up to this long, on one line, is shown centered and large. */
 const SHORT_TEXT_MAX = 120;
+
+/** Markdown in the site's type: headings, lists, code and quotes. */
+const MARKDOWN_CLASS = [
+	"text-sm leading-relaxed text-foreground wrap-anywhere",
+	"[&_h2]:mb-3 [&_h2]:text-2xl [&_h2]:font-semibold [&_h2]:tracking-tight",
+	"[&_h3]:mt-5 [&_h3]:mb-2 [&_h3]:text-xl [&_h3]:font-semibold",
+	"[&_h4]:mt-4 [&_h4]:mb-2 [&_h4]:font-semibold [&_h5]:font-semibold [&_h6]:font-semibold",
+	"[&_p]:my-2 [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5",
+	"[&_a]:text-primary [&_a]:underline-offset-4 hover:[&_a]:underline",
+	"[&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:font-mono [&_code]:text-xs",
+	"[&_pre]:my-3 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3",
+	"[&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_blockquote]:text-muted-foreground",
+	"[&_img]:max-w-full [&_hr]:my-4 [&_hr]:border-border",
+].join(" ");
 
 /** Below this many pixels on its longest side, an image is drawn pixelated. */
 const PIXEL_ART_MAX_PX = 160;
@@ -49,7 +66,7 @@ function Centered({ children }: { children: React.ReactNode }) {
  * Text inscriptions read as text: JSON is indented, everything else keeps
  * its own line breaks. The text goes in as a React text node, never as markup.
  */
-function TextView({ src }: { src: string }) {
+function TextView({ src, markdown }: { src: string; markdown: boolean }) {
 	const [state, setState] = useState<
 		{ phase: "loading" } | { phase: "ready"; text: string } | { phase: "error" }
 	>({ phase: "loading" });
@@ -93,6 +110,43 @@ function TextView({ src }: { src: string }) {
 			</Centered>
 		);
 	}
+	if (markdown) {
+		// react-markdown, as on 1sat.market: raw HTML in the text is dropped,
+		// never parsed, and unsafe link schemes are removed.
+		return (
+			<div className={`absolute inset-0 overflow-auto p-5 ${MARKDOWN_CLASS}`}>
+				<Markdown
+					skipHtml
+					components={{
+						// The page's own title is its h1: the file's headings
+						// sit a level below it.
+						h1: ({ node: _node, ...props }) => <h2 {...props} />,
+						h2: ({ node: _node, ...props }) => <h3 {...props} />,
+						h3: ({ node: _node, ...props }) => <h4 {...props} />,
+						h4: ({ node: _node, ...props }) => <h5 {...props} />,
+						h5: ({ node: _node, ...props }) => <h6 {...props} />,
+						a: ({ node: _node, ...props }) => (
+							<a {...props} target="_blank" rel="noopener noreferrer" />
+						),
+						img: ({ node: _node, alt, ...props }) => (
+							<img
+								{...props}
+								alt={alt ?? ""}
+								referrerPolicy="no-referrer"
+								// A relative or dead image link shows nothing rather
+								// than a broken-image box.
+								onError={(event) => {
+									event.currentTarget.style.display = "none";
+								}}
+							/>
+						),
+					}}
+				>
+					{state.text}
+				</Markdown>
+			</div>
+		);
+	}
 	// A short line (a name, a color, a word) sits in the middle like a
 	// title; anything longer reads from the top left.
 	const short =
@@ -115,14 +169,68 @@ function TextView({ src }: { src: string }) {
  * The frame is square and sized before anything loads, so the page never
  * moves when the content arrives.
  */
+function CardView({ card }: { card: OutpointCard }) {
+	if (card.kind === "empty") {
+		return (
+			<Centered>
+				<p className="text-sm">Nothing is inscribed in this output.</p>
+			</Centered>
+		);
+	}
+	if (card.kind === "name") {
+		return (
+			<Centered>
+				<p className="text-xs tracking-wide uppercase">Name</p>
+				<p className="text-4xl font-semibold tracking-tight wrap-anywhere text-foreground">
+					{card.name}
+				</p>
+			</Centered>
+		);
+	}
+	return (
+		<Centered>
+			{card.iconSrc ? (
+				<img
+					src={card.iconSrc}
+					alt=""
+					className="size-24 rounded-full bg-muted object-cover"
+				/>
+			) : (
+				<div className="flex size-24 items-center justify-center rounded-full bg-muted text-3xl font-semibold text-foreground">
+					{card.symbol.slice(0, 1).toUpperCase()}
+				</div>
+			)}
+			<p className="text-3xl font-semibold tracking-tight wrap-anywhere text-foreground">
+				{card.symbol}
+			</p>
+			{card.amount && (
+				<p className="text-sm">
+					{card.action} {card.amount}
+				</p>
+			)}
+			{card.tokenId && (
+				<Link
+					href={`/market/bsv21/${card.tokenId}`}
+					className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+				>
+					Token page
+				</Link>
+			)}
+		</Centered>
+	);
+}
+
 export function InscriptionViewer({
 	origin,
 	contentType,
 	name,
+	card,
 }: {
 	origin: string;
 	contentType?: string;
 	name: string;
+	/** Read on the server for tokens, names and empty outputs. */
+	card?: OutpointCard | null;
 }) {
 	const src = stackContentUrl(origin);
 	const base = baseContentType(contentType);
@@ -136,7 +244,9 @@ export function InscriptionViewer({
 	};
 
 	let content: React.ReactNode;
-	if (base === "application/x-bitplan") {
+	if (card) {
+		content = <CardView card={card} />;
+	} else if (base === "application/x-bitplan") {
 		content = (
 			<div className="absolute inset-0 overflow-auto">
 				<BitPlanArtifact origin={origin} />
@@ -194,7 +304,7 @@ export function InscriptionViewer({
 			</div>
 		);
 	} else if (TEXT_TYPES.has(type)) {
-		content = <TextView src={src} />;
+		content = <TextView src={src} markdown={type === ArtifactType.MarkDown} />;
 	} else {
 		content = (
 			<Centered>

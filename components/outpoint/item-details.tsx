@@ -24,38 +24,50 @@ const short = (outpoint: string) =>
 function CopyValue({ value, label }: { value: string; label: string }) {
 	const [copied, setCopied] = useState(false);
 	const [failed, setFailed] = useState(false);
+	const copy = () => {
+		// navigator.clipboard is missing off HTTPS; then the full value is shown
+		// to select by hand.
+		if (!navigator.clipboard) {
+			setFailed(true);
+			return;
+		}
+		navigator.clipboard.writeText(value).then(
+			() => {
+				setFailed(false);
+				setCopied(true);
+				setTimeout(() => setCopied(false), 1500);
+			},
+			(error: unknown) => {
+				console.error("[outpoint] copy failed", error);
+				setFailed(true);
+			},
+		);
+	};
 	return (
-		<span className="inline-flex items-center gap-1">
-			<span>{short(value)}</span>
-			<Button
-				type="button"
-				variant="ghost"
-				size="icon"
-				className="size-6"
-				aria-label={`Copy ${label}`}
-				onClick={() => {
-					navigator.clipboard.writeText(value).then(
-						() => {
-							setFailed(false);
-							setCopied(true);
-							setTimeout(() => setCopied(false), 1500);
-						},
-						(error: unknown) => {
-							console.error("[outpoint] copy failed", error);
-							setFailed(true);
-						},
-					);
-				}}
-			>
-				{copied ? (
-					<Check className="size-3.5" />
-				) : (
-					<Copy className="size-3.5" />
-				)}
-			</Button>
+		<span className="inline-flex flex-col items-end gap-1">
+			<span className="inline-flex items-center gap-1">
+				<span title={value}>{short(value)}</span>
+				<Button
+					type="button"
+					variant="ghost"
+					size="icon"
+					className="size-6"
+					aria-label={`Copy ${label}`}
+					onClick={copy}
+				>
+					{copied ? (
+						<Check className="size-3.5" />
+					) : (
+						<Copy className="size-3.5" />
+					)}
+				</Button>
+			</span>
 			{failed && (
-				<span role="alert" className="text-xs text-destructive">
-					Couldn’t copy
+				<span role="alert" className="flex flex-col items-end gap-0.5">
+					<span className="font-sans text-destructive">
+						Couldn’t copy. Select it here:
+					</span>
+					<span className="select-all break-all text-right">{value}</span>
 				</span>
 			)}
 		</span>

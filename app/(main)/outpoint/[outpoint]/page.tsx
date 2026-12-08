@@ -6,6 +6,7 @@ import { InscriptionViewer } from "@/components/outpoint/inscription-viewer";
 import { ItemDetails } from "@/components/outpoint/item-details";
 import { readItemPreview } from "@/lib/item-preview";
 import { itemPageMetadata, listingPriceText } from "@/lib/listing-share";
+import { readOutpointCard } from "@/lib/outpoint-card";
 import { reportFailureAs } from "@/lib/runtime-diagnostics";
 import {
 	fetchStackCapabilities,
@@ -26,6 +27,8 @@ export const revalidate = 30;
 export async function generateStaticParams() {
 	return [];
 }
+
+const HISTORY_FAILED = Symbol("history failed");
 
 interface HistoryEntry {
 	outpoint: string;
@@ -72,17 +75,20 @@ const getDetails = async (
 		available.has("txo")
 			? txoClient
 					.search(`ev:origin:${origin}`, { limit: 50, rev: true, spend: true })
-					.catch(reportFailureAs("outpoint.history", null))
+					.catch(reportFailureAs("outpoint.history", HISTORY_FAILED))
 			: null,
 	]);
 	// A direct lookup proves what a historical outpoint contained. Only the
 	// active-by-origin lookup proves which listing, if any, may still be bought.
 	const listing = originListing;
 
-	// the stack returns null (Go nil slice) for empty result sets
-	const history: HistoryEntry[] = historyRaw ?? [];
+	// A failed lookup is not an empty history. The stack returns null (Go nil
+	// slice) for an empty result set.
+	const historyFailed = historyRaw === HISTORY_FAILED;
+	const history: HistoryEntry[] =
+		historyRaw === HISTORY_FAILED ? [] : (historyRaw ?? []);
 
-	return { metadata, txo, origin, listing, history, available };
+	return { metadata, txo, origin, listing, history, historyFailed, available };
 };
 
 function OutpointMessage({ children }: { children: React.ReactNode }) {
@@ -130,13 +136,35 @@ const Outpoint = async ({
 		notFound();
 	}
 
-	const { available, metadata, origin, listing, history } = details;
+	const { available, metadata, origin, listing, history, historyFailed } =
+		details;
 	const contentType = metadata?.contentType;
 	const mapName =
 		(metadata?.map?.name as string | undefined) ||
 		(metadata?.map?.subTypeData as { name?: string } | undefined)?.name;
-	const kind = artifactKindLabel(contentType);
-	const title = mapName || kind;
+	const card = available.has("ordfs")
+		? await readOutpointCard(
+				outpoint,
+				origin,
+				contentType,
+				metadata?.contentLength,
+			)
+		: null;
+	const kind =
+		card?.kind === "empty"
+			? "Output"
+			: card?.kind === "token"
+				? "Token"
+				: card?.kind === "name"
+					? "Name"
+					: artifactKindLabel(contentType);
+	const title =
+		mapName ||
+		(card?.kind === "token"
+			? card.symbol
+			: card?.kind === "name"
+				? card.name
+				: kind);
 	const size = fileSizeLabel(metadata?.contentLength);
 
 	const activeListing =
@@ -151,6 +179,7 @@ const Outpoint = async ({
 					origin={origin}
 					contentType={contentType}
 					name={title}
+					card={card}
 				/>
 			) : (
 				<div className="flex aspect-square w-full items-center justify-center rounded-xl border border-border bg-card p-6">
@@ -166,9 +195,18 @@ const Outpoint = async ({
 						{title}
 					</h1>
 					<div className="flex items-center gap-1 text-sm text-muted-foreground">
-						{/* With no name the title already says what it is. */}
+						{/* Size only means something for a file; the title's kind
+							("PNG image") is not repeated. */}
 						<span>
-							{mapName ? (size ? `${kind} · ${size}` : kind) : (size ?? "")}
+							{card?.kind === "empty"
+								? "No file"
+								: card
+									? kind
+									: title === kind
+										? (size ?? "")
+										: size
+											? `${kind} · ${size}`
+											: kind}
 						</span>
 						<ItemDetails
 							outpoint={outpoint}
@@ -179,7 +217,7 @@ const Outpoint = async ({
 								outpoint: h.outpoint,
 								spent: !!h.spend,
 							}))}
-							historyAvailable={available.has("txo")}
+							historyAvailable={available.has("txo") && !historyFailed}
 						/>
 					</div>
 				</div>
@@ -210,7 +248,7 @@ const Outpoint = async ({
 					<p className="text-sm text-muted-foreground">Not for sale.</p>
 				)}
 
-				{available.has("ordfs") && (
+				{available.has("ordfs") && card?.kind !== "empty" && (
 					<a
 						href={stackContentUrl(origin)}
 						target="_blank"

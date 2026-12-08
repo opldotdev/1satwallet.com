@@ -85,14 +85,16 @@ export const getArtifactType = (txo: OrdUtxo, latest: boolean): ArtifactType =>
 			: undefined,
 	);
 
-const IMAGE_NAMES: Record<string, string> = {
-	"image/png": "PNG image",
-	"image/jpeg": "JPEG image",
-	"image/gif": "GIF",
-	"image/webp": "WebP image",
-	"image/avif": "AVIF image",
-	"image/svg+xml": "SVG image",
-};
+const IMAGE_NAMES = new Map<string, string>(
+	Object.entries({
+		"image/png": "PNG image",
+		"image/jpeg": "JPEG image",
+		"image/gif": "GIF",
+		"image/webp": "WebP image",
+		"image/avif": "AVIF image",
+		"image/svg+xml": "SVG image",
+	}),
+);
 
 /** A short, plain name for what a file is: "HTML page", "PNG image", "Video". */
 export const artifactKindLabel = (
@@ -100,7 +102,8 @@ export const artifactKindLabel = (
 ): string => {
 	const t = baseContentType(contentType);
 	if (!t) return "File";
-	if (IMAGE_NAMES[t]) return IMAGE_NAMES[t];
+	const imageName = IMAGE_NAMES.get(t);
+	if (imageName) return imageName;
 	switch (artifactTypeOf(t)) {
 		case ArtifactType.HTML:
 			return "HTML page";
@@ -118,9 +121,10 @@ export const artifactKindLabel = (
 			return "PDF";
 		case ArtifactType.MarkDown:
 			return "Markdown";
-		case ArtifactType.JSON:
 		case ArtifactType.BSV20:
 		case ArtifactType.LRC20:
+			return "Token";
+		case ArtifactType.JSON:
 			return "JSON";
 		case ArtifactType.Javascript:
 			return "JavaScript";
