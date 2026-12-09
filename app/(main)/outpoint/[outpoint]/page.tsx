@@ -1,21 +1,24 @@
-import { Loader2 } from "lucide-react";
+import { HttpError } from "@1sat/client";
+import { SquareArrowOutUpRight } from "lucide-react";
 import { notFound } from "next/navigation";
-import { Suspense } from "react";
-import Artifact from "@/components/artifact";
 import { MainnetOnly } from "@/components/mainnet-only";
 import BuyButton from "@/components/market/buy-button";
+import { InscriptionViewer } from "@/components/outpoint/inscription-viewer";
+import { ItemDetails } from "@/components/outpoint/item-details";
 import { readItemPreview } from "@/lib/item-preview";
 import { itemPageMetadata, listingPriceText } from "@/lib/listing-share";
+import { readOutpointCard } from "@/lib/outpoint-card";
 import { reportFailureAs } from "@/lib/runtime-diagnostics";
 import {
 	fetchStackCapabilities,
 	listingFromOutput,
 	marketClient,
 	ordfsClient,
+	stackContentUrl,
 	toStackOutpoint,
 	txoClient,
 } from "@/lib/stack";
-import type { OrdUtxo } from "@/lib/types/ordinals";
+import { artifactKindLabel, fileSizeLabel } from "@/lib/util/artifact";
 import { isValidOutpoint } from "@/lib/validation";
 
 // Detail metadata may be cached briefly. The client buy review independently
@@ -25,6 +28,9 @@ export const revalidate = 30;
 export async function generateStaticParams() {
 	return [];
 }
+
+const HISTORY_FAILED = Symbol("history failed");
+const METADATA_FAILED = Symbol("metadata failed");
 
 interface HistoryEntry {
 	outpoint: string;
@@ -38,11 +44,15 @@ const getDetails = async (
 	capabilities: Awaited<ReturnType<typeof fetchStackCapabilities>>,
 ) => {
 	const available = new Set(capabilities);
-	const [metadata, txo, directListing] = await Promise.all([
+	const [metadataRaw, txo, directListing] = await Promise.all([
 		available.has("ordfs")
-			? ordfsClient
-					.getMetadata(outpoint)
-					.catch(reportFailureAs("outpoint.metadata", null))
+			? ordfsClient.getMetadata(outpoint).catch((error: unknown) =>
+					// Not found means nothing is inscribed; any other failure is
+					// not a verdict on the output.
+					error instanceof HttpError && error.status === 404
+						? null
+						: reportFailureAs("outpoint.metadata", METADATA_FAILED)(error),
+				)
 			: null,
 		available.has("txo")
 			? txoClient.get(outpoint).catch(reportFailureAs("outpoint.txo", null))
@@ -53,7 +63,11 @@ const getDetails = async (
 					.catch(reportFailureAs("outpoint.listing", null))
 			: null,
 	]);
-	if (!metadata && !txo && !directListing) return null;
+	const metadataFailed = metadataRaw === METADATA_FAILED;
+	const metadata = metadataFailed ? null : metadataRaw;
+	if (!metadata && !txo && !directListing) {
+		return metadataFailed ? ("unavailable" as const) : null;
+	}
 
 	// Prefer the origin recorded on the listing itself — ordfs metadata can
 	// lack the origin for listing (OrdLock) outpoints
@@ -70,19 +84,42 @@ const getDetails = async (
 			: null,
 		available.has("txo")
 			? txoClient
-					.search(`ev:origin:${origin}`, { limit: 50, rev: true })
-					.catch(reportFailureAs("outpoint.history", null))
+					.search(`ev:origin:${origin}`, { limit: 50, rev: true, spend: true })
+					.catch(reportFailureAs("outpoint.history", HISTORY_FAILED))
 			: null,
 	]);
 	// A direct lookup proves what a historical outpoint contained. Only the
 	// active-by-origin lookup proves which listing, if any, may still be bought.
 	const listing = originListing;
 
-	// the stack returns null (Go nil slice) for empty result sets
-	const history: HistoryEntry[] = historyRaw ?? [];
+	// A failed lookup is not an empty history. The stack returns null (Go nil
+	// slice) for an empty result set.
+	const historyFailed = historyRaw === HISTORY_FAILED;
+	const history: HistoryEntry[] =
+		historyRaw === HISTORY_FAILED ? [] : (historyRaw ?? []);
 
-	return { metadata, txo, origin, listing, history, available };
+	return {
+		metadata,
+		metadataFailed,
+		txo,
+		origin,
+		listing,
+		history,
+		historyFailed,
+		available,
+	};
 };
+
+function OutpointMessage({ children }: { children: React.ReactNode }) {
+	return (
+		<div className="mx-auto w-full max-w-5xl p-4 md:py-8">
+			<h1 className="text-2xl font-semibold tracking-tight">Item</h1>
+			<p className="mt-3 text-sm text-muted-foreground" role="alert">
+				{children}
+			</p>
+		</div>
+	);
+}
 
 const Outpoint = async ({
 	params,
@@ -97,14 +134,12 @@ const Outpoint = async ({
 	let capabilities: Awaited<ReturnType<typeof fetchStackCapabilities>>;
 	try {
 		capabilities = await fetchStackCapabilities();
-	} catch {
+	} catch (error) {
+		console.error("[outpoint] capabilities failed", error);
 		return (
-			<div className="mx-auto w-full max-w-5xl p-4">
-				<h1 className="text-2xl font-bold">Outpoint explorer</h1>
-				<p className="mt-4 text-destructive" role="alert">
-					The stack capability manifest could not be loaded.
-				</p>
-			</div>
+			<OutpointMessage>
+				Couldn’t load this item. Try again in a moment.
+			</OutpointMessage>
 		);
 	}
 	if (
@@ -112,158 +147,154 @@ const Outpoint = async ({
 		!capabilities.includes("ordfs") &&
 		!capabilities.includes("market")
 	) {
-		return (
-			<div className="mx-auto w-full max-w-5xl p-4">
-				<h1 className="text-2xl font-bold">Outpoint explorer</h1>
-				<p className="mt-4 text-muted-foreground" role="status">
-					Outpoint exploration is disabled because TXO, ORDFS, and Market
-					capabilities are unavailable.
-				</p>
-			</div>
-		);
+		return <OutpointMessage>Items can’t be shown right now.</OutpointMessage>;
 	}
 
 	const details = await getDetails(outpoint, capabilities);
+	if (details === "unavailable") {
+		return (
+			<OutpointMessage>
+				Couldn’t load this item. Try again in a moment.
+			</OutpointMessage>
+		);
+	}
 	if (!details) {
 		notFound();
 	}
 
-	const { available, metadata, origin, listing, history } = details;
+	const {
+		available,
+		metadata,
+		metadataFailed,
+		origin,
+		listing,
+		history,
+		historyFailed,
+	} = details;
 	const contentType = metadata?.contentType;
 	const mapName =
 		(metadata?.map?.name as string | undefined) ||
 		(metadata?.map?.subTypeData as { name?: string } | undefined)?.name;
+	// With the metadata unread, "nothing inscribed" is unknown: no card.
+	const card =
+		available.has("ordfs") && !metadataFailed
+			? await readOutpointCard(
+					outpoint,
+					origin,
+					contentType,
+					metadata?.contentLength,
+				)
+			: null;
+	const kind =
+		card?.kind === "empty"
+			? "Output"
+			: card?.kind === "token"
+				? "Token"
+				: card?.kind === "name"
+					? "Name"
+					: artifactKindLabel(contentType);
+	const title =
+		mapName ||
+		(card?.kind === "token"
+			? card.symbol
+			: card?.kind === "name"
+				? card.name
+				: kind);
+	const size = fileSizeLabel(metadata?.contentLength);
 
 	const activeListing =
 		listing && !listingFromOutput(listing).spend_txid
 			? listingFromOutput(listing)
 			: null;
 
-	// Minimal OrdUtxo shape for the artifact renderer
-	const [txid, voutStr] = outpoint.split(".");
-	const artifact: Partial<OrdUtxo> = {
-		txid,
-		vout: Number.parseInt(voutStr || "0", 10),
-		outpoint,
-		origin: {
-			outpoint: origin,
-			data: {
-				insc: contentType
-					? { file: { type: contentType, size: metadata?.contentLength ?? 0 } }
-					: undefined,
-				map: metadata?.map as Record<string, string> | undefined,
-			},
-		} as OrdUtxo["origin"],
-	};
-
 	return (
-		<div className="mx-auto w-full max-w-5xl p-4">
-			<div className="grid gap-8 md:grid-cols-2">
-				<div className="rounded-md border border-border bg-muted/30 overflow-hidden">
-					{available.has("ordfs") ? (
-						<Suspense
-							fallback={
-								<div className="flex items-center justify-center h-64">
-									<Loader2 className="w-6 h-6 animate-spin" />
-								</div>
-							}
-						>
-							<Artifact
-								artifact={artifact}
-								showFooter={false}
-								disableLink
-								clickToZoom
-							/>
-						</Suspense>
-					) : (
-						<p className="p-6 text-muted-foreground" role="status">
-							Content preview is disabled because ORDFS is unavailable.
-						</p>
-					)}
-				</div>
-
-				<div className="flex flex-col gap-4">
-					<div>
-						<h1 className="text-2xl font-bold break-all">
-							{mapName || contentType || "Inscription"}
-						</h1>
-						<p className="text-xs text-muted-foreground font-mono break-all mt-1">
-							{outpoint}
-						</p>
-					</div>
-
-					<dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-						{contentType && (
-							<>
-								<dt className="text-muted-foreground">Type</dt>
-								<dd className="font-mono">{contentType}</dd>
-							</>
-						)}
-						<dt className="text-muted-foreground">Origin</dt>
-						<dd className="font-mono break-all">{origin}</dd>
-						{activeListing?.seller && (
-							<>
-								<dt className="text-muted-foreground">Seller</dt>
-								<dd className="font-mono break-all">{activeListing.seller}</dd>
-							</>
-						)}
-					</dl>
-
-					{!available.has("market") ? (
-						<div className="text-sm text-muted-foreground" role="status">
-							Listing status is disabled because Market capability is
-							unavailable.
-						</div>
-					) : activeListing?.price ? (
-						<div className="rounded-md border border-primary/40 p-4 flex flex-col gap-3">
-							<div className="text-lg">
-								Listed for{" "}
-								<span className="text-primary font-bold">
-									{listingPriceText(activeListing.price)}
-								</span>
-							</div>
-							<MainnetOnly fallback={null}>
-								<BuyButton
-									outpoint={activeListing.outpoint}
-									price={activeListing.price}
-									contentType={contentType}
-									origin={origin}
-									name={mapName}
-								/>
-							</MainnetOnly>
-						</div>
-					) : (
-						<div className="text-sm text-muted-foreground">
-							Not currently listed for sale.
-						</div>
-					)}
-				</div>
-			</div>
-
-			{!available.has("txo") ? (
-				<p className="mt-10 text-muted-foreground text-sm" role="status">
-					Timeline is disabled because TXO capability is unavailable.
-				</p>
+		<div className="mx-auto grid w-full max-w-5xl gap-6 p-4 md:grid-cols-[minmax(0,1fr)_20rem] md:items-start md:py-8">
+			{available.has("ordfs") && !metadataFailed ? (
+				<InscriptionViewer
+					origin={origin}
+					contentType={contentType}
+					name={title}
+					card={card}
+				/>
 			) : (
-				history.length > 0 && (
-					<div className="mt-10">
-						<h2 className="text-lg font-bold mb-3">Timeline</h2>
-						<ul className="flex flex-col gap-1 text-sm font-mono">
-							{history.map((h) => (
-								<li
-									key={h.outpoint}
-									className="flex min-w-0 items-center gap-3 border-b border-border/50 py-1.5"
-								>
-									<span className="min-w-0 flex-1 break-all">{h.outpoint}</span>
-									<span className="text-muted-foreground text-xs ml-auto shrink-0">
-										{h.spend ? "spent" : "unspent"}
-									</span>
-								</li>
-							))}
-						</ul>
-					</div>
-				)
+				<div className="flex aspect-square w-full items-center justify-center rounded-xl border border-border bg-card p-6">
+					<p className="text-sm text-muted-foreground" role="status">
+						Preview unavailable right now.
+					</p>
+				</div>
 			)}
+
+			<div className="flex min-w-0 flex-col gap-4">
+				<div className="flex flex-col gap-1">
+					<h1 className="text-2xl font-semibold tracking-tight wrap-anywhere">
+						{title}
+					</h1>
+					<div className="flex items-center gap-1 text-sm text-muted-foreground">
+						{/* Size only means something for a file; the title's kind
+							("PNG image") is not repeated. */}
+						<span>
+							{card?.kind === "empty"
+								? "No file"
+								: card
+									? kind
+									: title === kind
+										? (size ?? "")
+										: size
+											? `${kind} · ${size}`
+											: kind}
+						</span>
+						<ItemDetails
+							outpoint={outpoint}
+							origin={origin}
+							seller={activeListing?.seller}
+							contentType={contentType}
+							history={history.map((h) => ({
+								outpoint: h.outpoint,
+								spent: !!h.spend,
+							}))}
+							historyAvailable={available.has("txo") && !historyFailed}
+						/>
+					</div>
+				</div>
+
+				{!available.has("market") ? (
+					<p className="text-sm text-muted-foreground" role="status">
+						Price unavailable right now.
+					</p>
+				) : activeListing?.price ? (
+					<div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
+						<p className="text-sm text-muted-foreground">
+							Price{" "}
+							<span className="ml-1 text-lg font-semibold text-foreground">
+								{listingPriceText(activeListing.price)}
+							</span>
+						</p>
+						<MainnetOnly fallback={null}>
+							<BuyButton
+								outpoint={activeListing.outpoint}
+								price={activeListing.price}
+								contentType={contentType}
+								origin={origin}
+								name={mapName}
+							/>
+						</MainnetOnly>
+					</div>
+				) : (
+					<p className="text-sm text-muted-foreground">Not for sale.</p>
+				)}
+
+				{available.has("ordfs") && card?.kind !== "empty" && (
+					<a
+						href={stackContentUrl(origin)}
+						target="_blank"
+						rel="noopener noreferrer"
+						className="inline-flex items-center gap-1.5 self-start text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+					>
+						<SquareArrowOutUpRight className="size-3.5" />
+						Open file
+					</a>
+				)}
+			</div>
 		</div>
 	);
 };
