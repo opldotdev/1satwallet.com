@@ -15,28 +15,35 @@ export type BsvRate = {
 	fetchedAt: string;
 };
 
+/** The rate exactly as written in the response text, before JSON turns it into a float. */
+const RATE_TOKEN = /"rate"\s*:\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*[,}]/;
 const PLAIN_DECIMAL = /^\d+(?:\.\d+)?$/;
 
 /**
- * Reads WhatsOnChain's exchangerate response. Throws on anything that is not
- * a positive USD rate; it never guesses a price.
+ * Reads WhatsOnChain's exchangerate response text. Throws on anything that is
+ * not a positive USD rate; it never guesses a price.
  */
-export function parseBsvRate(body: unknown, fetchedAt: Date): BsvRate {
-	if (typeof body !== "object" || body === null) {
+export function parseBsvRate(text: string, fetchedAt: Date): BsvRate {
+	let body: unknown;
+	try {
+		body = JSON.parse(text);
+	} catch {
+		throw new Error("BSV rate response is not JSON");
+	}
+	if (typeof body !== "object" || body === null || Array.isArray(body)) {
 		throw new Error("BSV rate response is not an object");
 	}
 	const { rate, currency } = body as { rate?: unknown; currency?: unknown };
 	if (currency !== "USD") {
 		throw new Error(`BSV rate response is in ${String(currency)}, not USD`);
 	}
-	// JSON gives the rate as a number; its shortest decimal text is the exact
-	// value WhatsOnChain sent, so it is turned into a string once, here.
 	if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0) {
 		throw new Error(`BSV rate ${String(rate)} is not a positive number`);
 	}
-	const usdPerBsv = String(rate);
-	if (!PLAIN_DECIMAL.test(usdPerBsv)) {
-		throw new Error(`BSV rate ${usdPerBsv} is not a plain decimal`);
+	// The decimal digits WhatsOnChain sent, not the float JSON.parse made.
+	const usdPerBsv = RATE_TOKEN.exec(text)?.[1];
+	if (!usdPerBsv || !PLAIN_DECIMAL.test(usdPerBsv)) {
+		throw new Error(`BSV rate ${String(rate)} is not a plain decimal`);
 	}
 	return { usdPerBsv, fetchedAt: fetchedAt.toISOString() };
 }
@@ -49,6 +56,5 @@ export async function fetchBsvRate(
 	if (!response.ok) {
 		throw new Error(`BSV rate request failed: HTTP ${response.status}`);
 	}
-	const body: unknown = await response.json();
-	return parseBsvRate(body, now());
+	return parseBsvRate(await response.text(), now());
 }

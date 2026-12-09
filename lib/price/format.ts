@@ -7,7 +7,7 @@
  * Dollars use two decimal places, or four when the amount is under one cent.
  */
 
-import { roundDecimal, satsToUsd } from "@/lib/price/money";
+import { isBelow, isZero, roundDecimal, satsToUsd } from "@/lib/price/money";
 
 function group(whole: string): string {
 	return whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -20,9 +20,8 @@ export function formatSats(sats: bigint): string {
 
 /** A non-negative dollar decimal string: "$1,234.57", "$0.0035", "$0.00". */
 export function formatUsd(usd: string): string {
-	const cents = roundDecimal(usd, 2);
-	if (cents !== "0.00" || /^0*(?:\.0*)?$/.test(usd)) {
-		const [whole, fraction] = cents.split(".");
+	if (isZero(usd) || !isBelow(usd, 2)) {
+		const [whole, fraction] = roundDecimal(usd, 2).split(".");
 		return `$${group(whole)}.${fraction}`;
 	}
 	const small = roundDecimal(usd, 4);
