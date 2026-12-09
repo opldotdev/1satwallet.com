@@ -1,3 +1,4 @@
+import { HttpError } from "@1sat/client";
 import { SquareArrowOutUpRight } from "lucide-react";
 import { notFound } from "next/navigation";
 import { MainnetOnly } from "@/components/mainnet-only";
@@ -29,6 +30,7 @@ export async function generateStaticParams() {
 }
 
 const HISTORY_FAILED = Symbol("history failed");
+const METADATA_FAILED = Symbol("metadata failed");
 
 interface HistoryEntry {
 	outpoint: string;
@@ -42,11 +44,15 @@ const getDetails = async (
 	capabilities: Awaited<ReturnType<typeof fetchStackCapabilities>>,
 ) => {
 	const available = new Set(capabilities);
-	const [metadata, txo, directListing] = await Promise.all([
+	const [metadataRaw, txo, directListing] = await Promise.all([
 		available.has("ordfs")
-			? ordfsClient
-					.getMetadata(outpoint)
-					.catch(reportFailureAs("outpoint.metadata", null))
+			? ordfsClient.getMetadata(outpoint).catch((error: unknown) =>
+					// Not found means nothing is inscribed; any other failure is
+					// not a verdict on the output.
+					error instanceof HttpError && error.status === 404
+						? null
+						: reportFailureAs("outpoint.metadata", METADATA_FAILED)(error),
+				)
 			: null,
 		available.has("txo")
 			? txoClient.get(outpoint).catch(reportFailureAs("outpoint.txo", null))
@@ -57,7 +63,11 @@ const getDetails = async (
 					.catch(reportFailureAs("outpoint.listing", null))
 			: null,
 	]);
-	if (!metadata && !txo && !directListing) return null;
+	const metadataFailed = metadataRaw === METADATA_FAILED;
+	const metadata = metadataFailed ? null : metadataRaw;
+	if (!metadata && !txo && !directListing) {
+		return metadataFailed ? ("unavailable" as const) : null;
+	}
 
 	// Prefer the origin recorded on the listing itself — ordfs metadata can
 	// lack the origin for listing (OrdLock) outpoints
@@ -88,7 +98,16 @@ const getDetails = async (
 	const history: HistoryEntry[] =
 		historyRaw === HISTORY_FAILED ? [] : (historyRaw ?? []);
 
-	return { metadata, txo, origin, listing, history, historyFailed, available };
+	return {
+		metadata,
+		metadataFailed,
+		txo,
+		origin,
+		listing,
+		history,
+		historyFailed,
+		available,
+	};
 };
 
 function OutpointMessage({ children }: { children: React.ReactNode }) {
@@ -132,24 +151,40 @@ const Outpoint = async ({
 	}
 
 	const details = await getDetails(outpoint, capabilities);
+	if (details === "unavailable") {
+		return (
+			<OutpointMessage>
+				Couldn’t load this item. Try again in a moment.
+			</OutpointMessage>
+		);
+	}
 	if (!details) {
 		notFound();
 	}
 
-	const { available, metadata, origin, listing, history, historyFailed } =
-		details;
+	const {
+		available,
+		metadata,
+		metadataFailed,
+		origin,
+		listing,
+		history,
+		historyFailed,
+	} = details;
 	const contentType = metadata?.contentType;
 	const mapName =
 		(metadata?.map?.name as string | undefined) ||
 		(metadata?.map?.subTypeData as { name?: string } | undefined)?.name;
-	const card = available.has("ordfs")
-		? await readOutpointCard(
-				outpoint,
-				origin,
-				contentType,
-				metadata?.contentLength,
-			)
-		: null;
+	// With the metadata unread, "nothing inscribed" is unknown: no card.
+	const card =
+		available.has("ordfs") && !metadataFailed
+			? await readOutpointCard(
+					outpoint,
+					origin,
+					contentType,
+					metadata?.contentLength,
+				)
+			: null;
 	const kind =
 		card?.kind === "empty"
 			? "Output"
@@ -174,7 +209,7 @@ const Outpoint = async ({
 
 	return (
 		<div className="mx-auto grid w-full max-w-5xl gap-6 p-4 md:grid-cols-[minmax(0,1fr)_20rem] md:items-start md:py-8">
-			{available.has("ordfs") ? (
+			{available.has("ordfs") && !metadataFailed ? (
 				<InscriptionViewer
 					origin={origin}
 					contentType={contentType}

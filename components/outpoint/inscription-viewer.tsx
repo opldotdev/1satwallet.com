@@ -236,17 +236,23 @@ function CardView({ card }: { card: OutpointCard }) {
  * visible frame.
  */
 function HtmlFrame({ src, title }: { src: string; title: string }) {
+	// The frame mounts after hydration: a frame the server rendered can finish
+	// loading before `onLoad` is attached, and the placeholder would never clear.
+	const [mounted, setMounted] = useState(false);
 	const [loaded, setLoaded] = useState(false);
+	useEffect(() => setMounted(true), []);
 	return (
 		<>
-			<iframe
-				src={src}
-				title={title}
-				sandbox="allow-scripts"
-				referrerPolicy="no-referrer"
-				onLoad={() => setLoaded(true)}
-				className="absolute inset-0 size-full border-0"
-			/>
+			{mounted && (
+				<iframe
+					src={src}
+					title={title}
+					sandbox="allow-scripts"
+					referrerPolicy="no-referrer"
+					onLoad={() => setLoaded(true)}
+					className="absolute inset-0 size-full border-0"
+				/>
+			)}
 			{!loaded && (
 				<div
 					aria-hidden

@@ -80,6 +80,19 @@ describe("outpoint page layout", () => {
 		);
 	});
 
+	test("a failed metadata read is not shown as an empty output", () => {
+		const page = read("app/(main)/outpoint/[outpoint]/page.tsx");
+		assert.match(page, /error instanceof HttpError && error\.status === 404/);
+		assert.match(page, /METADATA_FAILED/);
+		assert.match(page, /available\.has\("ordfs"\) && !metadataFailed/);
+	});
+
+	test("the HTML frame mounts after hydration so its load is always seen", () => {
+		const viewer = read("components/outpoint/inscription-viewer.tsx");
+		assert.match(viewer, /useEffect\(\(\) => setMounted\(true\), \[\]\)/);
+		assert.match(viewer, /\{mounted && \(\s*<iframe/);
+	});
+
 	test("long history entries shrink and truncate instead of widening the popover", () => {
 		const details = read("components/outpoint/item-details.tsx");
 		assert.match(
