@@ -1,12 +1,23 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
+import type { OneSatContext } from "@1sat/actions";
+import type { PeerMessage } from "@bsv/message-box-client";
+import {
+	LockingScript,
+	Transaction,
+	Utils,
+	type WalletInterface,
+} from "@bsv/sdk";
+import type { InboxReceipt } from "@/lib/wallet/arrival-alerts";
+import { syncDeliveryInbox } from "@/lib/wallet/sync-delivery-inbox";
 import {
 	createSyncCoordinator,
 	type SyncTaskName,
 	type SyncTasksState,
 	shouldRunOwnedSync,
+	startPaymentInboxPolling,
 } from "@/providers/hooks/use-sync-engine";
 
 const resolvedJobs = (run: (name: SyncTaskName) => Promise<void>) => ({
@@ -27,13 +38,6 @@ const resolvedJobs = (run: (name: SyncTaskName) => Promise<void>) => ({
 		return { processed: 4, failed: 0 };
 	},
 });
-
-function installedSyncSource(filename: string) {
-	return readFileSync(
-		join(process.cwd(), "node_modules/@1sat/actions/dist/sync", filename),
-		"utf8",
-	);
-}
 
 describe("wallet sync coordinator", () => {
 	it("keeps automatic and manual runs single-flight", async () => {
@@ -273,6 +277,57 @@ describe("wallet sync coordinator", () => {
 		assert.equal(stopped, true);
 	});
 
+	it("never joins a fresh run to one in flight; it runs once that ends", async () => {
+		let release = () => {};
+		const blocked = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const ran: SyncTaskName[] = [];
+		const coordinator = createSyncCoordinator(() => {});
+		const full = coordinator.run(
+			resolvedJobs(async (name) => {
+				ran.push(name);
+				await blocked;
+			}),
+		);
+		const live = coordinator.run(
+			resolvedJobs(async (name) => {
+				ran.push(name);
+			}),
+			["payments"],
+			{ fresh: true },
+		);
+		assert.equal(live.started, true);
+		assert.notEqual(live.promise, full.promise);
+		release();
+		assert.equal(await live.promise, true);
+		assert.deepEqual(ran, [
+			"addresses",
+			"payments",
+			"cosignDeliveries",
+			"handleInbox",
+			"payments",
+		]);
+	});
+
+	it("merges payment and cosign pushes queued behind an address sync", async () => {
+		const blocked = Promise.withResolvers<void>();
+		const ran: SyncTaskName[] = [];
+		const coordinator = createSyncCoordinator(() => {});
+		const jobs = resolvedJobs(async (name) => {
+			ran.push(name);
+			if (name === "addresses") await blocked.promise;
+		});
+		coordinator.run(jobs, ["addresses"]);
+		const payment = coordinator.run(jobs, ["payments"], { fresh: true });
+		const cosign = coordinator.run(jobs, ["cosignDeliveries"], { fresh: true });
+		assert.equal(payment.promise, cosign.promise);
+		assert.deepEqual(ran, ["addresses"]);
+		blocked.resolve();
+		assert.equal(await payment.promise, true);
+		assert.deepEqual(ran, ["addresses", "payments", "cosignDeliveries"]);
+	});
+
 	it("runs only for a visible website-owned built-in wallet", () => {
 		const ready = {
 			isInitialized: true,
@@ -291,22 +346,141 @@ describe("wallet sync coordinator", () => {
 		);
 	});
 
-	it("pins MessageBox acknowledgement after successful internalization", () => {
-		for (const filename of ["syncMessages.js", "syncCosignDeliveries.js"]) {
-			const source = installedSyncSource(filename);
-			const internalized = source.indexOf("await ctx.wallet.internalizeAction");
-			const queued = source.indexOf("acknowledgedIds.push", internalized);
-			const acknowledged = source.indexOf(
-				"await client.acknowledgeMessage",
-				queued,
+	it("polls payment and cosign boxes every minute without requiring a push, and clears its timer", () => {
+		const schedule = mock.method(globalThis, "setInterval");
+		const clear = mock.method(globalThis, "clearInterval");
+		const runs: (readonly SyncTaskName[])[] = [];
+		const stop = startPaymentInboxPolling((tasks) => runs.push(tasks));
+		try {
+			const [tick, delay] = schedule.mock.calls[0]?.arguments ?? [];
+			assert.equal(delay, 60_000);
+			assert.equal(typeof tick, "function");
+			tick();
+			tick();
+			assert.deepEqual(runs, [
+				["payments", "cosignDeliveries"],
+				["payments", "cosignDeliveries"],
+			]);
+			stop();
+			assert.deepEqual(
+				clear.mock.calls.map((call) => call.arguments),
+				[[schedule.mock.calls[0]?.result]],
 			);
-			assert.ok(internalized >= 0, `${filename} internalizes a message`);
-			assert.ok(queued > internalized, `${filename} queues only after success`);
-			assert.ok(
-				acknowledged > queued,
-				`${filename} acknowledges queued successes`,
-			);
+		} finally {
+			stop();
+			schedule.mock.restore();
+			clear.mock.restore();
 		}
+	});
+});
+
+describe("delivery inbox settlement", () => {
+	const host = "https://messagebox.1sat.app";
+	const tx = new Transaction();
+	tx.addOutput({ satoshis: 4, lockingScript: LockingScript.fromHex("51") });
+	tx.addOutput({ satoshis: 6, lockingScript: LockingScript.fromHex("51") });
+	const base: Omit<PeerMessage, "body"> = {
+		messageId: "paid-envelope",
+		sender: "sender",
+		created_at: "",
+		updated_at: "",
+	};
+
+	it("holds both paymail and cosign envelopes until the attached payment succeeds", async () => {
+		for (const kind of ["paymail", "tokens"] as const) {
+			const body =
+				kind === "paymail"
+					? {
+							beef: Utils.toHex(tx.toBEEF()),
+							outputIndex: 0,
+							derivationPrefix: "YQ==",
+							derivationSuffix: "Yg==",
+							senderIdentityKey: "sender",
+							alias: "alice",
+						}
+					: {
+							tokenId: "token",
+							vout: 0,
+							beef: tx.toAtomicBEEF(),
+							customInstructions: "cosign",
+						};
+			let outcome: PeerMessage["paymentOutcome"] = "failed";
+			const receipt: InboxReceipt = { peerPay: [], paymail: [], tokens: [] };
+			const acked: string[] = [];
+			const wallet = {
+				async internalizeAction() {
+					return { accepted: true };
+				},
+			} as unknown as WalletInterface;
+			const run = () =>
+				syncDeliveryInbox(
+					{ wallet } as OneSatContext,
+					host,
+					kind,
+					receipt,
+					() => ({
+						async listMessages() {
+							return [{ ...base, body, paymentOutcome: outcome }];
+						},
+						async acknowledgeMessage({ messageIds }) {
+							acked.push(...messageIds);
+							return "success";
+						},
+					}),
+				);
+			assert.deepEqual(await run(), { processed: 0, failed: 1 });
+			assert.equal(receipt[kind].length, 1);
+			assert.deepEqual(acked, []);
+			outcome = "internalized";
+			assert.deepEqual(await run(), { processed: 1, failed: 0 });
+			assert.deepEqual(acked, [base.messageId]);
+		}
+	});
+
+	it("classifies a recipient payment separately when cosign body settlement fails", async () => {
+		const receipt: InboxReceipt = { peerPay: [], paymail: [], tokens: [] };
+		const wallet = {
+			async internalizeAction({ outputs }) {
+				return { accepted: outputs[0]?.protocol === "wallet payment" };
+			},
+		} as WalletInterface;
+		const acked: string[] = [];
+		const result = await syncDeliveryInbox(
+			{ wallet } as OneSatContext,
+			host,
+			"tokens",
+			receipt,
+			(listingWallet) => ({
+				async listMessages({ messageBox }) {
+					assert.equal(messageBox, "cosign_token_inbox");
+					await listingWallet.internalizeAction({
+						tx: tx.toAtomicBEEF(),
+						outputs: [{ outputIndex: 1, protocol: "wallet payment" }],
+						description: "recipient payment",
+					});
+					return [
+						{
+							...base,
+							paymentOutcome: "internalized",
+							body: {
+								tokenId: "token",
+								vout: 0,
+								beef: tx.toAtomicBEEF(),
+								customInstructions: "cosign",
+							},
+						},
+					];
+				},
+				async acknowledgeMessage({ messageIds }) {
+					acked.push(...messageIds);
+					return "success";
+				},
+			}),
+		);
+		assert.deepEqual(result, { processed: 0, failed: 1 });
+		assert.deepEqual(receipt.paymail, [`${tx.id("hex")}.1`]);
+		assert.deepEqual(receipt.tokens, []);
+		assert.deepEqual(acked, []);
 	});
 });
 
@@ -337,7 +511,10 @@ describe("handle inbox wiring", () => {
 			/if \(!canRun\) return;\s*const timer = setInterval\(\s*\(\) => runSync\(HANDLE_INBOX_ONLY\),/,
 		);
 		assert.match(engine, /if \(oneColorReceived\) onOneColorReceived\(\);/);
-		assert.match(engine, /\{ silent: names === HANDLE_INBOX_ONLY \}/);
+		assert.match(
+			engine,
+			/silent: options\?\.silent \|\| names === HANDLE_INBOX_ONLY/,
+		);
 		assert.match(
 			engine,
 			/if \(!handleInboxSync\) return \{ processed: 0, failed: 0 \};/,
