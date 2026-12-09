@@ -67,6 +67,12 @@ describe("outpoint page layout", () => {
 		const viewer = read("components/outpoint/inscription-viewer.tsx");
 		assert.match(viewer, /sandbox="allow-scripts"/);
 		assert.doesNotMatch(viewer, /allow-same-origin/);
+		assert.match(viewer, /referrerPolicy="no-referrer"/);
+		// A placeholder covers the frame until loaded; the frame is never faded,
+		// since pages that draw on load or watch visibility stay blank at opacity 0.
+		assert.match(viewer, /onLoad=\{\(\) => setLoaded\(true\)\}/);
+		assert.match(viewer, /\{!loaded && \(/);
+		assert.doesNotMatch(viewer, /opacity-0/);
 		assert.doesNotMatch(viewer, /dangerouslySetInnerHTML/);
 		assert.match(
 			viewer,

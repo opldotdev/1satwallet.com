@@ -226,6 +226,37 @@ function CardView({ card }: { card: OutpointCard }) {
 	);
 }
 
+/**
+ * An HTML inscription in a sandbox of scripts only: never the
+ * same-origin grant, so the page runs as an opaque origin and cannot reach this site's storage or
+ * cookies, and no popups, forms or top navigation. A card-colored placeholder
+ * covers the frame until the page has loaded, so the dark card never flashes
+ * the white canvas a blank frame can show. The frame itself is never hidden
+ * or faded: pages that draw on load or watch their visibility must see a
+ * visible frame.
+ */
+function HtmlFrame({ src, title }: { src: string; title: string }) {
+	const [loaded, setLoaded] = useState(false);
+	return (
+		<>
+			<iframe
+				src={src}
+				title={title}
+				sandbox="allow-scripts"
+				referrerPolicy="no-referrer"
+				onLoad={() => setLoaded(true)}
+				className="absolute inset-0 size-full border-0"
+			/>
+			{!loaded && (
+				<div
+					aria-hidden
+					className="pointer-events-none absolute inset-0 animate-pulse bg-card"
+				/>
+			)}
+		</>
+	);
+}
+
 export function InscriptionViewer({
 	origin,
 	contentType,
@@ -259,14 +290,7 @@ export function InscriptionViewer({
 			</div>
 		);
 	} else if (type === ArtifactType.HTML) {
-		content = (
-			<iframe
-				src={src}
-				title={name}
-				sandbox="allow-scripts"
-				className="absolute inset-0 size-full border-0"
-			/>
-		);
+		content = <HtmlFrame key={src} src={src} title={name} />;
 	} else if (type === ArtifactType.Image || type === ArtifactType.SVG) {
 		content = (
 			<img
