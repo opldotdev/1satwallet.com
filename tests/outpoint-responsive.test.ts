@@ -80,6 +80,11 @@ describe("outpoint page layout", () => {
 		);
 	});
 
+	test("markdown images go through the OrdFS-only filter", () => {
+		const viewer = read("components/outpoint/inscription-viewer.tsx");
+		assert.match(viewer, /allowedMarkdownImageSrc\(/);
+	});
+
 	test("a failed metadata read is not shown as an empty output", () => {
 		const page = read("app/(main)/outpoint/[outpoint]/page.tsx");
 		assert.match(page, /error instanceof HttpError && error\.status === 404/);

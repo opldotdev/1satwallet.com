@@ -14,6 +14,7 @@ import {
 	artifactTypeOf,
 	baseContentType,
 } from "@/lib/util/artifact";
+import { allowedMarkdownImageSrc } from "@/lib/util/markdown-image";
 
 const ModelArtifact = dynamic(() => import("@/components/artifact/model"), {
 	ssr: false,
@@ -128,18 +129,31 @@ function TextView({ src, markdown }: { src: string; markdown: boolean }) {
 						a: ({ node: _node, ...props }) => (
 							<a {...props} target="_blank" rel="noopener noreferrer" />
 						),
-						img: ({ node: _node, alt, ...props }) => (
-							<img
-								{...props}
-								alt={alt ?? ""}
-								referrerPolicy="no-referrer"
-								// A relative or dead image link shows nothing rather
-								// than a broken-image box.
-								onError={(event) => {
-									event.currentTarget.style.display = "none";
-								}}
-							/>
-						),
+						// Only OrdFS images load: a remote one would tell its
+						// owner who opened the inscription.
+						img: ({ node: _node, alt, src: imageSrc, ...props }) => {
+							const allowed = allowedMarkdownImageSrc(
+								typeof imageSrc === "string" ? imageSrc : undefined,
+								src,
+							);
+							return allowed ? (
+								<img
+									{...props}
+									src={allowed}
+									alt={alt ?? ""}
+									referrerPolicy="no-referrer"
+									// A dead image link shows nothing rather than a
+									// broken-image box.
+									onError={(event) => {
+										event.currentTarget.style.display = "none";
+									}}
+								/>
+							) : (
+								<span className="text-muted-foreground">
+									[image not loaded{alt ? `: ${alt}` : ""}]
+								</span>
+							);
+						},
 					}}
 				>
 					{state.text}
