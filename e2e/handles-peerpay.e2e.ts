@@ -1,10 +1,12 @@
 import { HttpError, resolveHandle } from "@1sat/client";
-import { AuthFetch, type WalletInterface } from "@bsv/sdk";
+import { AuthFetch, LookupResolver, type WalletInterface } from "@bsv/sdk";
 import { endpointsOf } from "@/lib/chain-endpoints";
 import {
 	handleHostOf,
 	skeinRegistrationSignature,
 } from "@/lib/wallet/handle-registration";
+import { readMessageboxAdvertisements } from "@/lib/wallet/messagebox-advertisements";
+import { messageboxBaseUrl } from "@/lib/wallet/messagebox-url";
 import type { Browser } from "./support/agent-browser";
 import { testWalletA } from "./support/env";
 import { containing, type Locator, pattern } from "./support/page-query";
@@ -22,6 +24,8 @@ import {
 // There is one wallet in CI, so both payments go to A itself: the handle
 // payment to A's own handle, the PeerPay payment to A's own identity key.
 // Each comes back to A once A's inbox takes it, so a run costs the fees.
+// A's messagebox is never configured: it is what A's handle resolves to, as
+// the app finds it, and PeerPay to A's key goes where A advertises it.
 //
 // The tests run in order: Receive, then the handle (registered on the first
 // run), then the two payments. Each payment test finds or registers the
@@ -292,6 +296,72 @@ async function ensureHandle(browser: Browser): Promise<{
 	return { handle, registered };
 }
 
+const DISCOVERY_BUDGET = 65_000;
+const DISCOVERY_LOOKUP_TIMEOUT = 8_000;
+const PEERPAY_RECEIPT_BUDGET = 60_000;
+const PEERPAY_SEND_BUDGET = 45_000;
+
+/** Leave time to send the payment and observe its receipt after discovery. */
+async function ensureDiscoverable(
+	browser: Browser,
+	handle: string,
+): Promise<boolean> {
+	const deadline = browser.budgetEnd;
+	const remaining = () => {
+		const ms = deadline - Date.now();
+		if (ms <= 0) throw new Error("Wallet discovery exhausted its time budget");
+		return ms;
+	};
+	const resolver = new LookupResolver({ networkPreset: "testnet" });
+	const { identityKey } = await testWalletA();
+	const { messagebox } = await resolveHandle(handle, {
+		fetch: (input, init) =>
+			fetch(input, { ...init, signal: AbortSignal.timeout(remaining()) }),
+	});
+	const own = messageboxBaseUrl(messagebox);
+	const advertised = async () => {
+		const tokens = await readMessageboxAdvertisements(
+			resolver,
+			identityKey,
+			AbortSignal.timeout(Math.min(remaining(), DISCOVERY_LOOKUP_TIMEOUT)),
+		);
+		const hosts = [...new Set(tokens.map((token) => token.host))];
+		if (hosts.some((host) => host !== own)) {
+			throw new Error(
+				`Wallet A advertises ${hosts.join(", ")}. Its handle resolves to ${own}.`,
+			);
+		}
+		return hosts.includes(own);
+	};
+	if (await advertised()) return false;
+
+	await openReceive(browser);
+	await selectReceiveTab(browser, "PeerPay");
+	await browser.click(
+		inReceive({ role: "button", name: "Turn on" }),
+		remaining(),
+	);
+	await browser.waitUntil(
+		"wallet discovery to be sent",
+		inReceive({
+			role: "any",
+			text: containing("Wallet discovery is on. It can take a minute"),
+		}),
+		undefined,
+		undefined,
+		remaining(),
+	);
+	await closeDialog(browser, receiveDialog, "Receive");
+	// Each lookup is a round trip to the overlay, which paces the loop; a
+	// lookup's own timeout bounds it.
+	while (Date.now() < deadline) {
+		if (await advertised()) return true;
+	}
+	throw new Error(
+		`The overlay did not list wallet A's MessageBox at ${own} within the discovery budget.`,
+	);
+}
+
 /** The open dialog's review rows, label to value. */
 function readReview(browser: Browser) {
 	return browser.evaluate((css: string) => {
@@ -455,8 +525,10 @@ async function syncUntilOnHistory<A>(
 	done: (arg: A) => unknown,
 	arg: A,
 	explain: () => Promise<string>,
+	budget = 2 * CHAIN_TIMEOUT,
 ) {
-	const deadline = Date.now() + 2 * CHAIN_TIMEOUT;
+	const deadline = Math.min(Date.now() + budget, browser.budgetEnd);
+	const wait = (ms: number) => Math.max(0, Math.min(ms, deadline - Date.now()));
 	for (;;) {
 		await openWalletStatus(browser);
 		await browser.click(
@@ -465,7 +537,7 @@ async function syncUntilOnHistory<A>(
 				text: pattern(/^(Sync now|Retry sync)$/),
 				within: { role: "region", name: "Wallet connection" },
 			},
-			CHAIN_TIMEOUT,
+			wait(CHAIN_TIMEOUT),
 		);
 		await closeWalletStatus(browser);
 		await browser.click(sectionLink("History"));
@@ -476,7 +548,7 @@ async function syncUntilOnHistory<A>(
 		);
 		try {
 			try {
-				await browser.waitFor(description, done, arg, SYNC_TRY);
+				await browser.waitFor(description, done, arg, wait(SYNC_TRY));
 			} catch (error) {
 				if (!(error instanceof Error && error.message.startsWith("Timed out")))
 					throw error;
@@ -486,7 +558,7 @@ async function syncUntilOnHistory<A>(
 					role: "button",
 					name: "Refresh history",
 				});
-				await browser.waitFor(description, done, arg, SYNC_TRY);
+				await browser.waitFor(description, done, arg, wait(SYNC_TRY));
 			}
 			return;
 		} catch (error) {
@@ -495,7 +567,7 @@ async function syncUntilOnHistory<A>(
 			if (!notYet) throw error;
 			if (Date.now() >= deadline) {
 				throw new Error(
-					`Gave up after ${2 * CHAIN_TIMEOUT} ms of syncing: ${description}. ${await explain()}`,
+					`Gave up after ${budget} ms of syncing: ${description}. ${await explain()}`,
 					{ cause: error },
 				);
 			}
@@ -756,81 +828,107 @@ walletTest(
 
 walletTest(
 	"send: PeerPay to wallet A's own identity key is delivered and arrives in Incoming payments",
-	async (browser) => {
+	async (browser, t) => {
 		const wallet = await testWalletA();
-
-		const review = await reviewPayment(
-			browser,
-			wallet.identityKey,
-			PEERPAY_SATS,
-		);
-		expectReview(review, {
-			Recipient: wallet.identityKey,
-			"Identity key": undefined,
-			Memo: undefined,
-			Delivery:
-				"Through MessageBox (PeerPay). They need a PeerPay-compatible wallet.",
-			Amount: `${bsv(PEERPAY_SATS)} BSV`,
-		});
-		const txid = await confirmPayment(
-			browser,
-			PEERPAY_SATS,
-			"Delivered to their MessageBox. They receive it when their wallet next syncs.",
-		);
-		await finishPayment(browser);
-
-		// Delivered, so nothing is left to retry.
-		await browser.click(
-			{ role: "button", name: "Send", within: balanceRegion },
-			CHAIN_TIMEOUT,
-		);
-		await browser.waitUntil("the Send dialog", sendDialog);
-		const undelivered = await browser.query(
-			inSend({
-				role: "listitem",
-				text: containing("Paid, not yet delivered to their MessageBox."),
-			}),
-		);
-		if (undelivered.count !== 0) {
-			throw new Error(
-				`A PeerPay payment is still waiting for delivery: "${undelivered.text}"`,
-			);
+		const { handle } = await ensureHandle(browser);
+		const available =
+			browser.budgetEnd -
+			Date.now() -
+			PEERPAY_SEND_BUDGET -
+			PEERPAY_RECEIPT_BUDGET;
+		if (available <= 0)
+			throw new Error("Wallet setup left no time for discovery and payment");
+		if (
+			await browser.withTimeBudget(Math.min(available, DISCOVERY_BUDGET), () =>
+				ensureDiscoverable(browser, handle),
+			)
+		) {
+			t.diagnostic(`Turned on wallet discovery for ${handle}'s messagebox.`);
 		}
-		await closeDialog(browser, sendDialog, "Send");
+
+		const txid = await browser.withTimeBudget(PEERPAY_SEND_BUDGET, async () => {
+			const review = await reviewPayment(
+				browser,
+				wallet.identityKey,
+				PEERPAY_SATS,
+			);
+			expectReview(review, {
+				Recipient: wallet.identityKey,
+				"Identity key": undefined,
+				Memo: undefined,
+				Delivery:
+					"Through MessageBox (PeerPay). They need a PeerPay-compatible wallet.",
+				Amount: `${bsv(PEERPAY_SATS)} BSV`,
+			});
+			const sentTxid = await confirmPayment(
+				browser,
+				PEERPAY_SATS,
+				"Delivered to their MessageBox. They receive it when their wallet next syncs.",
+			);
+			await finishPayment(browser);
+
+			// Delivered, so nothing is left to retry.
+			await browser.click(
+				{ role: "button", name: "Send", within: balanceRegion },
+				CHAIN_TIMEOUT,
+			);
+			await browser.waitUntil("the Send dialog", sendDialog);
+			const undelivered = await browser.query(
+				inSend({
+					role: "listitem",
+					text: containing("Paid, not yet delivered to their MessageBox."),
+				}),
+			);
+			if (undelivered.count !== 0) {
+				throw new Error(
+					`A PeerPay payment is still waiting for delivery: "${undelivered.text}"`,
+				);
+			}
+			await closeDialog(browser, sendDialog, "Send");
+
+			return sentTxid;
+		});
 
 		// The payment inbox takes it on the next sync and lists it as received:
 		// from wallet A, for this amount, with no Failed or Not accepted badge.
 		const incoming = {
 			key: wallet.identityKey,
+			txid,
 			amount: `+${bsv(PEERPAY_SATS)} BSV`,
 		};
-		await syncUntilOnHistory(
-			browser,
-			`the PeerPay payment ${txid} in Incoming payments`,
-			(args: { key: string; amount: string }) =>
-				Array.from(
-					document.querySelectorAll(
-						'section[aria-label="Incoming payments"] [data-slot="incoming-payment-row"]',
+		await browser.withTimeBudget(PEERPAY_RECEIPT_BUDGET, () =>
+			syncUntilOnHistory(
+				browser,
+				`the PeerPay payment ${txid} in Incoming payments`,
+				(args: { key: string; txid: string; amount: string }) =>
+					Array.from(
+						document.querySelectorAll(
+							'section[aria-label="Incoming payments"] [data-slot="incoming-payment-row"]',
+						),
+					).some(
+						(row) =>
+							row.getAttribute("data-txid") === args.txid &&
+							row.getAttribute("data-payment-status") === "received" &&
+							row.querySelector(`[title="${args.key}"]`) !== null &&
+							(row.textContent ?? "").includes(args.amount),
 					),
-				).some(
-					(row) =>
-						row.querySelector(`[title="${args.key}"]`) !== null &&
-						(row.textContent ?? "").includes(args.amount) &&
-						!/Failed|Not accepted/.test(row.textContent ?? ""),
-				),
-			incoming,
-			async () => {
-				const rows = await browser.evaluate(
-					() =>
-						Array.from(
-							document.querySelectorAll(
-								'section[aria-label="Incoming payments"] [data-slot="incoming-payment-row"]',
+				incoming,
+				async () => {
+					const rows = await browser.evaluate(
+						() =>
+							Array.from(
+								document.querySelectorAll(
+									'section[aria-label="Incoming payments"] [data-slot="incoming-payment-row"]',
+								),
+							).map((row) =>
+								(row.textContent ?? "").replace(/\s+/g, " ").trim(),
 							),
-						).map((row) => (row.textContent ?? "").replace(/\s+/g, " ").trim()),
-					null,
-				);
-				return `Incoming payments: ${JSON.stringify(rows)}`;
-			},
+						null,
+					);
+					return `Incoming payments: ${JSON.stringify(rows)}`;
+				},
+				PEERPAY_RECEIPT_BUDGET,
+			),
 		);
 	},
 );

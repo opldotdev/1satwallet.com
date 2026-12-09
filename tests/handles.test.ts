@@ -3,30 +3,52 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { OneSatContext, SyncTransactionInboxResult } from "@1sat/actions";
-import type { HandleResolution } from "@1sat/client";
+import { type HandleResolution, parseHandle } from "@1sat/client";
 import { HANDLE_CERT_TYPE } from "@1sat/types";
 import {
+	Certificate,
 	MasterCertificate,
 	PrivateKey,
 	ProtoWallet,
+	Utils,
 	type WalletInterface,
 } from "@bsv/sdk";
 import {
+	accountMessageboxes,
 	createHandleInboxSync,
-	formatHandle,
+	createOwnHandleResolver,
 	type HeldHandle,
 	listHandles,
+	messageboxesOf,
+	primaryFirst,
+	resolveVerifiedHandle,
+	syncResolvedInboxes,
 } from "@/lib/wallet/handles";
 
-const ctx = { wallet: {} } as unknown as OneSatContext;
+/** The account's identity key: its handles resolve to it. */
+const OWN_KEY = `02${"1f".repeat(32)}`;
+const ownWallet = { getPublicKey: async () => ({ publicKey: OWN_KEY }) };
+const ctx = { chain: "test", wallet: ownWallet } as unknown as OneSatContext;
 const held = (handle: string, domain: string): HeldHandle => ({
 	handle,
 	domain,
 	certifier: "c",
 	serialNumber: handle,
 });
-const resolution = (messagebox: string, ttl = 60) =>
-	({ messagebox, ttl }) as unknown as HandleResolution;
+const resolution = (
+	messagebox: string,
+	ttl = 60,
+	over: Partial<HandleResolution> = {},
+) =>
+	({
+		messagebox,
+		ttl,
+		identityKey: OWN_KEY,
+		revoked: false,
+		...over,
+	}) as unknown as HandleResolution;
+const responseFor = (handle: string, url: string, identityKey = OWN_KEY) =>
+	resolution(url, 60, { ...parseHandle(handle), identityKey });
 const empty = (): SyncTransactionInboxResult => ({ received: [], skipped: [] });
 
 // Failures are logged; keep the test output to the assertions.
@@ -50,12 +72,9 @@ afterEach(() => {
 });
 
 describe("listHandles", () => {
-	it("decrypts held handle certificates and skips one that can't be decrypted", async () => {
+	it("paginates held certificates and reports a decryption failure separately", async () => {
 		const certifier = new ProtoWallet(PrivateKey.fromRandom());
 		const subject = new ProtoWallet(PrivateKey.fromRandom());
-		const { publicKey: certifierKey } = await certifier.getPublicKey({
-			identityKey: true,
-		});
 		const { publicKey: subjectKey } = await subject.getPublicKey({
 			identityKey: true,
 		});
@@ -72,34 +91,73 @@ describe("listHandles", () => {
 			{ handle: "mallory", domain: "testnet.1sat.app" },
 			HANDLE_CERT_TYPE,
 		);
-		let listArgs: unknown;
+		const late = await MasterCertificate.issueCertificateForSubject(
+			certifier,
+			subjectKey,
+			{ handle: "work", domain: "custom.example" },
+			HANDLE_CERT_TYPE,
+		);
+		const asWalletResult = (cert: MasterCertificate) => ({
+			...cert,
+			signature: cert.signature ?? "",
+			keyring: cert.masterKeyring,
+		});
+		const certificates = [
+			asWalletResult(foreign),
+			...Array.from({ length: 9 }, () => asWalletResult(issued)),
+			asWalletResult(late),
+		];
+		const offsets: number[] = [];
 		const wallet = {
-			listCertificates: async (args: unknown) => {
-				listArgs = args;
+			listCertificates: async ({ offset = 0, limit = 10 }) => {
+				offsets.push(offset);
 				return {
-					totalCertificates: 2,
-					certificates: [
-						{ ...issued, keyring: issued.masterKeyring },
-						{ ...foreign, keyring: foreign.masterKeyring },
-					],
+					totalCertificates: certificates.length,
+					certificates: certificates.slice(offset, offset + limit),
 				};
 			},
 			decrypt: subject.decrypt.bind(subject),
-		} as unknown as WalletInterface;
+			getPublicKey: subject.getPublicKey.bind(subject),
+		} satisfies Pick<
+			WalletInterface,
+			"listCertificates" | "decrypt" | "getPublicKey"
+		>;
 
-		const handles = await listHandles(wallet);
-		assert.deepEqual(listArgs, { types: [HANDLE_CERT_TYPE], certifiers: [] });
-		assert.deepEqual(handles, [
-			{
-				handle: "alice",
-				domain: "testnet.1sat.app",
-				certifier: certifierKey,
-				serialNumber: issued.serialNumber,
-			},
+		const boxes = await accountMessageboxes(wallet, "test", {
+			resolve: async (h) =>
+				responseFor(
+					h,
+					`https://box.example/${parseHandle(h).handle}`,
+					subjectKey,
+				),
+		});
+		assert.deepEqual(offsets, [0, 10]);
+		assert.deepEqual(boxes.handles, [
+			"@alice@testnet.1sat.app",
+			"@work@custom.example",
 		]);
-		assert.equal(formatHandle(handles[0]), "@alice@testnet.1sat.app");
-		assert.equal(handleLogs().length, 1);
-		assert.match(String(handleLogs()[0][0]), /decrypt-certificate failed/);
+		assert.deepEqual(boxes.hosts, [
+			"https://box.example/alice",
+			"https://box.example/work",
+		]);
+		assert.equal(boxes.own, null);
+		assert.equal(boxes.certificateFailures?.length, 1);
+		await assert.rejects(listHandles(wallet), AggregateError);
+
+		const onlyUnreadable = {
+			...wallet,
+			listCertificates: async () => ({
+				totalCertificates: 1,
+				certificates: [certificates[0]],
+			}),
+		};
+		const failed = await accountMessageboxes(onlyUnreadable, "test");
+		assert.equal(failed.certificateFailures?.length, 1);
+		const sync = createHandleInboxSync({
+			...ctx,
+			wallet: onlyUnreadable,
+		} as unknown as OneSatContext);
+		assert.equal((await sync()).failed, 1);
 	});
 });
 
@@ -120,7 +178,7 @@ describe("createHandleInboxSync", () => {
 				held("carol", "other.example"),
 				held("alice", "testnet.1sat.app"),
 			],
-			resolveHandle: async (h) => resolution(boxes[h]),
+			resolveHandle: async (h) => responseFor(h, boxes[h]),
 			syncInbox: async (_c, input) => {
 				calls.push(input);
 				return empty();
@@ -146,9 +204,9 @@ describe("createHandleInboxSync", () => {
 		const sync = createHandleInboxSync(ctx, {
 			now: () => clock,
 			listHandles: async () => [held("alice", "a.example")],
-			resolveHandle: async () => {
+			resolveHandle: async (h) => {
 				resolves += 1;
-				return resolution("https://alice.a.example", 60);
+				return responseFor(h, "https://alice.a.example");
 			},
 			syncInbox: async (_c, input) => {
 				calls.push(input);
@@ -170,9 +228,9 @@ describe("createHandleInboxSync", () => {
 		let resolves = 0;
 		const sync = createHandleInboxSync(ctx, {
 			listHandles: async () => [held("alice", "a.example")],
-			resolveHandle: async () => {
+			resolveHandle: async (h) => {
 				resolves += 1;
-				return resolution("https://alice.a.example", 0);
+				return { ...responseFor(h, "https://alice.a.example"), ttl: 0 };
 			},
 			syncInbox: async () => empty(),
 		});
@@ -190,7 +248,7 @@ describe("createHandleInboxSync", () => {
 			],
 			resolveHandle: async (h) => {
 				if (h.startsWith("@gone")) throw new Error("404");
-				return resolution("https://bob.a.example", 0);
+				return responseFor(h, "https://bob.a.example");
 			},
 			syncInbox: async (_c, input) => {
 				calls.push(input);
@@ -223,7 +281,7 @@ describe("createHandleInboxSync", () => {
 				held("b", "x.example"),
 				held("c", "x.example"),
 			],
-			resolveHandle: async (h) => resolution(boxes[h]),
+			resolveHandle: async (h) => responseFor(h, boxes[h]),
 			syncInbox: async (_c, { messageboxUrl }) => {
 				visited.push(messageboxUrl);
 				if (messageboxUrl === "https://throws.example") {
@@ -267,7 +325,7 @@ describe("createHandleInboxSync", () => {
 	it("counts messages left in a box as waiting, never as failed, and logs each once", async () => {
 		const sync = createHandleInboxSync(ctx, {
 			listHandles: async () => [held("a", "main.example")],
-			resolveHandle: async () => resolution("https://main.example", 0),
+			resolveHandle: async (h) => responseFor(h, "https://main.example"),
 			syncInbox: async () => ({
 				received: [],
 				skipped: [
@@ -296,7 +354,7 @@ describe("createHandleInboxSync", () => {
 		const sync = createHandleInboxSync(ctx, {
 			overlayFor: async () => "https://testnet.openex.dev",
 			listHandles: async () => [held("a", "test.example")],
-			resolveHandle: async () => resolution("https://test.example", 0),
+			resolveHandle: async (h) => responseFor(h, "https://test.example"),
 			syncInbox: async () => ({
 				received: [
 					{ messageId: "m", txid: "dd", sender: "02", assetIds: ["dd_0"] },
@@ -345,13 +403,347 @@ describe("createHandleInboxSync", () => {
 			},
 		});
 		await assert.rejects(sync(), (error: Error) => {
-			assert.match(error.message, /handle certificates failed/);
-			assert.equal(error.cause, cause);
+			assert.equal(error, cause);
 			return true;
 		});
 		// The next run starts afresh.
 		await assert.rejects(sync());
 	});
+});
+
+describe("account messageboxes (derived from held handles, never configured)", () => {
+	const resolver = (boxes: Record<string, HandleResolution | Error>) =>
+		createOwnHandleResolver({
+			resolveHandle: async (h) => {
+				const answer = boxes[h];
+				if (!answer) throw new Error(`no stub for ${h}`);
+				if (answer instanceof Error) throw answer;
+				return { ...parseHandle(h), ...answer };
+			},
+		});
+
+	it("takes the own box from the handle's resolution", async () => {
+		const boxes = await messageboxesOf(
+			[held("e2e", "testnet.1sat.app")],
+			"test",
+			OWN_KEY,
+			resolver({
+				"@e2e@testnet.1sat.app": resolution(
+					"https://accounts.testnet.1sat.app/messagebox",
+					300,
+				),
+			}),
+		);
+		assert.deepEqual(boxes, {
+			handles: ["@e2e@testnet.1sat.app"],
+			own: "https://accounts.testnet.1sat.app/messagebox",
+			hosts: ["https://accounts.testnet.1sat.app/messagebox"],
+			unresolved: [],
+		});
+	});
+
+	it("lists each distinct box once, the primary handle's first", async () => {
+		const handles = [
+			held("away", "other.example"),
+			held("me", "testnet.1sat.app"),
+			held("work", "work.example"),
+			held("foreign", "1SAT.APP"),
+			held("me", "testnet.1sat.app"),
+		];
+		assert.deepEqual(primaryFirst(handles, "test"), [
+			"@away@other.example",
+			"@me@testnet.1sat.app",
+			"@work@work.example",
+		]);
+		const boxes = await messageboxesOf(
+			handles,
+			"test",
+			OWN_KEY,
+			resolver({
+				"@me@testnet.1sat.app": resolution("https://box.testnet.example"),
+				"@away@other.example": resolution("https://box.other.example"),
+				"@work@work.example": resolution("https://box.testnet.example"),
+			}),
+			{ designations: ["@away@other.example", "@foreign@1sat.app"] },
+		);
+		assert.equal(boxes.own, "https://box.other.example");
+		assert.deepEqual(boxes.hosts, [
+			"https://box.other.example",
+			"https://box.testnet.example",
+		]);
+		assert.deepEqual(boxes.unresolved, []);
+	});
+
+	it("has no messagebox without a handle, and asks nobody", async () => {
+		let asked = false;
+		const boxes = await accountMessageboxes(
+			{
+				listCertificates: async () => ({
+					totalCertificates: 0,
+					certificates: [],
+				}),
+				decrypt: async () => {
+					throw new Error("nothing to decrypt");
+				},
+				getPublicKey: async () => {
+					asked = true;
+					return { publicKey: OWN_KEY };
+				},
+			} as unknown as WalletInterface,
+			"test",
+			{
+				resolve: async () => {
+					asked = true;
+					throw new Error("no handle to resolve");
+				},
+			},
+		);
+		assert.deepEqual(boxes, {
+			handles: [],
+			own: null,
+			hosts: [],
+			unresolved: [],
+		});
+		assert.equal(asked, false);
+	});
+
+	it("keeps no box from a handle that is another key's, revoked, not https or unresolvable", async () => {
+		const handles = [
+			held("me", "testnet.1sat.app"),
+			held("sold", "a.example"),
+			held("revoked", "a.example"),
+			held("plain", "a.example"),
+			held("gone", "a.example"),
+			held("ok", "a.example"),
+		];
+		const boxes = await messageboxesOf(
+			handles,
+			"test",
+			OWN_KEY,
+			resolver({
+				"@me@testnet.1sat.app": resolution("https://me.example"),
+				"@sold@a.example": resolution("https://sold.example", 60, {
+					identityKey: `03${"2e".repeat(32)}`,
+				}),
+				"@revoked@a.example": resolution("https://revoked.example", 60, {
+					revoked: true,
+				}),
+				"@plain@a.example": resolution("http://plain.example"),
+				"@gone@a.example": new Error("HTTP 404"),
+				"@ok@a.example": resolution("https://ok.example"),
+			}),
+		);
+		assert.equal(boxes.own, null);
+		assert.deepEqual(boxes.choices, ["@me@testnet.1sat.app", "@ok@a.example"]);
+		assert.deepEqual(boxes.hosts, ["https://me.example", "https://ok.example"]);
+		assert.deepEqual(boxes.unresolved, [
+			"@sold@a.example",
+			"@revoked@a.example",
+			"@plain@a.example",
+			"@gone@a.example",
+		]);
+		// Each is logged in full.
+		assert.equal(handleLogs().length, 4);
+	});
+
+	it("has no own box when the primary handle doesn't resolve, and never takes another's", async () => {
+		const boxes = await messageboxesOf(
+			[held("me", "testnet.1sat.app"), held("ok", "a.example")],
+			"test",
+			OWN_KEY,
+			resolver({
+				"@me@testnet.1sat.app": new Error("HTTP 503"),
+				"@ok@a.example": resolution("https://ok.example"),
+			}),
+			{ designations: ["@me@testnet.1sat.app"], choice: "@ok@a.example" },
+		);
+		assert.equal(boxes.own, null);
+		assert.deepEqual(boxes.hosts, ["https://ok.example"]);
+		assert.deepEqual(boxes.unresolved, ["@me@testnet.1sat.app"]);
+	});
+	it("rejects a same-key response for a different handle and a query-bearing box", async () => {
+		const boxes = await messageboxesOf(
+			[held("alice", "custom.example"), held("work", "custom.example")],
+			"test",
+			OWN_KEY,
+			resolver({
+				"@alice@custom.example": resolution("https://wrong.example", 0, {
+					handle: "bob",
+				}),
+				"@work@custom.example": resolution("https://box.example/inbox?wrong=1"),
+			}),
+		);
+		assert.deepEqual(boxes.hosts, []);
+		assert.deepEqual(boxes.unresolved, [
+			"@alice@custom.example",
+			"@work@custom.example",
+		]);
+	});
+
+	it("checks the manifest certifier, signed binding and outpoint", async () => {
+		const signer = new ProtoWallet(PrivateKey.fromRandom());
+		const certifier = (await signer.getPublicKey({ identityKey: true }))
+			.publicKey;
+		const handle = "@alice@custom.example";
+		const cert = new Certificate(
+			HANDLE_CERT_TYPE,
+			Utils.toBase64(Array(32).fill(1)),
+			OWN_KEY,
+			certifier,
+			`${"b".repeat(64)}.0`,
+			{
+				handle: Utils.toBase64(Utils.toArray("alice", "utf8")),
+				domain: Utils.toBase64(Utils.toArray("custom.example", "utf8")),
+			},
+		);
+		await cert.sign(signer);
+		const reply = {
+			...responseFor(handle, "https://box.example/inbox/"),
+			certificate: cert,
+		};
+		let trust = certifier;
+		let checked = 0;
+		const deps = {
+			fetch: (async (input) =>
+				Response.json(
+					String(input).endsWith("/manifest.json")
+						? {
+								metanet: {
+									trust: { publicKey: trust },
+									handles: { version: "1.0" },
+								},
+							}
+						: reply,
+				)) as typeof fetch,
+			checkRevocation: async (outpoint: string, chain: string) => {
+				assert.equal(outpoint, cert.revocationOutpoint);
+				assert.equal(chain, "test");
+				checked++;
+			},
+		};
+		assert.equal(
+			(await resolveVerifiedHandle(handle, "test", undefined, deps)).messagebox,
+			"https://box.example/inbox",
+		);
+		trust = OWN_KEY;
+		await assert.rejects(
+			resolveVerifiedHandle(handle, "test", undefined, deps),
+			/manifest/,
+		);
+		trust = certifier;
+		await assert.rejects(
+			resolveVerifiedHandle(handle, "test", undefined, {
+				...deps,
+				checkRevocation: async () => {
+					throw new Error("spent");
+				},
+			}),
+			/spent/,
+		);
+		cert.fields.handle = Utils.toBase64(Utils.toArray("bob", "utf8"));
+		await assert.rejects(
+			resolveVerifiedHandle(handle, "test", undefined, deps),
+			/manifest/,
+		);
+		assert.equal(checked, 1);
+	});
+
+	it("honors the holder's signed designation over a built-in handle", async () => {
+		const subject = new ProtoWallet(PrivateKey.fromRandom());
+		const issuer = new ProtoWallet(PrivateKey.fromRandom());
+		const subjectKey = (await subject.getPublicKey({ identityKey: true }))
+			.publicKey;
+		const issue = (
+			signer: ProtoWallet,
+			handle: string,
+			domain: string,
+			type = HANDLE_CERT_TYPE,
+		) =>
+			MasterCertificate.issueCertificateForSubject(
+				signer,
+				subjectKey,
+				{ handle, domain },
+				type,
+			);
+		const certificates = await Promise.all([
+			issue(issuer, "alice", "testnet.1sat.app"),
+			issue(issuer, "work", "custom.example"),
+			issue(
+				subject,
+				"work",
+				"custom.example",
+				"myjPvkwiyYPEpN5LrLLePQFYA7R6ES8TqTFGOAYg/V0=",
+			),
+		]);
+		const boxes = await accountMessageboxes(
+			{
+				getPublicKey: subject.getPublicKey.bind(subject),
+				decrypt: subject.decrypt.bind(subject),
+				listCertificates: async () => ({
+					totalCertificates: certificates.length,
+					certificates: certificates.map((cert) => ({
+						...cert,
+						signature: cert.signature ?? "",
+						keyring: cert.masterKeyring,
+					})),
+				}),
+			},
+			"test",
+			{
+				resolve: async (h) =>
+					responseFor(
+						h,
+						`https://box.example/${parseHandle(h).handle}`,
+						subjectKey,
+					),
+			},
+		);
+		assert.equal(boxes.own, "https://box.example/work");
+		assert.deepEqual(boxes.hosts, [
+			"https://box.example/work",
+			"https://box.example/alice",
+		]);
+	});
+
+	for (const inbox of ["paymail", "cosign"] as const) {
+		it(`collects queued ${inbox} deliveries from the former primary after a change`, async () => {
+			const heldHandles = [
+				held("alice", "testnet.1sat.app"),
+				held("work", "custom.example"),
+			];
+			const oldBox = "https://boxes.example/old";
+			const newBox = "https://boxes.example/new";
+			const resolve = resolver({
+				"@alice@testnet.1sat.app": resolution(oldBox),
+				"@work@custom.example": resolution(newBox),
+			});
+			const before = await messageboxesOf(
+				heldHandles,
+				"test",
+				OWN_KEY,
+				resolve,
+				{ choice: "@alice@testnet.1sat.app" },
+			);
+			const queue = new Set([before.own]);
+			const after = await messageboxesOf(
+				heldHandles,
+				"test",
+				OWN_KEY,
+				resolve,
+				{ choice: "@work@custom.example" },
+			);
+			const visited: string[] = [];
+			assert.deepEqual(
+				await syncResolvedInboxes(after, inbox, async (box) => {
+					visited.push(box);
+					return { processed: queue.delete(box) ? 1 : 0, failed: 0 };
+				}),
+				{ processed: 1, failed: 0 },
+			);
+			assert.deepEqual(visited, [newBox, oldBox]);
+			assert.equal(queue.size, 0);
+		});
+	}
 });
 
 describe("1Color receive view", () => {

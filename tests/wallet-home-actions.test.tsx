@@ -21,6 +21,15 @@ const bob = {
 	revoked: false,
 };
 
+const me = {
+	...bob,
+	handle: "me",
+	domain: "1sat.app",
+	identityKey,
+	certificate: { subject: identityKey },
+	messagebox: "https://box.me.example",
+};
+
 const stubs = {
 	toolbox: {
 		chain: "main",
@@ -44,6 +53,9 @@ const stubs = {
 		refetch: async () => {},
 	} as Record<string, unknown>,
 	sent: [] as unknown[],
+	boxError: null as Error | null,
+	overlayError: null as Error | null,
+	advertisedBox: null as string | null,
 };
 
 const Plain = ({ children }: { children?: ReactNode }) =>
@@ -100,22 +112,43 @@ describe("wallet home Send and Receive", () => {
 				},
 			},
 		}));
+		// The wallet's own handle resolves to its own key and messagebox;
+		// any other handle is Bob's.
 		await stub("@1sat/client", (real) => ({
 			...real,
-			resolveHandle: async () => bob,
+			resolveHandle: async (handle: string) =>
+				handle === "@me@1sat.app" ? me : bob,
 		}));
 		mock.module("@/providers/wallet-toolbox-provider", () => ({
 			useWalletToolbox: () => stubs.toolbox,
+		}));
+		await stub("@/lib/wallet/handles", (real) => ({
+			...real,
+			accountMessageboxes: async () => {
+				if (stubs.boxError) throw stubs.boxError;
+				const own = (stubs.handles.data as unknown[]).length
+					? me.messagebox
+					: null;
+				return {
+					handles: own ? ["@me@1sat.app"] : [],
+					own,
+					hosts: own ? [own] : [],
+					unresolved: [],
+				};
+			},
 		}));
 		// Discovery reads the overlay; here it answers at once that the box
 		// isn't advertised, so no request leaves the test.
 		await stub("@/lib/wallet/messagebox-discovery", (real) => ({
 			...real,
 			liveDiscoveryDeps: () => ({
-				ownHost: "https://messagebox.example",
+				ownHost: me.messagebox,
+				advertisements: async () => {
+					if (stubs.overlayError) throw stubs.overlayError;
+					return stubs.advertisedBox ? [{ host: stubs.advertisedBox }] : [];
+				},
 				lookup: async () => ({ outputs: 0, answered: true }),
 				client: {
-					queryAdvertisements: async () => [],
 					revokeHostAdvertisement: async () => {
 						throw new Error("not in this test");
 					},
@@ -171,6 +204,9 @@ describe("wallet home Send and Receive", () => {
 	beforeEach(() => {
 		document.body.innerHTML = "";
 		stubs.sent.length = 0;
+		stubs.boxError = null;
+		stubs.overlayError = null;
+		stubs.advertisedBox = null;
 		stubs.toolbox.connectionMode = "built-in";
 		stubs.toolbox.identityKey = identityKey;
 	});
@@ -271,12 +307,62 @@ describe("wallet home Send and Receive", () => {
 			a.textContent?.includes("Register on the handle site"),
 		);
 		assert.equal(link?.getAttribute("href"), "https://accounts.1sat.app");
+		// No handle, so no messagebox: PeerPay says so in one line, and offers
+		// no discovery to pay for.
+		await press(document.querySelectorAll('[role="tab"]')[2]);
+		assert.match(
+			document.body.textContent ?? "",
+			/Get a handle to receive payments here\./,
+		);
+		assert.doesNotMatch(
+			document.body.textContent ?? "",
+			/Turn on wallet discovery/,
+		);
 		stubs.handles = {
 			...stubs.handles,
 			data: [
 				{ handle: "me", domain: "1sat.app", certifier: "c", serialNumber: "s" },
 			],
 		};
+	});
+
+	it("shows a certificate lookup error on Receive", async () => {
+		stubs.boxError = new Error("storage unavailable");
+		await mount();
+		await press(document.querySelectorAll('[role="tab"]')[2]);
+		assert.match(
+			document.body.textContent ?? "",
+			/Your handle couldn't be checked/,
+		);
+		assert.doesNotMatch(
+			document.body.textContent ?? "",
+			/Get a handle to receive payments here/,
+		);
+	});
+
+	it("shows an overlay lookup error on Receive", async () => {
+		stubs.overlayError = new Error("overlay offline");
+		await mount();
+		await press(document.querySelectorAll('[role="tab"]')[2]);
+		assert.match(
+			document.body.textContent ?? "",
+			/Discovery couldn't be checked right now/,
+		);
+		assert.doesNotMatch(
+			document.body.textContent ?? "",
+			/Turn on wallet discovery/,
+		);
+	});
+
+	it("shows a different advertised path and leaves updating discovery to the owner", async () => {
+		stubs.advertisedBox = `${me.messagebox}/old`;
+		await mount();
+		await press(document.querySelectorAll('[role="tab"]')[2]);
+		assert.match(
+			document.body.textContent ?? "",
+			/still advertises https:\/\/box\.me\.example\/old/,
+		);
+		assert.ok(button("Update discovery"));
 	});
 
 	it("keeps an external wallet to its address", async () => {

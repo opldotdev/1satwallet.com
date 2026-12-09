@@ -145,10 +145,26 @@ describe("testnet surfaces", () => {
 		assert.match(choice, /onChange\(checked \? "test" : "main"\)/);
 	});
 
-	it("syncs messages from the chain's messagebox", () => {
+	it("syncs paymail and cosign deliveries from handle-derived messageboxes", () => {
 		const engine = read("providers/hooks/use-sync-engine.ts");
-		assert.match(engine, /endpointsOf\(chain\)/);
-		assert.match(engine, /syncMessages\.execute\(ctx, \{ messageboxUrl \}\)/);
+		assert.match(engine, /accountMessageboxes\(wallet, chain\)/);
+		assert.match(
+			engine,
+			/syncResolvedInboxes\(\s*boxes,\s*"paymail",\s*async \(messageboxUrl\)/,
+		);
+		assert.match(
+			engine,
+			/syncMessages\.execute\(ctx, \{\s*messageboxUrl,?\s*\}\)/,
+		);
+		assert.match(
+			engine,
+			/syncResolvedInboxes\(\s*await messageboxes\(\),\s*"cosign",/,
+		);
+		assert.match(
+			engine,
+			/syncCosignDeliveries\.execute\(ctx, \{ messageboxUrl \}\)/,
+		);
+		assert.doesNotMatch(engine, /endpointsOf\(chain\)/);
 	});
 
 	it("shows a testnet badge in the wallet header and the faucet under the balance", () => {
