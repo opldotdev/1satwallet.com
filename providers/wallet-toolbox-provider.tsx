@@ -61,6 +61,8 @@ import {
 	reportFailure,
 } from "@/lib/runtime-diagnostics";
 import { createStackServices } from "@/lib/stack";
+import { announceInboxReceipt } from "@/lib/wallet/announce-arrival";
+import type { InboxReceipt } from "@/lib/wallet/arrival-alerts";
 import type { AssetSurfaceState } from "@/lib/wallet/asset-query-state";
 import {
 	createColorContext,
@@ -314,6 +316,7 @@ interface WalletToolboxContextValue {
 
 	syncStatus: SyncStatus;
 	syncTasks: SyncTasksState;
+	liveInboxFailed: boolean;
 	syncWallet: () => void;
 	syncEvents: SyncEvent[];
 	clearSyncEvents: () => void;
@@ -684,6 +687,14 @@ export function WalletToolboxProvider({
 	const onOneColorReceived = useCallback(() => {
 		void queryClient.invalidateQueries({ queryKey: ["one-color"] });
 	}, [queryClient]);
+	// What the inbox took shows up at once: in the activity list and as an alert.
+	const onInboxReceived = useCallback(
+		async (receipt: InboxReceipt, chain: Chain, identityKey: string) => {
+			void queryClient.invalidateQueries({ queryKey: ["wallet-actions"] });
+			await announceInboxReceipt(receipt, chain, identityKey);
+		},
+		[queryClient],
+	);
 	const syncEngine = useSyncEngine({
 		isInitialized,
 		ownedByWebsite: connectionMode === "built-in",
@@ -698,9 +709,15 @@ export function WalletToolboxProvider({
 		syncRevision,
 		refreshBalance,
 		onOneColorReceived,
+		onInboxReceived,
 	});
-	const { stopSyncWorkers, syncWallet, syncEngineActive, syncTasks } =
-		syncEngine;
+	const {
+		stopSyncWorkers,
+		syncWallet,
+		syncEngineActive,
+		syncTasks,
+		liveInboxFailed,
+	} = syncEngine;
 
 	const clearIdentityQueries = useCallback(() => {
 		queryClient.removeQueries({ queryKey: ["wallet-balance"] });
@@ -1606,6 +1623,7 @@ export function WalletToolboxProvider({
 			lastRotationOutpoint,
 			syncStatus,
 			syncTasks,
+			liveInboxFailed,
 			syncWallet: syncWallet,
 			syncEvents: syncEvents,
 			clearSyncEvents: clearSyncEvents,
@@ -1657,6 +1675,7 @@ export function WalletToolboxProvider({
 			lastRotationOutpoint,
 			syncStatus,
 			syncTasks,
+			liveInboxFailed,
 			syncWallet,
 			syncEvents,
 			clearSyncEvents,

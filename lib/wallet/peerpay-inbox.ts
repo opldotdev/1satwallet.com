@@ -113,7 +113,7 @@ export interface PeerPayInboxDeps {
 	hosts: string[];
 	clientFor: (host: string) => InboxClient;
 	wallet: InboxWallet;
-	record: (outcome: InboxSyncOutcome) => void;
+	record: (outcome: InboxSyncOutcome) => ReadonlySet<string>;
 	/** The account synced; it scopes what is logged only once. */
 	account: { chain: Chain; identityKey: string };
 	now?: () => number;
@@ -127,6 +127,8 @@ export interface PeerPayInboxResult {
 	leftByHost: ReadonlyMap<string, number>;
 	/** Boxes that could not be read this time. */
 	unreachableHosts: string[];
+	/** The payments this run took into the wallet. */
+	received: { key: string; sender: string; satoshis: number }[];
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -569,6 +571,7 @@ export async function syncPeerPayInbox(
 
 	const acks = new Map<string, string[]>();
 	const updates: IncomingPaymentUpdate[] = [];
+	const accepted: PeerPayInboxResult["received"] = [];
 	for (const [key, copies] of groups) {
 		const settled = await settle(`${account}:${key}`, copies, deps.wallet);
 		const { payment } = settled;
@@ -586,6 +589,11 @@ export async function syncPeerPayInbox(
 		if (settled.status === "failed") failed += 1;
 		if (settled.status !== "received") continue;
 		processed += 1;
+		accepted.push({
+			key,
+			sender: payment.sender,
+			satoshis: payment.token.amount,
+		});
 		for (const copy of copies) {
 			if (copy.deliveryFeeFailed) {
 				// The fee attached to the message is still owed: listing it again
@@ -607,6 +615,23 @@ export async function syncPeerPayInbox(
 		}
 	}
 
+	// Persist received transitions before network acknowledgment can stall.
+	let received: PeerPayInboxResult["received"] = [];
+	try {
+		const newKeys = deps.record({
+			updates,
+			listedHosts,
+			listedKeys: new Set(groups.keys()),
+			unreachableHosts,
+		});
+		received = accepted.filter(({ key }) => newKeys.has(key));
+	} catch (error) {
+		logFailure("record", { count: updates.length }, error);
+		// Keep the server copies until the receipt and its pending alert are saved.
+		acks.clear();
+		failed += 1;
+	}
+
 	for (const [host, ids] of acks) {
 		// message-box-client takes at most `WINDOW` IDs per acknowledgement.
 		for (let start = 0; start < ids.length; start += WINDOW) {
@@ -626,22 +651,12 @@ export async function syncPeerPayInbox(
 		}
 	}
 
-	try {
-		deps.record({
-			updates,
-			listedHosts,
-			listedKeys: new Set(groups.keys()),
-			unreachableHosts,
-		});
-	} catch (error) {
-		logFailure("record", { count: updates.length }, error);
-	}
-
 	return {
 		processed,
 		failed,
 		leftByHost,
 		unreachableHosts,
+		received,
 	};
 }
 
@@ -676,6 +691,7 @@ export async function syncAccountPeerPayInbox(
 			failed: 0,
 			leftByHost: new Map(),
 			unreachableHosts: [],
+			received: [],
 		};
 	}
 	return syncPeerPayInbox({

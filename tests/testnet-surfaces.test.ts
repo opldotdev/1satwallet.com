@@ -154,7 +154,7 @@ describe("testnet surfaces", () => {
 		);
 		assert.match(
 			engine,
-			/syncMessages\.execute\(ctx, \{\s*messageboxUrl,?\s*\}\)/,
+			/syncDeliveryInbox\(\s*ctx,\s*messageboxUrl,\s*"paymail",/,
 		);
 		assert.match(
 			engine,
@@ -162,7 +162,11 @@ describe("testnet surfaces", () => {
 		);
 		assert.match(
 			engine,
-			/syncCosignDeliveries\.execute\(ctx, \{ messageboxUrl \}\)/,
+			/syncDeliveryInbox\(\s*ctx,\s*messageboxUrl,\s*"tokens",/,
+		);
+		assert.match(
+			engine,
+			/messageBoxClientFor\(receiptWallet, chain, messageboxUrl\)/,
 		);
 		assert.doesNotMatch(engine, /endpointsOf\(chain\)/);
 	});

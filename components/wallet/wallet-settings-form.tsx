@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { MessageboxReceiving } from "@/components/wallet/messagebox-receiving";
+import { PaymentAlertsSetting } from "@/components/wallet/payment-alerts-setting";
 import { TestnetBadge } from "@/components/wallet/testnet-badge";
 import { WalletStorageRow } from "@/components/wallet/wallet-storage-row";
 import { useSound } from "@/hooks/use-sound";
@@ -40,6 +41,7 @@ export function WalletSettingsForm() {
 	const { play } = useSound();
 	const {
 		syncWallet,
+		liveInboxFailed,
 		hasActiveSync: isSyncing,
 		isInitialized,
 		connectionMode,
@@ -89,6 +91,9 @@ export function WalletSettingsForm() {
 							<MessageboxReceiving />
 						</div>
 					</SettingsRow>
+				)}
+				{connectionMode === "built-in" && (
+					<PaymentAlertsSetting liveInboxFailed={liveInboxFailed} />
 				)}
 			</SettingsGroup>
 
