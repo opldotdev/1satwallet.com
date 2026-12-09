@@ -29,34 +29,41 @@ function kindOf(fn: () => unknown): string | undefined {
 }
 
 describe("BSV rate", () => {
-	it("keeps WhatsOnChain's rate as a decimal string with the fetch time", () => {
+	it("keeps WhatsOnChain's rate as the decimal text it sent", () => {
 		assert.deepEqual(
 			parseBsvRate(
-				{ rate: 15.0015, time: 1796854195, currency: "USD" },
+				'{"rate":15.0015,"time":1796854195,"currency":"USD"}',
 				fetchedAt,
 			),
 			{ usdPerBsv: "15.0015", fetchedAt: "2026-12-09T15:04:00.000Z" },
 		);
 		assert.equal(
-			parseBsvRate({ rate: 52, currency: "USD" }, fetchedAt).usdPerBsv,
+			parseBsvRate('{"rate": 52, "currency": "USD"}', fetchedAt).usdPerBsv,
 			"52",
+		);
+		// More digits than a float holds stay exact.
+		assert.equal(
+			parseBsvRate('{"currency":"USD","rate":20.4800000000000001}', fetchedAt)
+				.usdPerBsv,
+			"20.4800000000000001",
 		);
 	});
 
 	it("refuses anything that is not a positive USD rate", () => {
 		const bad = [
-			null,
-			"14.07",
-			{ rate: 14.07, currency: "EUR" },
-			{ rate: "14.07", currency: "USD" },
-			{ rate: 0, currency: "USD" },
-			{ rate: -1, currency: "USD" },
-			{ rate: Number.NaN, currency: "USD" },
-			{ rate: 1e-9, currency: "USD" },
-			{ currency: "USD" },
+			"null",
+			"not json",
+			'"14.07"',
+			"[]",
+			'{"rate":14.07,"currency":"EUR"}',
+			'{"rate":"14.07","currency":"USD"}',
+			'{"rate":0,"currency":"USD"}',
+			'{"rate":-1,"currency":"USD"}',
+			'{"rate":1e-9,"currency":"USD"}',
+			'{"currency":"USD"}',
 		];
 		for (const body of bad) {
-			assert.throws(() => parseBsvRate(body, fetchedAt), String(body));
+			assert.throws(() => parseBsvRate(body, fetchedAt), body);
 		}
 	});
 
@@ -151,6 +158,8 @@ describe("exact conversions", () => {
 			[() => bsvToSats("1.2.3"), "notANumber"],
 			[() => satsToUsd(1n, "0"), "badRate"],
 			[() => usdToSats("1", "abc"), "badRate"],
+			[() => satsToBsv(-1n), "negative"],
+			[() => satsToUsd(-1n, "52.31"), "negative"],
 		];
 		for (const [fn, kind] of cases) assert.equal(kindOf(fn), kind);
 	});
@@ -179,7 +188,10 @@ describe("amount formatter", () => {
 
 	it("uses four decimal places below one cent", () => {
 		assert.equal(formatUsd("0.0035175"), "$0.0035");
-		assert.equal(formatUsd("0.00999"), "$0.01");
+		assert.equal(formatUsd("0.005"), "$0.0050");
+		assert.equal(formatUsd("0.00999"), "$0.0100");
+		assert.equal(formatUsd("0.01"), "$0.01");
+		assert.equal(formatUsd(" 0 "), "$0.00");
 		assert.equal(formatUsd("0.0000005231"), "<$0.0001");
 		assert.equal(formatUsd("0"), "$0.00");
 		assert.equal(formatUsd("1098510000"), "$1,098,510,000.00");

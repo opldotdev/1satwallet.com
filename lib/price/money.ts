@@ -81,6 +81,11 @@ function decimalToString({ units, scale }: Decimal): string {
 	return fraction ? `${whole}.${fraction}` : whole;
 }
 
+function checkNonNegative(sats: bigint): bigint {
+	if (sats < 0n) throw new PriceError("negative", "Amounts can't be negative.");
+	return sats;
+}
+
 function checkSats(sats: bigint, text: string): bigint {
 	if (sats > MAX_SATS) {
 		throw new PriceError("tooLarge", `"${text}" is too large to convert.`);
@@ -117,13 +122,16 @@ export function bsvToSats(text: string): bigint {
 
 /** Sats to BSV, exactly, as a decimal string. */
 export function satsToBsv(sats: bigint): string {
-	return decimalToString({ units: sats, scale: 8 });
+	return decimalToString({ units: checkNonNegative(sats), scale: 8 });
 }
 
 /** Dollars that `sats` are worth at the rate, exactly, as a decimal string. */
 export function satsToUsd(sats: bigint, usdPerBsv: string): string {
 	const rate = parseRate(usdPerBsv);
-	return decimalToString({ units: sats * rate.units, scale: 8 + rate.scale });
+	return decimalToString({
+		units: checkNonNegative(sats) * rate.units,
+		scale: 8 + rate.scale,
+	});
 }
 
 /**
@@ -143,6 +151,17 @@ export function usdToSats(
 	const remainder = numerator % denominator;
 	if (remainder * 2n >= denominator) sats += 1n;
 	return { sats: checkSats(sats, usd), roundedToSat: remainder !== 0n };
+}
+
+/** Whether a non-negative decimal string is below `10^-places`, exactly. */
+export function isBelow(value: string, places: number): boolean {
+	const { units, scale } = parseDecimal(value);
+	return units * pow10(places) < pow10(scale);
+}
+
+/** Whether a non-negative decimal string is zero. */
+export function isZero(value: string): boolean {
+	return parseDecimal(value).units === 0n;
 }
 
 /**

@@ -8,6 +8,7 @@ export const bsvRateQueryOptions = queryOptions({
 	queryKey: ["bsv-rate"],
 	queryFn: () => fetchBsvRate(),
 	refetchInterval: REFRESH_MS,
+	refetchIntervalInBackground: true,
 });
 
 export function useExchangeRate() {
