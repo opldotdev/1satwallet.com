@@ -300,6 +300,9 @@ const DISCOVERY_BUDGET = 65_000;
 const DISCOVERY_LOOKUP_TIMEOUT = 8_000;
 const PEERPAY_RECEIPT_BUDGET = 60_000;
 const PEERPAY_SEND_BUDGET = 45_000;
+/** What `LookupResolver` throws when no tracker lists a testnet MessageBox lookup host. */
+const NO_TESTNET_MESSAGEBOX_HOST =
+	"No competent testnet hosts found by the SLAP trackers for lookup service: ls_messagebox";
 
 /** Leave time to send the payment and observe its receipt after discovery. */
 async function ensureDiscoverable(
@@ -838,11 +841,29 @@ walletTest(
 			PEERPAY_RECEIPT_BUDGET;
 		if (available <= 0)
 			throw new Error("Wallet setup left no time for discovery and payment");
-		if (
-			await browser.withTimeBudget(Math.min(available, DISCOVERY_BUDGET), () =>
-				ensureDiscoverable(browser, handle),
-			)
-		) {
+		let turnedOn: boolean;
+		try {
+			turnedOn = await browser.withTimeBudget(
+				Math.min(available, DISCOVERY_BUDGET),
+				() => ensureDiscoverable(browser, handle),
+			);
+		} catch (error) {
+			// The public testnet SLAP trackers sometimes list no MessageBox
+			// lookup host (OPL-7156). Without one there is nothing to deliver
+			// through, so the run says so instead of failing on an outside service.
+			if (
+				process.env.E2E_REQUIRE_MESSAGEBOX !== "1" &&
+				error instanceof Error &&
+				error.message.includes(NO_TESTNET_MESSAGEBOX_HOST)
+			) {
+				t.skip(
+					"the public testnet SLAP trackers list no ls_messagebox host (OPL-7156); set E2E_REQUIRE_MESSAGEBOX=1 to fail instead",
+				);
+				return;
+			}
+			throw error;
+		}
+		if (turnedOn) {
 			t.diagnostic(`Turned on wallet discovery for ${handle}'s messagebox.`);
 		}
 
