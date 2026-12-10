@@ -25,10 +25,10 @@ describe("token inscriptions in plain words", () => {
 
 	test("a transfer says what it holds, at the indexed token's decimals", () => {
 		const text = `{"p":"bsv-20","op":"transfer","amt":"4200000012","id":"${DEPLOY.replace(".", "_")}"}`;
-		const bare = parseTokenInscription(text, "aa".repeat(32) + ".0");
+		const bare = parseTokenInscription(text, `${"aa".repeat(32)}.0`);
 		assert.equal(bare?.action, "Holds");
 		assert.equal(bare?.symbol, "8edc8b4f");
-		const known = parseTokenInscription(text, "aa".repeat(32) + ".0", {
+		const known = parseTokenInscription(text, `${"aa".repeat(32)}.0`, {
 			sym: "CAAL",
 			dec: 2,
 		});
