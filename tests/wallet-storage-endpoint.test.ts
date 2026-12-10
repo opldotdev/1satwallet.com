@@ -60,15 +60,19 @@ describe("wallet storage endpoint", () => {
 
 	it("uses the provider chosen for an account, and only that account", () => {
 		const saved = process.env.NEXT_PUBLIC_WALLET_STORAGE_URL;
-		const realWindow = (globalThis as { window?: unknown }).window;
+		const realWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
 		const items = new Map<string, string>();
-		(globalThis as { window?: unknown }).window = {
-			localStorage: {
-				getItem: (k: string) => items.get(k) ?? null,
-				setItem: (k: string, v: string) => items.set(k, v),
-				removeItem: (k: string) => items.delete(k),
+		Object.defineProperty(globalThis, "window", {
+			configurable: true,
+			writable: true,
+			value: {
+				localStorage: {
+					getItem: (k: string) => items.get(k) ?? null,
+					setItem: (k: string, v: string) => items.set(k, v),
+					removeItem: (k: string) => items.delete(k),
+				},
 			},
-		};
+		});
 		try {
 			delete process.env.NEXT_PUBLIC_WALLET_STORAGE_URL;
 			items.set("1sat.walletStorage.main.02aa", "https://store.example");
@@ -81,7 +85,8 @@ describe("wallet storage endpoint", () => {
 			);
 			assert.equal(walletStorageUrl("main"), "https://wallet.1sat.app");
 		} finally {
-			(globalThis as { window?: unknown }).window = realWindow;
+			if (realWindow) Object.defineProperty(globalThis, "window", realWindow);
+			else Reflect.deleteProperty(globalThis, "window");
 			if (saved === undefined)
 				delete process.env.NEXT_PUBLIC_WALLET_STORAGE_URL;
 			else process.env.NEXT_PUBLIC_WALLET_STORAGE_URL = saved;

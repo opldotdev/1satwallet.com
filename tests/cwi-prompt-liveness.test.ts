@@ -580,9 +580,13 @@ describe("BRC-219 prompt liveness", () => {
 	test("bridge destruction settles pending dApp work with a numeric error", () => {
 		const posted: unknown[] = [];
 		const parent = { postMessage: (message: unknown) => posted.push(message) };
-		const previousWindow = globalThis.window;
+		const previousWindow = Object.getOwnPropertyDescriptor(
+			globalThis,
+			"window",
+		);
 		Object.defineProperty(globalThis, "window", {
 			configurable: true,
+			writable: true,
 			value: { parent, location: { host: "1satwallet.com" } },
 		});
 		try {
@@ -615,10 +619,9 @@ describe("BRC-219 prompt liveness", () => {
 				description: "Wallet bridge stopped; retry the request",
 			});
 		} finally {
-			Object.defineProperty(globalThis, "window", {
-				configurable: true,
-				value: previousWindow,
-			});
+			if (previousWindow)
+				Object.defineProperty(globalThis, "window", previousWindow);
+			else Reflect.deleteProperty(globalThis, "window");
 		}
 	});
 });
