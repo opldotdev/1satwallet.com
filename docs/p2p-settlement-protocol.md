@@ -1,7 +1,5 @@
 # 1Sat Wallet P2P settlement profile
 
-Status: implemented for the built-in wallet (OPL-4156, OPL-4162)
-
 Standards authority: [draft BRC-178](https://github.com/opldotdev/BRCs/pull/6)
 
 The trading floor exchanges 1Sat Ordinal NFTs, BSV21, ordinary BSV, or a mix
@@ -95,7 +93,8 @@ signature commitments; Atomic BEEF is the preferred BSV transaction container.
 
 ## Required wallet validation
 
-`@1sat/actions` owns transaction construction and validation. Before signing,
+The site builds the candidate, has the wallet's `createAction` fund it, and
+checks it with its own validator (`lib/p2p-swap/candidate.ts`). Before signing,
 each wallet must verify the exact inputs, outputs, order, scripts, satoshi
 amounts, sequences, fees, version, and lock time.
 
@@ -118,8 +117,8 @@ local storage for seven days. On reload it looks up whether the candidate's
 inputs were spent, and if the swap landed it takes in its receipts. An outcome
 the builder cannot confirm is posted as unknown and reconciled the same way. Once a
 wallet has signed, it also watches the chain, in case the builder sent the
-swap and couldn't report it. A swap the builder sent is reported again until
-the relay records it, never stopped.
+swap and couldn't report it. If the builder's outcome post fails, it shows an
+error; the signer's chain watch still finds the swap.
 A stored build that is closed or cancelled is aborted, so its funding returns
 to the wallet.
 

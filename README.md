@@ -11,12 +11,5 @@ cp .env.example .env.local
 bun run dev
 ```
 
-Open [http://localhost:8255](http://localhost:8255).
-
-## Checks
-
-```bash
-bun run lint
-bunx tsc --noEmit
-bun run build
-```
+Open [http://localhost:8255](http://localhost:8255). CI runs the checks in
+`.github/workflows/verify.yml`; run the same ones locally before you push.

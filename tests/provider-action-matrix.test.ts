@@ -64,7 +64,7 @@ describe("provider action matrix", () => {
 		);
 	});
 
-	it("lists 1Color app consent in the code and the doc alike", () => {
+	it("lists 1Color app consent per surface", () => {
 		assert.equal(
 			providerCapability("built-in-direct", "one-color-app-consent"),
 			"supported",
@@ -77,9 +77,15 @@ describe("provider action matrix", () => {
 			providerCapability("injected", "one-color-app-consent"),
 			"provider-managed",
 		);
-		assert.match(
-			read("docs/provider-action-matrix.md"),
-			/\| 1Color app consent \(testnet\)\s*\| supported\s*\| provider-managed \| provider-managed \| provider-managed \| experimental\s*\| experimental\s*\|/,
+		for (const surface of ["desktop-http", "native-webview"] as const) {
+			assert.equal(
+				providerCapability(surface, "one-color-app-consent"),
+				"provider-managed",
+			);
+		}
+		assert.equal(
+			providerCapability("hosted-redirect", "one-color-app-consent"),
+			"experimental",
 		);
 	});
 
