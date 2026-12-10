@@ -6,8 +6,11 @@ and `lib/wallet/module-identifier-guard.ts`, with tests beside them.
 
 ## 1Color (testnet)
 
-The BRC-207 color module keeps no grants and asks the host on every token
-operation. These routes are deliberate:
+The BRC-207 color module keeps no grants of its own and asks the host. A
+`p color` basket read is answered by a saved per-app basket grant, or a
+prompt that saves one. A `listActions` naming `p color` labels, every send,
+signature and relinquish prompt every time and save nothing. These routes are
+deliberate:
 
 - **Token handoffs are refused to apps.** For a handoff smaller than a held
   output, the module splits that output first and broadcasts the split through
@@ -23,8 +26,10 @@ operation. These routes are deliberate:
   holds for the 1Sat modules' `p ` schemes.
 - **Apps never read custody records or `p color` labels.** Both name the
   wallet's identity key, and a saved basket grant answers reads with no prompt.
-- **Receipts are accepted without a prompt.** Receiving overlay-admitted tokens
-  to keys this wallet owns can't spend or reveal anything.
+- **Receipts are accepted without a prompt**, but only BRC-162 outputs of a
+  supported asset whose basket matches the asset and role, owned by this
+  wallet, and admitted and unspent in the overlay. Receiving those can't spend
+  or reveal anything.
 
 ## Known upstream gaps
 

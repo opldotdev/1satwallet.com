@@ -36,6 +36,19 @@ invariant is waived.
 - A nonce-based CSP forces dynamic rendering, so it needs a rendering and
   wallet-connectivity review first.
 
+## Before promotion
+
+- On the candidate's Preview: create, import and unlock a wallet, connect an
+  external provider, and run hosted CWI iframe and redirect approve and deny.
+- Record, in the release issue: the candidate and previous known-good Git SHAs,
+  their immutable Vercel deployment IDs, the current apex and `www` alias
+  targets, and the rollback owner.
+- After promotion, smoke both production hostnames read-only: the deployment
+  matches the merged SHA, Production is public, CWI pages and APIs are
+  `private, no-store`, and a valid CWI preflight reflects only its origin.
+- Evidence holds fixed diagnostic codes, correlation IDs and redacted context
+  only. Don't paste raw console output: `reportFailure` logs the original error.
+
 ## Review
 
 Someone must review money safety, hosted CWI, storage migration and the
@@ -48,7 +61,10 @@ needs the owner's yes.
 
 Restore traffic first (`vercel rollback` to the recorded previous deployment,
 or alias both hostnames to it), then make Git match with a revert PR. Never
-force-push or reset `main`. Keep the failed deployment and its logs.
+force-push or reset `main`. Keep the failed deployment and its logs. Then
+check both aliases, let in-flight CWI requests and codes drain or expire (five
+minutes), and run a fresh approve and deny exchange against the restored
+deployment.
 
 A rollback does not undo broadcast transactions, on-chain permissions,
 IndexedDB migrations, remote wallet-storage writes or Convex data. Each needs

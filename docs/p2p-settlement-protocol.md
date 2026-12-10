@@ -117,8 +117,8 @@ local storage for seven days. On reload it looks up whether the candidate's
 inputs were spent, and if the swap landed it takes in its receipts. An outcome
 the builder cannot confirm is posted as unknown and reconciled the same way. Once a
 wallet has signed, it also watches the chain, in case the builder sent the
-swap and couldn't report it. If the builder's outcome post fails, it shows an
-error; the signer's chain watch still finds the swap.
+swap and couldn't report it. The builder saves the txid it sent and reports it
+again on reload or retry; it never broadcasts the swap again.
 A stored build that is closed or cancelled is aborted, so its funding returns
 to the wallet.
 

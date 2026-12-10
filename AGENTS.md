@@ -15,4 +15,4 @@ Checks run in CI (`.github/workflows/verify.yml`); `bun test` holds the repo rul
 - Money paths: never show an invented fee or total. When a send may already have broadcast, don't offer a retry; say the outcome is unknown.
 - Local unit and contract tests are not provider, funded or browser certification. Don't describe a flow as certified on their evidence.
 - Hosted CWI stays experimental until the transport in `docs/cwi-session-security.md` exists.
-- E2E and manual checks run on testnet or fixtures. Mainnet funds, signing and production changes need the owner's approval.
+- Checks that spend or sign run on testnet or fixtures. Read-only smoke checks against production are fine; mainnet funds, signing and production changes need the owner's approval.

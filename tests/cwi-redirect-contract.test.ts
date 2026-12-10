@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import WalletWireCalls from "@bsv/sdk/wallet/substrates/WalletWireCalls";
+import { ConvexHttpClient } from "convex/browser";
 import { NextRequest } from "next/server";
 import { POST as authorizeInit } from "../app/api/cwi/authorize/init/route";
 import { POST as tokenExchange } from "../app/api/cwi/token/route";
 import { exchangeAuthCode } from "../convex/cwiAuth";
 import {
 	computePKCEChallenge,
+	encryptResultPayload,
 	MAX_CWI_ARGS_BYTES,
 } from "../lib/cwi/redirect-utils";
 
@@ -236,5 +239,96 @@ describe("redirect code exchange (convex)", () => {
 			).errorDescription,
 			"pkce_verifier_mismatch",
 		);
+	});
+});
+
+/** Runs `body` with the Convex client's mutation answered by `answer`. */
+async function withConvex<T>(
+	answer: (name: string, args: Record<string, unknown>) => unknown,
+	body: () => Promise<T>,
+): Promise<{ result: T; calls: Array<[string, Record<string, unknown>]> }> {
+	const calls: Array<[string, Record<string, unknown>]> = [];
+	const proto = ConvexHttpClient.prototype as unknown as {
+		mutation: (name: string, args: Record<string, unknown>) => unknown;
+	};
+	const original = proto.mutation;
+	const url = process.env.NEXT_PUBLIC_CONVEX_URL;
+	process.env.NEXT_PUBLIC_CONVEX_URL = "https://test.convex.cloud";
+	proto.mutation = async (name, args) => {
+		calls.push([name, args]);
+		return answer(name, args);
+	};
+	try {
+		return { result: await body(), calls };
+	} finally {
+		proto.mutation = original;
+		if (url === undefined) delete process.env.NEXT_PUBLIC_CONVEX_URL;
+		else process.env.NEXT_PUBLIC_CONVEX_URL = url;
+	}
+}
+
+describe("redirect round trip with a stubbed store", () => {
+	it("starts a request and advertises exactly the BRC-100 methods", async () => {
+		const { result, calls } = await withConvex(
+			() => ({ ok: true }),
+			() => post(authorizeInit, "/api/cwi/authorize/init", initBody()),
+		);
+		assert.equal(result.status, 200);
+		const body = await result.json();
+		const registry = Object.keys(WalletWireCalls).filter(
+			(k) =>
+				typeof WalletWireCalls[k as keyof typeof WalletWireCalls] === "number",
+		);
+		assert.deepEqual([...body.supportedMethods].sort(), registry.sort());
+		assert.equal(calls[0][0], "cwiAuth:createAuthRequest");
+		assert.equal(calls[0][1].origin, APP);
+		assert.equal(calls[0][1].codeChallenge, computePKCEChallenge(VERIFIER));
+	});
+
+	it("refuses a redirect on the same host but another port", async () => {
+		assert.deepEqual(
+			await initError(
+				initBody({ redirect_uri: "https://app.example:8443/cwi/callback" }),
+			),
+			{ status: 400, error: "redirect_uri_origin_mismatch" },
+		);
+	});
+
+	it("returns the decrypted result once, then the store's refusal", async () => {
+		process.env.CWI_REDIRECT_SECRET ??= "cwi-redirect-contract-secret";
+		const ciphertext = encryptResultPayload({ network: "testnet" });
+		let used = false;
+		const exchange = () =>
+			post(tokenExchange, "/api/cwi/token", {
+				code: "c".repeat(24),
+				code_verifier: VERIFIER,
+				redirect_uri: `${APP}/cwi/callback`,
+			});
+		const { result, calls } = await withConvex(
+			(_name, args) => {
+				// The store checks the S256 of the verifier against the challenge.
+				assert.equal(args.codeVerifierS256, computePKCEChallenge(VERIFIER));
+				if (used) {
+					return {
+						ok: false,
+						error: "invalid_grant",
+						errorDescription: "authorization_code_already_consumed",
+					};
+				}
+				used = true;
+				return { ok: true, resultCiphertext: ciphertext };
+			},
+			async () => [await exchange(), await exchange()],
+		);
+		assert.equal(calls.length, 2);
+		assert.equal(result[0].status, 200);
+		assert.deepEqual(await result[0].json(), {
+			result: { network: "testnet" },
+		});
+		assert.equal(result[1].status, 400);
+		assert.deepEqual(await result[1].json(), {
+			error: "invalid_grant",
+			error_description: "authorization_code_already_consumed",
+		});
 	});
 });
