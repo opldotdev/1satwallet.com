@@ -40,9 +40,7 @@ jobs:
       - name: Build production app
         run: bun run build
         env:
-          NEXT_PUBLIC_API_HOST: https://api.1sat.app
           NEXT_PUBLIC_APP_URL: https://1satwallet.com
           NEXT_PUBLIC_CONVEX_URL: https://ci-placeholder.convex.cloud
           NEXT_PUBLIC_ONESAT_STACK_URL: https://api.1sat.app
-          NEXT_PUBLIC_ORDFS_URL: https://api.1sat.app
           NEXT_PUBLIC_WALLET_STORAGE_URL: https://wallet.1sat.app
