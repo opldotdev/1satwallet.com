@@ -13,6 +13,7 @@ import {
 	LayoutProblems,
 	PHONE_VIEWPORTS,
 	setViewport,
+	waitForInteractivePage,
 	waitForOpenDialog,
 	waitForSettledPage,
 } from "./support/layout";
@@ -109,6 +110,9 @@ for (const route of ROUTES) {
 // every PR. It does not scroll itself (its list does), so only the resting
 // corner is measured here; the wallet spec's Send dialog covers scrolling.
 const COMMAND_PALETTE = "Command Palette";
+/** "Mod+K" in the app: the browser runs on this machine's platform. */
+const COMMAND_PALETTE_KEY =
+	process.platform === "darwin" ? "Meta+k" : "Control+k";
 
 e2eTest(
 	"mobile layout: the dialog close control sits in the top-right corner",
@@ -127,7 +131,8 @@ e2eTest(
 		for (const viewport of CLOSE_CHECK_VIEWPORTS) {
 			await setViewport(browser, viewport);
 			await waitForSettledPage(browser, "/", "h1");
-			await browser.press("Control+k");
+			await waitForInteractivePage(browser, "h1");
+			await browser.press(COMMAND_PALETTE_KEY);
 			await waitForOpenDialog(browser, COMMAND_PALETTE);
 			await checkCloseControlCorner(
 				browser,
