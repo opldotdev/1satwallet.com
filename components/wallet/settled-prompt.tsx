@@ -29,7 +29,9 @@ export function SettledPrompt({ children }: { children: ReactNode }) {
 			timer = setTimeout(() => {
 				element.inert = false;
 				// Announces it. Not a button: Enter must not answer by accident.
-				if (!element.contains(document.activeElement)) element.focus();
+				// Without scrolling, which would move a long prompt under a tap.
+				if (!element.contains(document.activeElement))
+					element.focus({ preventScroll: true });
 			}, PROMPT_SETTLE_MS);
 		};
 		const onPointerDown = () => {

@@ -46,8 +46,8 @@ Nothing is sent again. The window reports `busy` while the wallet works on
 anything, for whatever page, and the SDK neither closes nor reloads it then. A
 window that hasn't reported counts as busy unless the page just made it, and so
 does one that was asked for something since its last report or has gone quiet.
-One that says nothing for a minute, and wasn't working, is given up and left
-open. A window that is locked, or in which someone is setting up a wallet, is
+One that says nothing for a minute is given up and left open; if it was working,
+only once a call has run out of time. A window that is locked, or in which someone is setting up a wallet, is
 left to them. The site reads
 `listActions` by the label it gave the action: the record is written to the
 wallet's storage before anything is broadcast, and outlives the window.
