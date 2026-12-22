@@ -149,6 +149,16 @@ describe("connect window in a DOM", () => {
 			assert.equal(reject.mock.callCount(), 1);
 		});
 
+		it("is announced as a dialog and takes the focus once it settles", async () => {
+			await mountPrompt();
+			assert.equal(guarded().getAttribute("role"), "dialog");
+			assert.ok(guarded().getAttribute("aria-label"));
+			assert.notEqual(document.activeElement, guarded());
+			await wait(SETTLE_MS + 100);
+			// The dialog, not a button: Enter must not answer by accident.
+			assert.equal(document.activeElement, guarded());
+		});
+
 		it("waits again after every click or key, so rapid clicking can't get through", async () => {
 			await mountPrompt();
 			for (let i = 0; i < 5; i++) {

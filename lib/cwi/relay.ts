@@ -54,10 +54,16 @@ export interface CWIRelayConfig {
 /** What a request may measure over the bridge's limit once in its envelope. */
 const ENVELOPE_ROOM_BYTES = 64 * 1024;
 
-/** Wallet errors that are raised before anything is broadcast. */
-const NOT_SENT_CODES = new Set([
+/**
+ * Wallet errors that rule out a broadcast. Other codes don't for a send: the
+ * toolbox checks a transaction's scripts after the storage server has acted on
+ * it, and reports a bad one as an invalid parameter.
+ */
+const NOT_SENT_CODES = new Set(["WERR_INSUFFICIENT_FUNDS"]);
+/** For receiving, a refused parameter is refused before anything happens. */
+const NOT_RECEIVED_CODES = new Set([
+	...NOT_SENT_CODES,
 	"WERR_BAD_REQUEST",
-	"WERR_INSUFFICIENT_FUNDS",
 	"WERR_INVALID_PARAMETER",
 	"WERR_MISSING_PARAMETER",
 	"WERR_UNAUTHORIZED",
@@ -73,8 +79,10 @@ const NOT_SENT_MESSAGE =
 const mayHaveSent = (call: string, args: unknown, error: unknown): boolean => {
 	if (isObjectRecord(error)) {
 		if (error.outcomeUnknown === true) return true;
+		const ruledOut =
+			call === "internalizeAction" ? NOT_RECEIVED_CODES : NOT_SENT_CODES;
 		for (const code of [error.code, error.name])
-			if (typeof code === "string" && NOT_SENT_CODES.has(code)) return false;
+			if (typeof code === "string" && ruledOut.has(code)) return false;
 		if (NOT_SENT_MESSAGE.test(String(error.message ?? ""))) return false;
 	}
 	if (call === "signAction" || call === "internalizeAction") return true;

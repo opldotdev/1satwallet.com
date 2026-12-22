@@ -44,7 +44,11 @@ that way fails with `outcomeUnknown` set, in the window (locked, or an error tha
 doesn't rule out a broadcast) or in the SDK (closed, reloaded, timed out).
 Nothing is sent again. The window reports `busy` while the wallet works on
 anything, for whatever page, and the SDK neither closes nor reloads it then. A
-window that hasn't reported counts as busy unless the page just made it. The site reads
+window that hasn't reported counts as busy unless the page just made it, and so
+does one that was asked for something since its last report or has gone quiet.
+One that says nothing for a minute, and wasn't working, is given up and left
+open. A window that is locked, or in which someone is setting up a wallet, is
+left to them. The site reads
 `listActions` by the label it gave the action: the record is written to the
 wallet's storage before anything is broadcast, and outlives the window.
 

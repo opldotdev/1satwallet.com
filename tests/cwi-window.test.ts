@@ -632,6 +632,19 @@ describe("connect window: locking and reloads", () => {
 			}),
 			false,
 		);
+		// The toolbox checks its unlocking scripts after the storage server has
+		// broadcast, and reports a bad one this way.
+		const invalid = Object.assign(new Error("bad script"), {
+			name: "WERR_INVALID_PARAMETER",
+		});
+		assert.equal(await outcome("signAction", invalid), true);
+		assert.equal(await outcome("createAction", invalid), true);
+		assert.equal(
+			await outcome("createAction", invalid, {
+				options: { signAndProcess: false },
+			}),
+			false,
+		);
 		assert.equal(await outcome("getHeight", lost), false);
 		assert.equal(await outcome("internalizeAction", lost), true);
 		// Nothing of its own goes out, but the transactions named do.

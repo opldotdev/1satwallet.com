@@ -4,7 +4,9 @@ import { CheckCircle, Loader2, Lock, LockKeyhole } from "lucide-react";
 import Link from "next/link";
 import {
 	type ReactNode,
+	useCallback,
 	useEffect,
+	useRef,
 	useState,
 	useSyncExternalStore,
 } from "react";
@@ -66,7 +68,13 @@ export default function CWIWindowPage() {
 
 function CWIWindow() {
 	const [working, setWorking] = useState(false);
-	useCWIRelay(openChannel, setWorking);
+	const reportRef = useRef<(working?: boolean) => void>(() => {});
+	const onBusyChange = useCallback((now: boolean) => {
+		setWorking(now);
+		// At once: the work may block the page before it renders again.
+		if (now) reportRef.current(true);
+	}, []);
+	useCWIRelay(openChannel, onBusyChange);
 	const bridge = useCWIBridge(openChannel, client);
 	const { status, appConnected, appHellos } = bridge;
 	const { hasWallet, isWalletInitialized, isWalletLocked, lockWalletHere } =
@@ -84,7 +92,7 @@ function CWIWindow() {
 	useEffect(() => {
 		const origin = client?.identity?.browserOrigin;
 		if (!client || !origin) return;
-		const report = () => {
+		const report = (working = false) => {
 			setSiteClosed(client.window.closed);
 			client.window.postMessage(
 				{
@@ -95,15 +103,19 @@ function CWIWindow() {
 						transport: "window",
 						fallbackRecommended: false,
 						instance: INSTANCE_ID,
-						busy,
+						busy: busy || working,
 					},
 				},
 				origin,
 			);
 		};
 		report();
-		const timer = setInterval(report, HEARTBEAT_MS);
-		return () => clearInterval(timer);
+		reportRef.current = report;
+		const timer = setInterval(() => report(), HEARTBEAT_MS);
+		return () => {
+			clearInterval(timer);
+			reportRef.current = () => {};
+		};
 	}, [status, needsApproval, busy, appHellos]);
 
 	// The tab list is where someone looks for a prompt waiting in this tab.

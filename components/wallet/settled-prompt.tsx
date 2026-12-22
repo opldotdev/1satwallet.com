@@ -28,6 +28,8 @@ export function SettledPrompt({ children }: { children: ReactNode }) {
 			if (document.visibilityState === "hidden") return;
 			timer = setTimeout(() => {
 				element.inert = false;
+				// Announces it. Not a button: Enter must not answer by accident.
+				if (!element.contains(document.activeElement)) element.focus();
 			}, PROMPT_SETTLE_MS);
 		};
 		const onPointerDown = () => {
@@ -54,7 +56,15 @@ export function SettledPrompt({ children }: { children: ReactNode }) {
 		};
 	}, []);
 	return (
-		<div inert ref={ref}>
+		<div
+			aria-label="Request from the site"
+			aria-modal="true"
+			className="outline-none"
+			inert
+			ref={ref}
+			role="dialog"
+			tabIndex={-1}
+		>
 			{children}
 		</div>
 	);
