@@ -239,6 +239,12 @@ export interface CWIBridgeOptions {
 	 * this same page. Without it the bridge relays to another wallet tab.
 	 */
 	channel?: CWIChannel;
+	/**
+	 * The window to serve, as `getCWIClient` read it when the page loaded. Read
+	 * later, `window.opener` may be another tab of the site: finding this window
+	 * by its name makes that tab its opener.
+	 */
+	client?: ReturnType<typeof getCWIClient>;
 }
 
 interface PendingDAppRequest {
@@ -271,6 +277,7 @@ export class CWIBridge {
 	private originator: string | null = null;
 	private readonly handshakePolicy: HandshakePolicy;
 	private readonly windowChannel: CWIChannel | null;
+	private readonly readClient: typeof getCWIClient;
 	private readonly transport: BridgeTransportState["transport"];
 	/** The app page that said hello; another one means the app reloaded. */
 	private appPageId: string | null = null;
@@ -284,7 +291,9 @@ export class CWIBridge {
 		this.handshakePolicy = isLikelyMobileRuntime()
 			? MOBILE_HANDSHAKE_POLICY
 			: DESKTOP_HANDSHAKE_POLICY;
-		const identity = getCWIClient()?.identity;
+		const { client } = options;
+		this.readClient = client === undefined ? getCWIClient : () => client;
+		const identity = this.readClient()?.identity;
 		if (identity) {
 			this.browserOrigin = identity.browserOrigin;
 			this.originator = identity.originator;
@@ -470,14 +479,12 @@ export class CWIBridge {
 	}
 
 	private handleDAppMessage(event: MessageEvent): void {
-		const dAppWindow = getCWIClient()?.window;
-		if (
-			!event.isTrusted ||
-			!dAppWindow ||
-			event.source !== dAppWindow ||
-			event.origin === "null"
-		)
+		const dAppWindow = this.readClient()?.window;
+		if (!event.isTrusted || !dAppWindow || event.origin === "null") return;
+		if (event.source !== dAppWindow) {
+			if (this.windowChannel) this.turnAwayOtherTab(event);
 			return;
+		}
 		const identity = parseBrowserOrigin(event.origin);
 		if (!identity) return;
 		if (isWalletOriginator(identity.originator, window.location.host)) {
@@ -584,9 +591,45 @@ export class CWIBridge {
 	}
 
 	/**
+	 * Another tab of the site this window serves. It gets an answer, so that it
+	 * opens a window of its own, and nothing else: one window serves one tab.
+	 */
+	private turnAwayOtherTab(event: MessageEvent): void {
+		const { data } = event;
+		if (
+			event.origin !== this.browserOrigin ||
+			!event.source ||
+			!isObjectRecord(data) ||
+			data.type !== "CWI"
+		)
+			return;
+		const source = event.source as WindowProxy;
+		if (typeof data.cwiHello === "string") {
+			source.postMessage(
+				{ type: "CWI", cwiState: { status: "in-use", hasPermission: false } },
+				event.origin,
+			);
+		} else if (
+			data.isInvocation === true &&
+			typeof data.id === "string" &&
+			data.id.length > 0 &&
+			data.id.length <= 128
+		) {
+			this.respondError(
+				source,
+				event.origin,
+				data.id,
+				1,
+				"This wallet window is in use by another tab of this site",
+			);
+		}
+	}
+
+	/**
 	 * The app's page says which page it is, so the wallet can tell a reload. A
 	 * new page can't answer for what the old one asked: prompts it left open are
-	 * closed, and it gets a fresh session.
+	 * closed, and it gets a fresh session. The old calls are answered as cut off,
+	 * in case their page comes back from the back-forward cache.
 	 */
 	private handleHello(data: unknown): boolean {
 		if (
@@ -599,7 +642,10 @@ export class CWIBridge {
 			return false;
 		if (this.appPageId !== null && this.appPageId !== data.cwiHello) {
 			this.postOwned("cwi-session-close");
-			this.pendingRequests.clear();
+			this.failPending(
+				"The site's page changed before this finished. It may still have gone through: check the wallet's activity before trying again.",
+				true,
+			);
 			this.callbacks.onSessionReset?.();
 			this.leaderId = null;
 			this.sessionId = crypto.randomUUID();

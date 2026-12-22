@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import type { WalletPermissionsManager } from "@bsv/wallet-toolbox-client";
 import { NextRequest } from "next/server";
-import { type BridgePermissionRequest, CWIBridge } from "../lib/cwi/bridge";
+import {
+	type BridgePermissionRequest,
+	CWIBridge,
+	getCWIClient,
+} from "../lib/cwi/bridge";
 import { createLocalChannel } from "../lib/cwi/channel";
 import { CWIRelay } from "../lib/cwi/relay";
 import {
@@ -93,7 +97,7 @@ class ConnectWindow {
 					this.connected += 1;
 				},
 			},
-			{ channel: open() },
+			{ channel: open(), client: getCWIClient() },
 		);
 		this.relay.start();
 		this.bridge.start();
@@ -191,7 +195,7 @@ describe("connect window: who it serves", () => {
 		// The opener's tab moved on to another site.
 		page.send("moved", "getVersion", {}, { origin: "https://evil.example" });
 		page.send("port", "getVersion", {}, { origin: `${APP}:8443` });
-		page.send("frame", "getVersion", {}, { source: {} });
+		page.send("frame", "getVersion", {}, { source: { postMessage() {} } });
 		page.send("fake", "getVersion", {}, { isTrusted: false });
 		page.send("null", "getVersion", {}, { origin: "null" });
 		await tick();
@@ -241,6 +245,56 @@ describe("connect window: who it serves", () => {
 		assert.equal(two.replies.length, 1);
 		one.stop();
 		two.stop();
+	});
+
+	test("keeps to the tab that opened it when another tab of the site finds it", async () => {
+		let calls = 0;
+		let finish = () => {};
+		const page = await connect({
+			signAction: () => {
+				calls += 1;
+				return new Promise((resolve) => {
+					finish = () => resolve({ txid: "t" });
+				});
+			},
+		});
+		page.post({ type: "CWI", cwiHello: "tab-1" });
+		page.send("sign", "signAction");
+		await tick();
+		// Opening a window by name makes the caller its opener.
+		const answers: {
+			message: Record<string, unknown>;
+			targetOrigin: string;
+		}[] = [];
+		const second = {
+			postMessage: (message: Record<string, unknown>, targetOrigin: string) =>
+				answers.push({ message, targetOrigin }),
+		};
+		(window as unknown as { opener: unknown }).opener = second;
+		page.post({ type: "CWI", cwiHello: "tab-2" }, { source: second });
+		page.send("other", "signAction", {}, { source: second });
+		await tick();
+		assert.equal(calls, 1);
+		assert.deepEqual(
+			answers.map(({ message, targetOrigin }) => [
+				(message.cwiState as { status?: string } | undefined)?.status ??
+					message.status,
+				targetOrigin,
+			]),
+			[
+				["in-use", APP],
+				["error", APP],
+			],
+		);
+		// A stranger is told nothing at all.
+		page.post(
+			{ type: "CWI", cwiHello: "x" },
+			{ source: second, origin: "https://evil.example" },
+		);
+		assert.equal(answers.length, 2);
+		finish();
+		await tick();
+		assert.deepEqual(page.reply("sign")?.result, { txid: "t" });
 	});
 
 	test("no site can frame it, and the embedded bridge stays embeddable", () => {
@@ -363,6 +417,28 @@ describe("connect window: many and large calls", () => {
 		assert.equal(calls, 1);
 	});
 
+	test("counts every appearance of a repeated value and refuses a cycle", () => {
+		const bytes = new Array(1000).fill(1);
+		assert.equal(
+			cwiPayloadSize([bytes, bytes, bytes], 1e6),
+			3 * cwiPayloadSize(bytes, 1e6) + 24,
+		);
+		const cycle: Record<string, unknown> = {};
+		cycle.self = { cycle };
+		assert.equal(isWithinCWIPayloadLimit(cycle, 1e9), false);
+		const list: unknown[] = [];
+		list.push(list);
+		assert.equal(isWithinCWIPayloadLimit(list, 1e9), false);
+		// Doubling at each step: over the limit, and found out quickly.
+		let nested: unknown = [1];
+		for (let i = 0; i < 60; i++)
+			nested = i % 2 ? [nested, nested] : new Map([[nested, nested]]);
+		assert.equal(isWithinCWIPayloadLimit(nested), false);
+		let deep: unknown = 1;
+		for (let i = 0; i < 100_000; i++) deep = [deep];
+		assert.equal(isWithinCWIPayloadLimit(deep, 1e9), false);
+	});
+
 	test("counts long arrays, and stops counting at the limit", () => {
 		const bytes = new Array(100_000).fill(255);
 		assert.equal(isWithinCWIPayloadLimit(bytes, 800_000), true);
@@ -446,7 +522,8 @@ describe("connect window: locking and reloads", () => {
 		page.send("height", "getHeight");
 		await tick();
 		assert.deepEqual(wallet.denied, ["p1"]);
-		assert.equal(page.reply("sign"), undefined);
+		// A page back from the back-forward cache still waits for this.
+		assert.equal(page.reply("sign")?.outcomeUnknown, true);
 		assert.deepEqual(page.reply("height")?.result, { height: 1 });
 	});
 
@@ -556,6 +633,20 @@ describe("connect window: locking and reloads", () => {
 			false,
 		);
 		assert.equal(await outcome("getHeight", lost), false);
+		assert.equal(await outcome("internalizeAction", lost), true);
+		// Nothing of its own goes out, but the transactions named do.
+		assert.equal(
+			await outcome("createAction", lost, {
+				options: { noSend: true, sendWith: ["ab".repeat(32)] },
+			}),
+			true,
+		);
+		assert.equal(
+			await outcome("createAction", lost, {
+				options: { noSend: true, sendWith: [] },
+			}),
+			false,
+		);
 		assert.equal(
 			await outcome("signAction", new Error("Permission denied.")),
 			false,

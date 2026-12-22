@@ -13,6 +13,7 @@ import {
 	type BridgeTransportState,
 	CWIBridge,
 	type CWIBridgeCallbacks,
+	type CWIBridgeOptions,
 	type WalletStatus,
 } from "@/lib/cwi/bridge";
 import type { CWIChannel } from "@/lib/cwi/channel";
@@ -58,9 +59,12 @@ export interface CWIBridgeState {
  * No wallet dependency — self-contained. Communicates with the wallet tab
  * via BroadcastChannel through the CWIBridge class, or with the wallet in this
  * same page when `openChannel` gives the connect window's private channel.
- * `openChannel` must be stable.
+ * `openChannel` must be stable, and so must `client`, the window it serves.
  */
-export function useCWIBridge(openChannel?: () => CWIChannel): CWIBridgeState {
+export function useCWIBridge(
+	openChannel?: () => CWIChannel,
+	client?: CWIBridgeOptions["client"],
+): CWIBridgeState {
 	const bridgeRef = useRef<CWIBridge | null>(null);
 	const [status, setStatus] = useState<WalletStatus>("checking");
 	const [transportState, setTransportState] = useState<BridgeTransportState>({
@@ -145,7 +149,7 @@ export function useCWIBridge(openChannel?: () => CWIChannel): CWIBridgeState {
 		};
 		const bridge = new CWIBridge(
 			callbacks,
-			openChannel ? { channel: openChannel() } : {},
+			openChannel ? { channel: openChannel(), client } : {},
 		);
 		bridge.start();
 		bridgeRef.current = bridge;
@@ -155,7 +159,7 @@ export function useCWIBridge(openChannel?: () => CWIChannel): CWIBridgeState {
 			bridgeRef.current = null;
 			resetPermissionQueues();
 		};
-	}, [openChannel]);
+	}, [openChannel, client]);
 
 	const grantPermission = useCallback(
 		(requestID: string, grant?: CWIIndividualGrant) => {

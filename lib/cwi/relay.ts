@@ -77,13 +77,14 @@ const mayHaveSent = (call: string, args: unknown, error: unknown): boolean => {
 			if (typeof code === "string" && NOT_SENT_CODES.has(code)) return false;
 		if (NOT_SENT_MESSAGE.test(String(error.message ?? ""))) return false;
 	}
-	if (call === "signAction") return true;
+	if (call === "signAction" || call === "internalizeAction") return true;
 	if (call !== "createAction") return false;
 	const options = isObjectRecord(args) ? args.options : undefined;
-	return !(
-		isObjectRecord(options) &&
-		(options.signAndProcess === false || options.noSend === true)
-	);
+	if (!isObjectRecord(options)) return true;
+	// `sendWith` broadcasts earlier transactions even when this one waits.
+	if (Array.isArray(options.sendWith) && options.sendWith.length > 0)
+		return true;
+	return options.signAndProcess !== false && options.noSend !== true;
 };
 
 interface RelaySession {
@@ -268,10 +269,11 @@ export class CWIRelay {
 
 	/**
 	 * Ends what the app is waiting for because the wallet locked. `wallet` is
-	 * the manager that was serving it: its open prompts are denied, and a call
-	 * already running is answered as cut off, since it may still go through.
+	 * the manager that was serving it, or null while it was still opening: its
+	 * open prompts are denied, and a call already running is answered as cut
+	 * off, since it may still go through.
 	 */
-	endForLock(wallet: WalletPermissionsManager): void {
+	endForLock(wallet: WalletPermissionsManager | null): void {
 		this.abandonCutOff();
 		for (const session of this.sessions.values()) {
 			this.cancelPendingDecisions(session.sessionId, wallet);

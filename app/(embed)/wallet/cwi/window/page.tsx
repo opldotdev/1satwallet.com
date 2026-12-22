@@ -5,7 +5,6 @@ import Link from "next/link";
 import {
 	type ReactNode,
 	useEffect,
-	useRef,
 	useState,
 	useSyncExternalStore,
 } from "react";
@@ -23,6 +22,7 @@ import {
 	centeredScreenClassName,
 } from "@/components/wallet/cwi-prompts";
 import { UnlockForm } from "@/components/wallet/full-screen-unlock";
+import { SettledPrompt } from "@/components/wallet/settled-prompt";
 import { getCWIClient } from "@/lib/cwi/bridge";
 import { createLocalChannel } from "@/lib/cwi/channel";
 import { useCWIBridge } from "@/lib/hooks/use-cwi-bridge";
@@ -37,10 +37,10 @@ import {
 const INSTANCE_ID = crypto.randomUUID();
 /** How often the app hears from this window; a reloaded app finds it this way. */
 const HEARTBEAT_MS = 2_000;
-/** A prompt ignores taps this long, so one meant for what it replaced is lost. */
-const PROMPT_SETTLE_MS = 600;
 
 const { open: openChannel } = createLocalChannel();
+/** Read once, as the page loads: see `CWIBridgeOptions.client`. */
+const client = getCWIClient();
 const noChange = () => () => {};
 
 /**
@@ -67,12 +67,11 @@ export default function CWIWindowPage() {
 function CWIWindow() {
 	const [working, setWorking] = useState(false);
 	useCWIRelay(openChannel, setWorking);
-	const bridge = useCWIBridge(openChannel);
+	const bridge = useCWIBridge(openChannel, client);
 	const { status, appConnected, appHellos } = bridge;
 	const { hasWallet, isWalletInitialized, isWalletLocked, lockWalletHere } =
 		useWallet();
 	const { permissionsManager, initError } = useWalletToolbox();
-	const [client] = useState(getCWIClient);
 	const [siteClosed, setSiteClosed] = useState(false);
 	const promptId = activePromptId(bridge);
 	const needsApproval = promptId !== null;
@@ -105,7 +104,7 @@ function CWIWindow() {
 		report();
 		const timer = setInterval(report, HEARTBEAT_MS);
 		return () => clearInterval(timer);
-	}, [client, status, needsApproval, busy, appHellos]);
+	}, [status, needsApproval, busy, appHellos]);
 
 	// The tab list is where someone looks for a prompt waiting in this tab.
 	useEffect(() => {
@@ -211,43 +210,6 @@ function CWIWindow() {
 		>
 			{lock}
 		</WindowScreen>
-	);
-}
-
-/**
- * Shows a prompt that takes no taps until it has been in view for a moment. The
- * wait starts over when the window comes to the front: a site can raise it
- * between the two clicks of a double-click.
- */
-function SettledPrompt({ children }: { children: ReactNode }) {
-	const ref = useRef<HTMLDivElement>(null);
-	useEffect(() => {
-		const element = ref.current;
-		if (!element) return;
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		// Set on the element: a click right behind the event can't wait for a
-		// render.
-		const settle = () => {
-			element.inert = true;
-			clearTimeout(timer);
-			if (document.visibilityState === "hidden") return;
-			timer = setTimeout(() => {
-				element.inert = false;
-			}, PROMPT_SETTLE_MS);
-		};
-		settle();
-		window.addEventListener("focus", settle);
-		document.addEventListener("visibilitychange", settle);
-		return () => {
-			clearTimeout(timer);
-			window.removeEventListener("focus", settle);
-			document.removeEventListener("visibilitychange", settle);
-		};
-	}, []);
-	return (
-		<div inert ref={ref}>
-			{children}
-		</div>
 	);
 }
 

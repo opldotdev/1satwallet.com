@@ -158,6 +158,12 @@ export function useCWIRelay(
 		};
 	}, [permissionsManager, openChannel]);
 
+	// A wallet locked while it was opening never had a manager to end calls for.
+	// What was queued for it must not run after the next unlock.
+	useEffect(() => {
+		if (openChannel && isWalletLocked) relayRef.current?.endForLock(null);
+	}, [openChannel, isWalletLocked]);
+
 	// Broadcast status changes when wallet state changes
 	useEffect(() => {
 		statusRef.current = status;

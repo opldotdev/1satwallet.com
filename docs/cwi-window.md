@@ -23,14 +23,18 @@ when no unlocked wallet tab answers.
 - `event.source` must be the opener. An opener that moved to another site has
   another origin and is ignored.
 - Nobody may frame the page (`frame-ancestors 'none'` in `proxy.ts`).
-- A prompt ignores taps until it has been in view for a moment, and again when
-  the window comes to the front, so a tap meant for what was there before can't
-  approve it.
-- A reloaded site is a new session. Prompts the old page left open are denied. A
-  call it left running finishes before the next one starts, and whatever it
+- A prompt takes no tap or key until it has been in view, and left alone, for a
+  moment, and again when the window comes to the front, so one meant for what
+  was there before can't approve it. Enter presses the focused button and
+  nothing else, and a key held down never answers.
+- The window serves the tab that opened it, read once as the page loads. Another
+  tab of the site that finds it by name is told `in-use` and opens its own.
+- A reloaded site is a new session, and so is a page that comes back from the
+  back-forward cache. Prompts the old page left open are denied, and its calls
+  are answered as cut off. A call it left running finishes before the next one starts, and whatever it
   still asks for is denied, never shown as the new page's.
-- Locking denies open prompts and ends running and queued calls. A queued send
-  does not run after the next unlock.
+- Locking denies open prompts and ends running and queued calls, also while the
+  wallet is still opening. A queued send does not run after the next unlock.
 - An id is served once for as long as the window is open.
 
 ## Was it sent?
@@ -39,7 +43,8 @@ The browser can close, reload or drop the window at any moment. A call cut off
 that way fails with `outcomeUnknown` set, in the window (locked, or an error that
 doesn't rule out a broadcast) or in the SDK (closed, reloaded, timed out).
 Nothing is sent again. The window reports `busy` while the wallet works on
-anything, for whatever page, and the SDK neither closes nor reloads it then. The site reads
+anything, for whatever page, and the SDK neither closes nor reloads it then. A
+window that hasn't reported counts as busy unless the page just made it. The site reads
 `listActions` by the label it gave the action: the record is written to the
 wallet's storage before anything is broadcast, and outlives the window.
 
@@ -63,7 +68,8 @@ Seen in Safari on iOS 26.5, in a simulator:
 ## Size
 
 `CWI_WINDOW_MAX_PAYLOAD_BYTES` holds one request, and all open requests
-together, to 32 MiB by the guard's count. Measured with `createAction` and one
+together, to 32 MiB by the guard's count. A value that appears twice counts
+twice, and one that contains itself is refused. Measured with `createAction` and one
 picture: 1 MB peaked at 0.3 GB of memory, 2 MB at 0.6 GB, 4 MB at 0.7 GB; the
 storage server refused 6 MB (HTTP 413), and 8 MB took 2.6 GB before it timed
 out. The channel itself carries far more. The wallet's own work is what a phone
