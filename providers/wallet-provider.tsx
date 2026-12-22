@@ -38,7 +38,10 @@ interface WalletContextType {
 	 * meant for the user, when the wallet's saved data could not be updated.
 	 */
 	unlockWallet: (passphrase: string) => Promise<boolean>;
+	/** Locks and leaves for the home page. */
 	lockWallet: () => void;
+	/** Locks and stays, for a page that can unlock again itself. */
+	lockWalletHere: () => void;
 	/** The network is fixed here, at creation, and never changes after. */
 	createWallet: (
 		mnemonic: string,
@@ -125,13 +128,17 @@ export function WalletProvider({ children }: { children: ReactNode }) {
 		[],
 	);
 
-	const lockWallet = useCallback(() => {
+	const lockWalletHere = useCallback(() => {
 		lifecycleGenerationRef.current += 1;
 		setWalletKeys(null);
 		setIsWalletLocked(true);
 		clearCachedEncryptionKey();
+	}, []);
+
+	const lockWallet = useCallback(() => {
+		lockWalletHere();
 		router.push("/");
-	}, [router]);
+	}, [lockWalletHere, router]);
 
 	const createWallet = useCallback(
 		async (
@@ -255,6 +262,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
 			walletKeys,
 			unlockWallet,
 			lockWallet,
+			lockWalletHere,
 			createWallet,
 			importWallet,
 			deleteWallet,
@@ -266,6 +274,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
 			walletKeys,
 			unlockWallet,
 			lockWallet,
+			lockWalletHere,
 			createWallet,
 			importWallet,
 			deleteWallet,

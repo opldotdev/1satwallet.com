@@ -4,9 +4,14 @@ import type {
 	GroupedPermissions,
 } from "@bsv/wallet-toolbox-client";
 import { clipForLog, reportDiagnostic } from "../runtime-diagnostics";
+import type { CWIChannel } from "./channel";
 import {
+	CONNECT_WINDOW_PATH,
 	CWI_CHANNEL_NAME,
+	CWI_MAX_PAYLOAD_BYTES,
 	CWI_MAX_PENDING_PER_SESSION,
+	CWI_MAX_REQUEST_IDS_PER_SESSION,
+	CWI_WINDOW_MAX_PAYLOAD_BYTES,
 	type CWIChannelAssetPermissionRequestMessage,
 	type CWIChannelBaseMessage,
 	type CWIChannelCounterpartyPermissionRequestMessage,
@@ -85,6 +90,14 @@ export const getCWIClient = (): {
 		window: clientWindow,
 		identity: declaredOrigin ? appIdentity(declaredOrigin) : null,
 	};
+};
+
+/** That window for the app that opened this one. */
+export const connectWindowHref = (): string => {
+	const origin = getCWIClient()?.identity?.browserOrigin;
+	return origin
+		? `${CONNECT_WINDOW_PATH}?origin=${encodeURIComponent(origin)}`
+		: CONNECT_WINDOW_PATH;
 };
 
 const isObjectRecord = (value: unknown): value is Record<string, unknown> =>
@@ -197,7 +210,7 @@ export interface BridgeAssetPermissionRequest {
 	request: PromptRequest;
 }
 export interface BridgeTransportState {
-	transport: "embed";
+	transport: "embed" | "window";
 	fallbackRecommended: boolean;
 	reason?: CWIHandshakeReason;
 }
@@ -214,6 +227,18 @@ export interface CWIBridgeCallbacks {
 	onTransportStateChange?: (state: BridgeTransportState) => void;
 	onStorageAccessRequired?: () => void;
 	onSessionReset?: () => void;
+	/** Connect window: the opener's first message, from the expected origin. */
+	onAppConnected?: () => void;
+	/** Connect window: the app's page asks for the wallet's current state. */
+	onAppHello?: () => void;
+}
+
+export interface CWIBridgeOptions {
+	/**
+	 * Set in the connect window: the private channel to the wallet that runs in
+	 * this same page. Without it the bridge relays to another wallet tab.
+	 */
+	channel?: CWIChannel;
 }
 
 interface PendingDAppRequest {
@@ -223,9 +248,12 @@ interface PendingDAppRequest {
 	sent: boolean;
 }
 
-/** Keyless iframe transport between one parent dApp and the elected wallet tab. */
+/**
+ * Keyless transport between one app window and the wallet: the elected wallet
+ * tab, or the wallet in this same page when it runs in the connect window.
+ */
 export class CWIBridge {
-	private channel: BroadcastChannel | null = null;
+	private channel: CWIChannel | null = null;
 	private messageHandler: ((event: MessageEvent) => void) | null = null;
 	private channelHandler: ((event: MessageEvent) => void) | null = null;
 	private pendingRequests = new Map<string, PendingDAppRequest>();
@@ -236,15 +264,23 @@ export class CWIBridge {
 	private handshakeState: HandshakeState = "idle";
 	private handshakeAttempt = 0;
 	private isStopped = false;
-	private readonly sessionId = crypto.randomUUID();
-	private readonly sessionToken = randomCapability();
+	private sessionId = crypto.randomUUID();
+	private sessionToken = randomCapability();
 	private leaderId: string | null = null;
 	private browserOrigin: string | null = null;
 	private originator: string | null = null;
 	private readonly handshakePolicy: HandshakePolicy;
+	private readonly windowChannel: CWIChannel | null;
+	private readonly transport: BridgeTransportState["transport"];
+	/** The app page that said hello; another one means the app reloaded. */
+	private appPageId: string | null = null;
+	/** Connect window: every id served, so none runs twice across reloads. */
+	private readonly seenIds = new Set<string>();
 
-	constructor(callbacks: CWIBridgeCallbacks) {
+	constructor(callbacks: CWIBridgeCallbacks, options: CWIBridgeOptions = {}) {
 		this.callbacks = callbacks;
+		this.windowChannel = options.channel ?? null;
+		this.transport = options.channel ? "window" : "embed";
 		this.handshakePolicy = isLikelyMobileRuntime()
 			? MOBILE_HANDSHAKE_POLICY
 			: DESKTOP_HANDSHAKE_POLICY;
@@ -277,7 +313,12 @@ export class CWIBridge {
 
 	stop(): void {
 		if (this.leaderId) this.postOwned("cwi-session-close");
-		this.failPending("Wallet bridge stopped; retry the request");
+		this.failPending(
+			this.windowChannel
+				? "The wallet window was closed before this finished. It may still have gone through: check the wallet's activity before trying again."
+				: "Wallet bridge stopped; retry the request",
+			this.windowChannel !== null,
+		);
 		if (this.messageHandler)
 			window.removeEventListener("message", this.messageHandler);
 		if (this.channelHandler)
@@ -306,7 +347,10 @@ export class CWIBridge {
 		this.handshakeState = "probing";
 		this.handshakeAttempt = 0;
 		this.callbacks.onStatusChange("checking");
-		this.emitTransportState({ transport: "embed", fallbackRecommended: false });
+		this.emitTransportState({
+			transport: this.transport,
+			fallbackRecommended: false,
+		});
 		this.runHandshakeAttempt();
 	}
 
@@ -351,10 +395,13 @@ export class CWIBridge {
 		});
 	}
 
-	private attachChannel(channel: BroadcastChannel): void {
+	private attachChannel(channel: CWIChannel): void {
 		this.channel = channel;
 		this.channelHandler = (event) => this.handleChannelMessage(event);
 		this.channel.addEventListener("message", this.channelHandler);
+		// The wallet is in this page: it can't go away without us, and a hidden
+		// tab's slowed timers would only make it look as if it had.
+		if (this.windowChannel) return;
 		this.refreshTimer = setInterval(
 			() => this.postSessionOpen(),
 			SESSION_REFRESH_MS,
@@ -362,6 +409,11 @@ export class CWIBridge {
 	}
 
 	private async acquireChannel(): Promise<void> {
+		if (this.windowChannel) {
+			this.attachChannel(this.windowChannel);
+			this.requestStatus();
+			return;
+		}
 		if (this.isThirdPartyContext()) {
 			if (!this.supportsStorageAccess()) {
 				this.callbacks.onStatusChange("no-wallet");
@@ -444,6 +496,10 @@ export class CWIBridge {
 			return;
 
 		const data = event.data;
+		if (this.windowChannel) {
+			this.callbacks.onAppConnected?.();
+			if (this.handleHello(data)) return;
+		}
 		if (
 			!isObjectRecord(data) ||
 			data.type !== "CWI" ||
@@ -466,7 +522,10 @@ export class CWIBridge {
 			);
 			return;
 		}
-		if (!isWithinCWIPayloadLimit(request)) {
+		const limit = this.windowChannel
+			? CWI_WINDOW_MAX_PAYLOAD_BYTES
+			: CWI_MAX_PAYLOAD_BYTES;
+		if (!isWithinCWIPayloadLimit(request, limit)) {
 			this.respondError(
 				source,
 				event.origin,
@@ -496,6 +555,24 @@ export class CWIBridge {
 			);
 			return;
 		}
+		if (this.windowChannel) {
+			// The relay's own list starts over when the site reloads.
+			if (this.seenIds.has(request.id)) {
+				this.respondError(
+					source,
+					event.origin,
+					request.id,
+					2,
+					"Duplicate request id",
+				);
+				return;
+			}
+			this.seenIds.add(request.id);
+			if (this.seenIds.size > CWI_MAX_REQUEST_IDS_PER_SESSION) {
+				const [oldest] = this.seenIds;
+				this.seenIds.delete(oldest);
+			}
+		}
 		this.pendingRequests.set(request.id, {
 			request,
 			source,
@@ -504,6 +581,34 @@ export class CWIBridge {
 		});
 		if (this.leaderId) this.forwardPending(request.id);
 		else this.postSessionOpen();
+	}
+
+	/**
+	 * The app's page says which page it is, so the wallet can tell a reload. A
+	 * new page can't answer for what the old one asked: prompts it left open are
+	 * closed, and it gets a fresh session.
+	 */
+	private handleHello(data: unknown): boolean {
+		if (
+			!isObjectRecord(data) ||
+			data.type !== "CWI" ||
+			typeof data.cwiHello !== "string" ||
+			data.cwiHello.length === 0 ||
+			data.cwiHello.length > 128
+		)
+			return false;
+		if (this.appPageId !== null && this.appPageId !== data.cwiHello) {
+			this.postOwned("cwi-session-close");
+			this.pendingRequests.clear();
+			this.callbacks.onSessionReset?.();
+			this.leaderId = null;
+			this.sessionId = crypto.randomUUID();
+			this.sessionToken = randomCapability();
+			this.requestStatus();
+		}
+		this.appPageId = data.cwiHello;
+		this.callbacks.onAppHello?.();
+		return true;
 	}
 
 	private handleChannelMessage(event: MessageEvent): void {
@@ -614,6 +719,7 @@ export class CWIBridge {
 						description: data.description,
 						code: data.code,
 						...(data.stack ? { stack: data.stack } : {}),
+						...(data.outcomeUnknown === true ? { outcomeUnknown: true } : {}),
 					}
 				: {
 						type: "CWI",
@@ -693,15 +799,20 @@ export class CWIBridge {
 		this.statusTimeout = null;
 		this.handshakeState = "connected";
 		this.callbacks.onStatusChange(status);
-		if (status === "locked") this.markFallback("wallet_locked");
+		if (this.windowChannel && status !== "unlocked")
+			this.callbacks.onSessionReset?.();
+		// The connect window unlocks here; only a relay needs another way in.
+		if (status === "locked" && !this.windowChannel)
+			this.markFallback("wallet_locked");
 		else
 			this.emitTransportState({
-				transport: "embed",
+				transport: this.transport,
 				fallbackRecommended: false,
 			});
 	}
 
 	private resetLeaderLease(): void {
+		if (this.windowChannel) return;
 		if (this.leaderLeaseTimer) clearTimeout(this.leaderLeaseTimer);
 		this.leaderLeaseTimer = setTimeout(() => {
 			this.leaderId = null;
@@ -713,9 +824,16 @@ export class CWIBridge {
 		}, LEADER_LEASE_MS);
 	}
 
-	private failPending(description: string): void {
+	private failPending(description: string, outcomeUnknown = false): void {
 		for (const [id, pending] of this.pendingRequests) {
-			this.respondError(pending.source, pending.origin, id, 1, description);
+			this.respondError(
+				pending.source,
+				pending.origin,
+				id,
+				1,
+				description,
+				outcomeUnknown,
+			);
 		}
 		this.pendingRequests.clear();
 	}
@@ -756,6 +874,7 @@ export class CWIBridge {
 		id: string,
 		code: number,
 		description: string,
+		outcomeUnknown = false,
 	): void {
 		source.postMessage(
 			{
@@ -765,6 +884,7 @@ export class CWIBridge {
 				status: "error",
 				code,
 				description,
+				...(outcomeUnknown ? { outcomeUnknown: true } : {}),
 			},
 			origin,
 		);
@@ -772,7 +892,7 @@ export class CWIBridge {
 	private markFallback(reason: CWIHandshakeReason): void {
 		this.handshakeState = "fallback-required";
 		this.emitTransportState({
-			transport: "embed",
+			transport: this.transport,
 			fallbackRecommended: true,
 			reason,
 		});

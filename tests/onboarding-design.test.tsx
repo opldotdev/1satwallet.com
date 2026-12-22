@@ -32,6 +32,8 @@ const D5_FILES = [
 	"components/wallet/wallet-connect-carousel.tsx",
 	"app/(main)/wallet/cwi/authorize/page.tsx",
 	"app/(embed)/wallet/cwi/page.tsx",
+	"app/(embed)/wallet/cwi/window/page.tsx",
+	"components/wallet/cwi-prompts.tsx",
 	"components/wallet/bap-identity-center.tsx",
 	"components/wallet/certificate-center.tsx",
 ];
@@ -265,7 +267,7 @@ describe("D5 screens", () => {
 	});
 
 	it("size the CWI prompts to the dynamic viewport", () => {
-		const embed = read("app/(embed)/wallet/cwi/page.tsx");
+		const embed = read("components/wallet/cwi-prompts.tsx");
 		assert.doesNotMatch(embed, /min-h-screen/);
 		assert.match(embed, /min-h-dvh/);
 		// Inside the wallet layout a full-screen minimum always overflows on
@@ -333,7 +335,7 @@ describe("D5 screens", () => {
 
 	it("give native checkboxes a 44px row", () => {
 		assert.match(
-			read("app/(embed)/wallet/cwi/page.tsx"),
+			read("components/wallet/cwi-prompts.tsx"),
 			/consentRowClassName =\s*"flex min-h-11/,
 		);
 		assert.match(

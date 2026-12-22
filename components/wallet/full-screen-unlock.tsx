@@ -14,19 +14,17 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useWallet, WalletSaveError } from "@/providers/wallet-provider";
 
-export function FullScreenUnlock() {
-	const { isWalletLocked, isWalletInitialized, unlockWallet, hasWallet } =
-		useWallet();
+/** The passphrase form. Mount it only while there is a locked wallet. */
+export function UnlockForm() {
+	const { unlockWallet } = useWallet();
 	const [passphrase, setPassphrase] = useState("");
 	const [isLoading, setIsLoading] = useState(false);
 	const [error, setError] = useState("");
 	const inputRef = useRef<HTMLInputElement>(null);
 
 	useEffect(() => {
-		if (isWalletLocked && hasWallet && inputRef.current) {
-			inputRef.current.focus();
-		}
-	}, [isWalletLocked, hasWallet]);
+		inputRef.current?.focus();
+	}, []);
 
 	const handleUnlock = async (e: React.FormEvent) => {
 		e.preventDefault();
@@ -48,6 +46,51 @@ export function FullScreenUnlock() {
 			setIsLoading(false);
 		}
 	};
+
+	return (
+		<form className="flex flex-col gap-4" onSubmit={handleUnlock}>
+			<div className="flex flex-col gap-2">
+				<Label htmlFor="passphrase">Passphrase</Label>
+				<Input
+					aria-describedby={error ? "passphrase-error" : undefined}
+					aria-invalid={error ? true : undefined}
+					autoComplete="current-password"
+					disabled={isLoading}
+					id="passphrase"
+					onChange={(e) => {
+						setPassphrase(e.target.value);
+						setError("");
+					}}
+					ref={inputRef}
+					type="password"
+					value={passphrase}
+				/>
+				{/* Keeps its height, so an error moves nothing. */}
+				<p
+					className="min-h-5 text-destructive text-sm"
+					id="passphrase-error"
+					role="alert"
+				>
+					{error}
+				</p>
+			</div>
+			<Button
+				className="w-full"
+				disabled={isLoading || !passphrase}
+				size="lg"
+				type="submit"
+			>
+				{isLoading && (
+					<Loader2 className="animate-spin" data-icon="inline-start" />
+				)}
+				{isLoading ? "Unlocking…" : "Unlock"}
+			</Button>
+		</form>
+	);
+}
+
+export function FullScreenUnlock() {
+	const { isWalletLocked, isWalletInitialized, hasWallet } = useWallet();
 
 	if (!isWalletInitialized) return null;
 	if (!hasWallet) return null; // Don't show if no wallet
@@ -71,45 +114,7 @@ export function FullScreenUnlock() {
 					<CardDescription>Enter your passphrase to continue.</CardDescription>
 				</CardHeader>
 				<CardContent>
-					<form className="flex flex-col gap-4" onSubmit={handleUnlock}>
-						<div className="flex flex-col gap-2">
-							<Label htmlFor="passphrase">Passphrase</Label>
-							<Input
-								aria-describedby={error ? "passphrase-error" : undefined}
-								aria-invalid={error ? true : undefined}
-								autoComplete="current-password"
-								disabled={isLoading}
-								id="passphrase"
-								onChange={(e) => {
-									setPassphrase(e.target.value);
-									setError("");
-								}}
-								ref={inputRef}
-								type="password"
-								value={passphrase}
-							/>
-							{error && (
-								<p
-									className="text-destructive text-sm"
-									id="passphrase-error"
-									role="alert"
-								>
-									{error}
-								</p>
-							)}
-						</div>
-						<Button
-							className="w-full"
-							disabled={isLoading || !passphrase}
-							size="lg"
-							type="submit"
-						>
-							{isLoading && (
-								<Loader2 className="animate-spin" data-icon="inline-start" />
-							)}
-							{isLoading ? "Unlocking…" : "Unlock"}
-						</Button>
-					</form>
+					<UnlockForm />
 				</CardContent>
 			</Card>
 		</div>

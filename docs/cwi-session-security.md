@@ -37,3 +37,6 @@ The fix needs a trust anchor outside the channel:
    signed transcript. No plaintext path remains.
 
 Until then hosted CWI is experimental, and OPL-3958 and OPL-4005 stay open.
+
+The connect window (`cwi-window.md`) does not use the shared channel, so this
+threat does not apply to it.
