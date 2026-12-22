@@ -93,6 +93,27 @@ export async function waitForSettledPage(
 	);
 }
 
+/**
+ * Waits until React runs the page `selector` is on. The server's HTML shows
+ * well before that, and a key pressed in between is lost: nothing listens yet.
+ */
+export async function waitForInteractivePage(
+	browser: Browser,
+	selector: string,
+) {
+	await browser.waitFor(
+		`the page to respond to keys (${selector} hydrated)`,
+		(readySelector: string) => {
+			const element = document.querySelector(readySelector);
+			return (
+				element !== null &&
+				Object.keys(element).some((key) => key.startsWith("__reactFiber$"))
+			);
+		},
+		selector,
+	);
+}
+
 /** Records a problem if the page is wider than the window. */
 export async function checkNoSidewaysScroll(
 	browser: Browser,
