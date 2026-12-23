@@ -629,14 +629,24 @@ function CounterpartyPermissionCard({
 	);
 }
 
-/** The request the prompt on screen is for; null when none is waiting. */
-export const activePromptId = (bridge: CWIBridgeState): string | null =>
-	(
+let promptCount = 0;
+const promptKeys = new WeakMap<object, number>();
+
+/**
+ * A number for the prompt on screen; null when none is waiting. Counted per
+ * request, not by its id: two equal spends share one.
+ */
+export const activePromptKey = (bridge: CWIBridgeState): number | null => {
+	const request =
 		bridge.activeAssetPermission ??
 		bridge.activeGroupedPermission ??
 		bridge.activeCounterpartyPermission ??
-		bridge.activePermission
-	)?.requestID ?? null;
+		bridge.activePermission;
+	if (!request) return null;
+	const key = promptKeys.get(request) ?? ++promptCount;
+	promptKeys.set(request, key);
+	return key;
+};
 
 /**
  * The permission or spending prompt an app is waiting on, one at a time. The

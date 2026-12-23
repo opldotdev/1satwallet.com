@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useRef } from "react";
 
 /** A prompt ignores taps this long, so one meant for what it replaced is lost. */
 export const PROMPT_SETTLE_MS = 600;
-/** The focus a press brings arrives within this time. */
+/** The focus a touch brings arrives within this time. */
 const PRESS_FOCUS_MS = 1000;
 
 /**
@@ -36,16 +36,18 @@ export function SettledPrompt({ children }: { children: ReactNode }) {
 					element.focus({ preventScroll: true });
 			}, PROMPT_SETTLE_MS);
 		};
-		// A press on the settled prompt counts, whatever it does to the focus:
-		// after a tab switch, iPhone Safari focuses the page between the press and
-		// its click. A window raised some other way has the focus before a press.
+		// A touch on the settled prompt counts, whatever it does to the focus:
+		// after a tab switch, iPhone Safari focuses the page between the touch and
+		// its click. A mouse press doesn't: it can come before the focus of a
+		// window that a site has just raised.
 		let pressedAt = Number.NEGATIVE_INFINITY;
-		const onPointer = () => {
-			if (!element.inert) pressedAt = performance.now();
+		const onPointer = (event: PointerEvent) => {
+			if (!element.inert && event.pointerType === "touch")
+				pressedAt = performance.now();
 		};
-		const onPointerDown = () => {
+		const onPointerDown = (event: PointerEvent) => {
 			if (element.inert) settle();
-			else onPointer();
+			else onPointer(event);
 		};
 		const onFocus = () => {
 			if (performance.now() - pressedAt > PRESS_FOCUS_MS) settle();

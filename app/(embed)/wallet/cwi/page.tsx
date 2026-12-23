@@ -11,7 +11,7 @@ import {
 	CardTitle,
 } from "@/components/ui/card";
 import {
-	activePromptId,
+	activePromptKey,
 	CWIPrompt,
 	centeredScreenClassName,
 } from "@/components/wallet/cwi-prompts";
@@ -28,7 +28,7 @@ export default function CWIPage() {
 		storageAccessRequired,
 		grantStorageAccess,
 	} = bridge;
-	const promptOpen = activePromptId(bridge) !== null;
+	const promptOpen = activePromptKey(bridge) !== null;
 	const showOverlay = promptOpen || storageAccessRequired;
 
 	const relayedRef = useRef(false);

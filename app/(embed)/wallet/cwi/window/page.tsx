@@ -19,7 +19,7 @@ import {
 	CardTitle,
 } from "@/components/ui/card";
 import {
-	activePromptId,
+	activePromptKey,
 	CWIPrompt,
 	centeredScreenClassName,
 } from "@/components/wallet/cwi-prompts";
@@ -81,8 +81,8 @@ function CWIWindow() {
 		useWallet();
 	const { permissionsManager, initError } = useWalletToolbox();
 	const [siteClosed, setSiteClosed] = useState(false);
-	const promptId = activePromptId(bridge);
-	const needsApproval = promptId !== null;
+	const promptKey = activePromptKey(bridge);
+	const needsApproval = promptKey !== null;
 	// The app must not close or replace this window meanwhile.
 	const busy = working || (hasWallet && !isWalletLocked && !permissionsManager);
 
@@ -125,9 +125,9 @@ function CWIWindow() {
 			: "1Sat Wallet";
 	}, [needsApproval]);
 
-	if (promptId)
+	if (promptKey !== null)
 		return (
-			<SettledPrompt key={promptId}>
+			<SettledPrompt key={promptKey}>
 				<CWIPrompt bridge={bridge} />
 			</SettledPrompt>
 		);

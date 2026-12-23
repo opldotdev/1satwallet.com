@@ -125,6 +125,10 @@ describe("connect window in a DOM", () => {
 			target.dispatchEvent(event);
 			return event;
 		};
+		const fire = (type: string, pointerType: string) =>
+			document.body.dispatchEvent(
+				Object.assign(new Event(type, { bubbles: true }), { pointerType }),
+			);
 		const guarded = () => container.firstElementChild as HTMLElement;
 
 		it("takes no Enter while it settles, and never one that is held down", async () => {
@@ -169,20 +173,28 @@ describe("connect window in a DOM", () => {
 			await wait(SETTLE_MS + 100);
 			// Recorded in Safari on iOS 26.5: the page shows without the focus, and
 			// gets it from the tap, before the click.
-			const fire = (type: string) =>
-				document.body.dispatchEvent(new Event(type, { bubbles: true }));
-			fire("pointerdown");
-			fire("pointerup");
+			fire("pointerdown", "touch");
+			fire("pointerup", "touch");
 			window.dispatchEvent(new Event("focus"));
 			assert.equal(guarded().inert, false);
-			fire("click");
+			fire("click", "touch");
 
 			// A window brought to the front by anything else waits again.
 			await wait(1100);
 			window.dispatchEvent(new Event("focus"));
 			assert.equal(guarded().inert, true);
 			// So does one raised by the press: there the focus comes first.
-			fire("pointerdown");
+			fire("pointerdown", "touch");
+			assert.equal(guarded().inert, true);
+		});
+
+		it("waits when a mouse press comes with the window's focus, in either order", async () => {
+			await mountPrompt();
+			await wait(SETTLE_MS + 100);
+			// The second press of a double-click on a site that raised this window.
+			fire("pointerdown", "mouse");
+			window.dispatchEvent(new Event("focus"));
+			fire("pointerup", "mouse");
 			assert.equal(guarded().inert, true);
 		});
 
@@ -202,6 +214,20 @@ describe("connect window in a DOM", () => {
 			await wait(SETTLE_MS / 2 + 100);
 			assert.equal(guarded().inert, false);
 		});
+	});
+
+	it("counts equal requests as separate prompts, so each one settles", async () => {
+		const { activePromptKey } = await import(
+			"../components/wallet/cwi-prompts"
+		);
+		// Two equal spends share a request id.
+		const show = (activePermission: object | null) =>
+			activePromptKey({ activePermission } as never);
+		const first = { requestID: "spend" };
+		const second = { requestID: "spend" };
+		assert.equal(show(null), null);
+		assert.equal(show(first), show(first));
+		assert.notEqual(show(first), show(second));
 	});
 
 	describe("locking while the wallet is still opening", () => {
