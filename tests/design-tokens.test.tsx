@@ -109,7 +109,7 @@ describe("safe areas", () => {
 			"components/wallet/full-screen-unlock.tsx",
 			"components/wallet/migration-wizard.tsx",
 			"components/ui/sheet.tsx",
-			"app/(embed)/wallet/cwi/page.tsx",
+			"components/wallet/cwi-prompts.tsx",
 		]) {
 			assert.match(read(file), /env\(safe-area-inset-bottom\)/, file);
 		}

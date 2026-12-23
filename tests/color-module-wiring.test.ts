@@ -144,7 +144,12 @@ describe("wallet provider color wiring", () => {
 	it("registers color with the asset modules and tracks it for dispose", () => {
 		assert.match(
 			init,
-			/createWalletColorModule\(\{[\s\S]*chain,\s*identityKey: newIdentityKey,\s*adminOriginator: ADMIN_ORIGINATOR,\s*promptHandler: requestAssetPermission,/,
+			/createWalletColorModule\(\{[\s\S]*chain,\s*identityKey: newIdentityKey,\s*adminOriginator: ADMIN_ORIGINATOR,\s*promptHandler,/,
+		);
+		// Prompts go to the app relay only while this wallet is the open one.
+		assert.match(
+			init,
+			/walletResultRef\.current === result\s*\? requestAssetPermission\(request\)\s*: Promise\.resolve\(false\)/,
 		);
 		assert.match(
 			init,

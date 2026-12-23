@@ -6,8 +6,10 @@ import type {
 	WalletPermissionsManager,
 } from "@bsv/wallet-toolbox-client";
 import { clipForLog, reportDiagnostic } from "../runtime-diagnostics";
+import type { CWIChannel } from "./channel";
 import {
 	CWI_CHANNEL_NAME,
+	CWI_MAX_PAYLOAD_BYTES,
 	CWI_MAX_PENDING_GLOBAL,
 	CWI_MAX_PENDING_PER_SESSION,
 	CWI_MAX_REQUEST_IDS_PER_SESSION,
@@ -23,6 +25,7 @@ import {
 	type CWIResult,
 	type CWISessionEnvelope,
 	createSessionEnvelope,
+	cwiPayloadSize,
 	isCWIStandardMethod,
 	isSessionBaseMessage,
 	isSessionEnvelope,
@@ -37,7 +40,60 @@ export interface CWIRelayConfig {
 	getStatus: () => "locked" | "unlocked" | "no-wallet";
 	/** The wallet's own host (`window.location.host`); never an app. */
 	walletHost: string;
+	/**
+	 * The connect window's private channel. Only this page is on it, so there is
+	 * no other wallet tab to elect a leader with.
+	 */
+	channel?: CWIChannel;
+	/** Defaults to the shared channel's limit. */
+	maxPayloadBytes?: number;
+	/** Whether the wallet is working on a call, one that was cut off included. */
+	onBusyChange?: (busy: boolean) => void;
 }
+
+/** What a request may measure over the bridge's limit once in its envelope. */
+const ENVELOPE_ROOM_BYTES = 64 * 1024;
+
+/**
+ * Wallet errors that rule out a broadcast. Other codes don't for a send: the
+ * toolbox checks a transaction's scripts after the storage server has acted on
+ * it, and reports a bad one as an invalid parameter.
+ */
+const NOT_SENT_CODES = new Set(["WERR_INSUFFICIENT_FUNDS"]);
+/** For receiving, a refused parameter is refused before anything happens. */
+const NOT_RECEIVED_CODES = new Set([
+	...NOT_SENT_CODES,
+	"WERR_BAD_REQUEST",
+	"WERR_INVALID_PARAMETER",
+	"WERR_MISSING_PARAMETER",
+	"WERR_UNAUTHORIZED",
+]);
+const NOT_SENT_MESSAGE =
+	/^(Permission denied|The user has denied|1Sat permission module: user rejected)/;
+
+/**
+ * Whether a call that threw may still have broadcast: the reply to a send can
+ * get lost after the storage server acted on it. Unknown unless the error, or
+ * what was asked for, rules it out.
+ */
+const mayHaveSent = (call: string, args: unknown, error: unknown): boolean => {
+	if (isObjectRecord(error)) {
+		if (error.outcomeUnknown === true) return true;
+		const ruledOut =
+			call === "internalizeAction" ? NOT_RECEIVED_CODES : NOT_SENT_CODES;
+		for (const code of [error.code, error.name])
+			if (typeof code === "string" && ruledOut.has(code)) return false;
+		if (NOT_SENT_MESSAGE.test(String(error.message ?? ""))) return false;
+	}
+	if (call === "signAction" || call === "internalizeAction") return true;
+	if (call !== "createAction") return false;
+	const options = isObjectRecord(args) ? args.options : undefined;
+	if (!isObjectRecord(options)) return true;
+	// `sendWith` broadcasts earlier transactions even when this one waits.
+	if (Array.isArray(options.sendWith) && options.sendWith.length > 0)
+		return true;
+	return options.signAndProcess !== false && options.noSend !== true;
+};
 
 interface RelaySession {
 	sessionId: string;
@@ -135,7 +191,9 @@ const parseIndividualGrant = (
 
 /** Wallet-tab side of the hosted CWI transport. */
 export class CWIRelay {
-	private channel: BroadcastChannel | null = null;
+	private channel: CWIChannel | null = null;
+	private readonly ownsChannel: boolean;
+	private readonly maxPayloadBytes: number;
 	private handler: ((event: MessageEvent) => void) | null = null;
 	private readonly getWallet: () => WalletPermissionsManager | null;
 	private readonly getStatus: () => "locked" | "unlocked" | "no-wallet";
@@ -149,6 +207,13 @@ export class CWIRelay {
 	>();
 	private currentContext: RelaySession | null = null;
 	private activeGlobal = 0;
+	/** Size of every request not yet finished with, counted by the guard. */
+	private openBytes = 0;
+	/** Wallet calls that haven't settled; a cut-off one can outlast its session. */
+	private running = 0;
+	private readonly onBusyChange: (busy: boolean) => void;
+	/** Ends the wait for a cut-off call when the wallet that runs it is gone. */
+	private abandonCutOff: () => void = () => {};
 	private dispatchTail: Promise<void> = Promise.resolve();
 	private releaseLeadership: (() => void) | null = null;
 	private isLeader = false;
@@ -158,7 +223,13 @@ export class CWIRelay {
 		this.getWallet = config.getWallet;
 		this.getStatus = config.getStatus;
 		this.walletHost = config.walletHost;
-		if (typeof BroadcastChannel !== "undefined") {
+		this.ownsChannel = config.channel !== undefined;
+		this.maxPayloadBytes =
+			(config.maxPayloadBytes ?? CWI_MAX_PAYLOAD_BYTES) + ENVELOPE_ROOM_BYTES;
+		this.onBusyChange = config.onBusyChange ?? (() => {});
+		if (config.channel) {
+			this.channel = config.channel;
+		} else if (typeof BroadcastChannel !== "undefined") {
 			this.channel = new BroadcastChannel(CWI_CHANNEL_NAME);
 		}
 	}
@@ -199,8 +270,33 @@ export class CWIRelay {
 		this.pendingAssetDecisions.clear();
 		this.currentContext = null;
 		this.activeGlobal = 0;
+		this.abandonCutOff();
 		this.channel?.close();
 		this.channel = null;
+	}
+
+	/**
+	 * Ends what the app is waiting for because the wallet locked. `wallet` is
+	 * the manager that was serving it, or null while it was still opening: its
+	 * open prompts are denied, and a call already running is answered as cut
+	 * off, since it may still go through.
+	 */
+	endForLock(wallet: WalletPermissionsManager | null): void {
+		this.abandonCutOff();
+		for (const session of this.sessions.values()) {
+			this.cancelPendingDecisions(session.sessionId, wallet);
+			this.cancelPendingAssetDecisions(session.sessionId);
+			const { lifecycle } = session;
+			session.lifecycle = new AbortController();
+			lifecycle.abort(
+				Object.assign(
+					lifecycleError(
+						"The wallet was locked before this finished. It may still have gone through: check the wallet's activity before trying again.",
+					),
+					{ outcomeUnknown: true },
+				),
+			);
+		}
 	}
 
 	sendStatus(): void {
@@ -222,7 +318,11 @@ export class CWIRelay {
 		details: PermissionRequest & { requestID: string },
 	): void {
 		const session = this.contextFor(originator);
-		if (!session || this.pendingDecisions.has(requestID)) return;
+		if (!session) {
+			this.denyOrphan("individual", requestID);
+			return;
+		}
+		if (this.pendingDecisions.has(requestID)) return;
 		this.pendingDecisions.set(requestID, {
 			sessionId: session.sessionId,
 			kind: "individual",
@@ -248,7 +348,11 @@ export class CWIRelay {
 		permissions: GroupedPermissions,
 	): void {
 		const session = this.contextFor(originator);
-		if (!session || this.pendingDecisions.has(requestID)) return;
+		if (!session) {
+			this.denyOrphan("grouped", requestID);
+			return;
+		}
+		if (this.pendingDecisions.has(requestID)) return;
 		this.pendingDecisions.set(requestID, {
 			sessionId: session.sessionId,
 			kind: "grouped",
@@ -269,7 +373,11 @@ export class CWIRelay {
 		permissions: CounterpartyPermissions,
 	): void {
 		const session = this.contextFor(originator);
-		if (!session || this.pendingDecisions.has(requestID)) return;
+		if (!session) {
+			this.denyOrphan("counterparty", requestID);
+			return;
+		}
+		if (this.pendingDecisions.has(requestID)) return;
 		this.pendingDecisions.set(requestID, {
 			sessionId: session.sessionId,
 			kind: "counterparty",
@@ -282,6 +390,40 @@ export class CWIRelay {
 			permissions,
 		};
 		this.postToChannel(message);
+	}
+
+	/**
+	 * A prompt with no app waiting for it, such as from a call its site
+	 * abandoned by reloading. Left open it would swallow the next request for
+	 * the same permission. On the shared channel another tab may be asking.
+	 */
+	private denyOrphan(kind: DecisionKind, requestID: string): void {
+		const wallet = this.getWallet();
+		if (!this.ownsChannel || !wallet) return;
+		// The wallet announces a request before it is ready for the answer.
+		setTimeout(() => this.deny(wallet, kind, requestID), 0);
+	}
+
+	private deny(
+		wallet: WalletPermissionsManager,
+		kind: DecisionKind,
+		requestID: string,
+	): void {
+		const denial =
+			kind === "individual"
+				? wallet.denyPermission(requestID)
+				: kind === "grouped"
+					? wallet.denyGroupedPermission(requestID)
+					: wallet.denyCounterpartyPermission(requestID);
+		void denial.catch(() => {
+			reportDiagnostic({
+				category: "provider",
+				code: "provider.failed",
+				operation: "cwi.permission.cancel",
+				recoverable: false,
+				context: { provider: "hosted-cwi", retryable: false },
+			});
+		});
 	}
 
 	requestAssetPermission(
@@ -297,7 +439,7 @@ export class CWIRelay {
 			this.pendingDecisions.size + this.pendingAssetDecisions.size;
 		if (
 			!session ||
-			!isWithinCWIPayloadLimit(request) ||
+			!isWithinCWIPayloadLimit(request, this.maxPayloadBytes) ||
 			sessionPending >= CWI_MAX_PENDING_PER_SESSION ||
 			globalPending >= CWI_MAX_PENDING_GLOBAL
 		) {
@@ -327,7 +469,7 @@ export class CWIRelay {
 		if (
 			this.isStopped ||
 			!isObjectRecord(data) ||
-			!isWithinCWIPayloadLimit(data)
+			!isWithinCWIPayloadLimit(data, this.maxPayloadBytes)
 		)
 			return;
 		if (data.type === "cwi-session-open") {
@@ -452,6 +594,15 @@ export class CWIRelay {
 			});
 			return;
 		}
+		if (
+			this.ownsChannel &&
+			session.seenIds.size >= CWI_MAX_REQUEST_IDS_PER_SESSION
+		) {
+			// This page can stay open for days with a site that polls. The bridge
+			// remembers ids too, across the site's reloads.
+			const [oldest] = session.seenIds;
+			session.seenIds.delete(oldest);
+		}
 		if (session.seenIds.size >= CWI_MAX_REQUEST_IDS_PER_SESSION) {
 			this.sendResponse(session, {
 				id: data.id,
@@ -473,24 +624,48 @@ export class CWIRelay {
 			});
 			return;
 		}
+		const size = cwiPayloadSize(data, this.maxPayloadBytes);
+		if (this.ownsChannel && this.openBytes + size > this.maxPayloadBytes) {
+			this.sendResponse(session, {
+				id: data.id,
+				status: "error",
+				code: 1,
+				description: "The wallet is still working on other large requests",
+			});
+			return;
+		}
 		session.seenIds.add(data.id);
 		session.active += 1;
 		this.activeGlobal += 1;
+		this.openBytes += size;
+		const { signal } = session.lifecycle;
 		// ponytail: serialize wallet calls so permission callbacks always have one owner.
 		this.dispatchTail = this.dispatchTail
-			.then(() => this.handleCWIRequest(session, data))
+			.then(() => this.handleCWIRequest(session, data, signal))
 			.catch(() => undefined)
 			.finally(() => {
 				session.active = Math.max(0, session.active - 1);
 				this.activeGlobal = Math.max(0, this.activeGlobal - 1);
+				this.openBytes = Math.max(0, this.openBytes - size);
 			});
 	}
 
 	private async handleCWIRequest(
 		session: RelaySession,
 		data: CWIChannelRequestMessage,
+		/** The session's life when it asked: a lock since then ends the call. */
+		asked: AbortSignal,
 	): Promise<void> {
 		if (!this.sessions.has(session.sessionId) || !this.isLeader) return;
+		if (asked.aborted) {
+			this.sendResponse(session, {
+				id: data.id,
+				status: "error",
+				code: 1,
+				description: "The wallet was locked before this started",
+			});
+			return;
+		}
 		if (!isCWIStandardMethod(data.call)) {
 			this.sendResponse(session, {
 				id: data.id,
@@ -539,6 +714,7 @@ export class CWIRelay {
 		}
 
 		this.currentContext = session;
+		let operation: Promise<unknown> | undefined;
 		try {
 			const fn = wallet[data.call as keyof WalletPermissionsManager];
 			if (typeof fn !== "function") {
@@ -550,26 +726,54 @@ export class CWIRelay {
 				});
 				return;
 			}
-			const result = await this.whileSessionLives(
-				session,
-				Promise.resolve(
-					(fn as (...args: unknown[]) => unknown).call(
-						wallet,
-						data.args ?? {},
-						session.originator,
-					),
+			operation = Promise.resolve(
+				(fn as (...args: unknown[]) => unknown).call(
+					wallet,
+					data.args ?? {},
+					session.originator,
 				),
 			);
+			this.track(operation);
+			const result = await this.whileSessionLives(session, operation);
 			this.sendResponse(session, { id: data.id, status: "success", result });
 		} catch (error) {
 			this.sendResponse(session, {
 				id: data.id,
 				status: "error",
 				...toCWIErrorFields(error, process.env.NODE_ENV !== "production"),
+				...(this.ownsChannel && mayHaveSent(data.call, data.args, error)
+					? { outcomeUnknown: true }
+					: {}),
 			});
 		} finally {
+			// A site that reloaded left this call running. It can still ask for a
+			// permission, which must not pass for the next call's.
+			if (
+				operation &&
+				this.ownsChannel &&
+				!this.isStopped &&
+				!this.sessions.has(session.sessionId)
+			) {
+				await Promise.race([
+					operation.catch(() => undefined),
+					new Promise<void>((resolve) => {
+						this.abandonCutOff = resolve;
+					}),
+				]);
+				this.abandonCutOff = () => {};
+			}
 			this.currentContext = null;
 		}
+	}
+
+	private track(operation: Promise<unknown>): void {
+		this.running += 1;
+		if (this.running === 1) this.onBusyChange(true);
+		const settled = () => {
+			this.running -= 1;
+			if (this.running === 0) this.onBusyChange(false);
+		};
+		operation.then(settled, settled);
 	}
 
 	private async waitForWallet(
@@ -700,7 +904,10 @@ export class CWIRelay {
 
 	private contextFor(originator: string): RelaySession | null {
 		const context = this.currentContext;
-		return context?.originator === originator ? context : null;
+		if (context?.originator !== originator) return null;
+		// Cut off by its site's reload: nobody is left to ask for it.
+		if (this.ownsChannel && !this.sessions.has(context.sessionId)) return null;
+		return context;
 	}
 
 	private sendResponse(
@@ -722,6 +929,10 @@ export class CWIRelay {
 	}
 
 	private acquireLeadership(): void {
+		if (this.ownsChannel) {
+			this.openLeadership();
+			return;
+		}
 		const locks =
 			typeof navigator !== "undefined" ? navigator.locks : undefined;
 		if (!locks) {
@@ -762,27 +973,15 @@ export class CWIRelay {
 		}
 	}
 
-	private cancelPendingDecisions(sessionId: string): void {
-		const wallet = this.getWallet();
+	private cancelPendingDecisions(
+		sessionId: string,
+		wallet = this.getWallet(),
+	): void {
 		for (const [requestID, pending] of this.pendingDecisions) {
 			if (pending.sessionId !== sessionId) continue;
 			this.pendingDecisions.delete(requestID);
 			if (!wallet) continue;
-			const cancellation =
-				pending.kind === "individual"
-					? wallet.denyPermission(requestID)
-					: pending.kind === "grouped"
-						? wallet.denyGroupedPermission(requestID)
-						: wallet.denyCounterpartyPermission(requestID);
-			void cancellation.catch(() => {
-				reportDiagnostic({
-					category: "provider",
-					code: "provider.failed",
-					operation: "cwi.permission.cancel",
-					recoverable: false,
-					context: { provider: "hosted-cwi", retryable: false },
-				});
-			});
+			this.deny(wallet, pending.kind, requestID);
 		}
 	}
 

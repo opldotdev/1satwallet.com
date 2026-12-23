@@ -4,6 +4,7 @@ import {
 	isRouteAvailableOn,
 	unavailableRouteRedirect,
 } from "@/lib/chain-surfaces";
+import { CONNECT_WINDOW_PATH } from "@/lib/cwi/types";
 import { parseWalletChain, WALLET_CHAIN_COOKIE } from "@/lib/wallet-chain";
 
 export const NOT_ON_TESTNET_PATH = "/not-on-testnet";
@@ -48,12 +49,21 @@ export const cwiFrameAncestors = (nodeEnv = process.env.NODE_ENV) =>
 		? "https:"
 		: "https: http://localhost:* http://127.0.0.1:*";
 
-const contentSecurityPolicy = (isCwiEmbed: boolean) =>
+/**
+ * The connect window asks for the passphrase and for approvals, so no page may
+ * frame it: a frame could be hidden under something that looks harmless.
+ */
+const frameAncestors = (pathname: string) => {
+	if (pathname === "/wallet/cwi") return cwiFrameAncestors();
+	return pathname === CONNECT_WINDOW_PATH ? "'none'" : "'self'";
+};
+
+const contentSecurityPolicy = (pathname: string) =>
 	[
 		"base-uri 'self'",
 		"object-src 'none'",
 		"frame-src 'self' https://ordfs.network https://api.1sat.app",
-		`frame-ancestors ${isCwiEmbed ? cwiFrameAncestors() : "'self'"}`,
+		`frame-ancestors ${frameAncestors(pathname)}`,
 	].join("; ");
 
 export function proxy(request: NextRequest) {
@@ -113,7 +123,7 @@ export function proxy(request: NextRequest) {
 	const isCwiEmbed = request.nextUrl.pathname === "/wallet/cwi";
 	response.headers.set(
 		"Content-Security-Policy",
-		contentSecurityPolicy(isCwiEmbed),
+		contentSecurityPolicy(request.nextUrl.pathname),
 	);
 	if (isCwiEmbed || request.nextUrl.pathname.startsWith("/wallet/cwi/")) {
 		// Next's page renderer replaces Cache-Control values from next.config.

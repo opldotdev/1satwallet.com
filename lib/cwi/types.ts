@@ -41,8 +41,14 @@ export type CWIResult =
 			description?: never;
 			code?: never;
 			stack?: never;
+			outcomeUnknown?: never;
 	  }
-	| ({ status: "error"; result?: never } & CWIErrorFields);
+	| ({
+			status: "error";
+			result?: never;
+			/** The call was cut off: it may still have gone through. */
+			outcomeUnknown?: boolean;
+	  } & CWIErrorFields);
 
 export type CWIResponse = CWIResponseBase & CWIResult;
 
@@ -87,9 +93,21 @@ export const toCWIErrorFields = (
 	};
 };
 
+/** The wallet's own window, which unlocks and runs the wallet for one app. */
+export const CONNECT_WINDOW_PATH = "/wallet/cwi/window";
+
 export const CWI_CHANNEL_NAME = "1sat-cwi";
 export const CWI_CHANNEL_VERSION = 3 as const;
 export const CWI_MAX_PAYLOAD_BYTES = 1024 * 1024;
+/**
+ * The connect window's limit, for one request and for all open requests
+ * together. Its messages stay inside one page instead of being copied to every
+ * wallet tab. By `isWithinCWIPayloadLimit`'s count it is about 5.5 MB of script
+ * sent as hex, or 4 MB of bytes sent as a number array. A 4 MB picture is the
+ * largest that went through on an iPhone: the wallet needed 0.7 GB for it, and
+ * the storage server refused 6 MB. See docs/cwi-window.md before raising it.
+ */
+export const CWI_WINDOW_MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
 export const CWI_MAX_PENDING_PER_SESSION = 8;
 export const CWI_MAX_PENDING_GLOBAL = 32;
 export const CWI_MAX_REQUEST_IDS_PER_SESSION = 4096;
@@ -323,9 +341,16 @@ export const isWalletOriginator = (
 export const isWithinCWIPayloadLimit = (
 	value: unknown,
 	limit = CWI_MAX_PAYLOAD_BYTES,
-): boolean => {
+): boolean => cwiPayloadSize(value, limit) <= limit;
+
+/**
+ * The guard's count for `value`; only a lower bound once it passes `limit`. A
+ * value that appears twice counts twice, as it does once written out. One that
+ * contains itself, or is nested too deeply to walk, is over any limit.
+ */
+export const cwiPayloadSize = (value: unknown, limit: number): number => {
 	let size = 0;
-	const seen = new Set<object>();
+	const within = new Set<object>();
 	const visit = (item: unknown): void => {
 		if (size > limit) return;
 		if (typeof item === "string") size += item.length * 3;
@@ -336,22 +361,51 @@ export const isWithinCWIPayloadLimit = (
 		else if (ArrayBuffer.isView(item)) size += item.byteLength;
 		else if (typeof Blob !== "undefined" && item instanceof Blob)
 			size += item.size;
-		else if (item instanceof Map) {
+		else if (typeof item === "object" && item !== null) {
+			if (within.has(item)) {
+				size = Number.POSITIVE_INFINITY;
+				return;
+			}
+			within.add(item);
+			visitChildren(item);
+			within.delete(item);
+		}
+	};
+	// Every entry counts for something, so that no container is free however
+	// often it is repeated.
+	const visitChildren = (item: object): void => {
+		if (item instanceof Map) {
 			for (const [key, child] of item) {
+				size += 8;
 				visit(key);
 				visit(child);
+				if (size > limit) return;
 			}
 		} else if (item instanceof Set) {
-			for (const child of item) visit(child);
-		} else if (typeof item === "object" && item !== null) {
-			if (seen.has(item)) return;
-			seen.add(item);
+			for (const child of item) {
+				size += 8;
+				visit(child);
+				if (size > limit) return;
+			}
+		} else if (Array.isArray(item)) {
+			// By index: bytes arrive as number arrays, and listing the entries of
+			// a large one takes many times its own memory.
+			for (let i = 0; i < item.length && size <= limit; i += 1) {
+				size += 8;
+				if (typeof item[i] !== "number") visit(item[i]);
+			}
+		} else {
 			for (const [key, child] of Object.entries(item)) {
 				size += key.length * 3;
 				visit(child);
 			}
 		}
 	};
-	visit(value);
-	return size <= limit;
+	try {
+		visit(value);
+	} catch (error) {
+		if (!(error instanceof RangeError)) throw error;
+		return Number.POSITIVE_INFINITY;
+	}
+	return size;
 };

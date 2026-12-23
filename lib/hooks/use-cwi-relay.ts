@@ -7,7 +7,9 @@ import type {
 } from "@bsv/wallet-toolbox-client";
 import { useEffect, useRef } from "react";
 import { bindAssetPermissionPromptHandler } from "@/lib/cwi/asset-permission-prompt";
+import type { CWIChannel } from "@/lib/cwi/channel";
 import { CWIRelay } from "@/lib/cwi/relay";
+import { CWI_WINDOW_MAX_PAYLOAD_BYTES } from "@/lib/cwi/types";
 import { useWallet } from "@/providers/wallet-provider";
 import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
 
@@ -17,10 +19,21 @@ import { useWalletToolbox } from "@/providers/wallet-toolbox-provider";
  * Creates a single relay instance on mount and uses refs so it always
  * reads the latest wallet/status without needing to be re-created.
  * Permission callbacks are bound/unbound as permissionsManager changes.
+ *
+ * The connect window passes `openChannel` (stable) to serve only the bridge in
+ * its own page, and `onBusyChange` (stable) to hear when the wallet is working.
  */
-export function useCWIRelay(): void {
-	const { chain, permissionsManager } = useWalletToolbox();
-	const { hasWallet } = useWallet();
+export function useCWIRelay(
+	openChannel?: () => CWIChannel,
+	onBusyChange?: (busy: boolean) => void,
+): void {
+	const toolbox = useWalletToolbox();
+	const { chain } = toolbox;
+	const { hasWallet, isWalletLocked } = useWallet();
+	// The connect window locks in place. The toolbox lets go of its wallet a
+	// little later, and one still opening shows up after the lock.
+	const permissionsManager =
+		openChannel && isWalletLocked ? null : toolbox.permissionsManager;
 	const relayRef = useRef<CWIRelay | null>(null);
 
 	// Refs so the relay always reads current state without re-creation
@@ -45,6 +58,13 @@ export function useCWIRelay(): void {
 			getWallet: () => walletRef.current,
 			getStatus: () => statusRef.current,
 			walletHost: window.location.host,
+			...(openChannel
+				? {
+						channel: openChannel(),
+						maxPayloadBytes: CWI_WINDOW_MAX_PAYLOAD_BYTES,
+						onBusyChange,
+					}
+				: {}),
 		});
 		relay.start();
 		relay.sendStatus();
@@ -56,7 +76,7 @@ export function useCWIRelay(): void {
 				relayRef.current = null;
 			}
 		};
-	}, []);
+	}, [openChannel, onBusyChange]);
 
 	useEffect(() => {
 		const relay = relayRef.current;
@@ -122,6 +142,8 @@ export function useCWIRelay(): void {
 		);
 
 		return () => {
+			// The wallet that was serving these requests is gone (locked).
+			if (openChannel) relay.endForLock(permissionsManager);
 			for (let i = 0; i < events.length; i++) {
 				permissionsManager.unbindCallback(events[i], ids[i]);
 			}
@@ -134,7 +156,13 @@ export function useCWIRelay(): void {
 				counterpartyId,
 			);
 		};
-	}, [permissionsManager]);
+	}, [permissionsManager, openChannel]);
+
+	// A wallet locked while it was opening never had a manager to end calls for.
+	// What was queued for it must not run after the next unlock.
+	useEffect(() => {
+		if (openChannel && isWalletLocked) relayRef.current?.endForLock(null);
+	}, [openChannel, isWalletLocked]);
 
 	// Broadcast status changes when wallet state changes
 	useEffect(() => {

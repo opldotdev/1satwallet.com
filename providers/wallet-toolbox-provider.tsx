@@ -1150,9 +1150,15 @@ export function WalletToolboxProvider({
 					return null;
 				}
 
+				// A call can outlast a lock. Its asset prompts must not reach whoever
+				// is connected to the wallet that opens next.
+				const promptHandler: typeof requestAssetPermission = (request) =>
+					walletResultRef.current === result
+						? requestAssetPermission(request)
+						: Promise.resolve(false);
 				const assetPermissionModules = createAssetPermissionModules({
 					wallet: result.wallet,
-					promptHandler: requestAssetPermission,
+					promptHandler,
 					adminOriginator: ADMIN_ORIGINATOR,
 					services: result.services,
 				});
@@ -1163,7 +1169,7 @@ export function WalletToolboxProvider({
 					chain,
 					identityKey: newIdentityKey,
 					adminOriginator: ADMIN_ORIGINATOR,
-					promptHandler: requestAssetPermission,
+					promptHandler,
 				});
 				const permissionModules = color
 					? { ...assetPermissionModules, color: color.permissionModule }

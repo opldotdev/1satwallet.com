@@ -12,18 +12,21 @@ import {
 	type BridgePermissionRequest,
 	type BridgeTransportState,
 	CWIBridge,
+	type CWIBridgeCallbacks,
+	type CWIBridgeOptions,
 	type WalletStatus,
 } from "@/lib/cwi/bridge";
+import type { CWIChannel } from "@/lib/cwi/channel";
 import type { CWIIndividualGrant } from "@/lib/cwi/types";
 
-interface CWIBridgeState {
+export interface CWIBridgeState {
 	status: WalletStatus;
 	activePermission: BridgePermissionRequest | null;
 	activeGroupedPermission: BridgeGroupedPermissionRequest | null;
 	activeCounterpartyPermission: BridgeCounterpartyPermissionRequest | null;
 	activeAssetPermission: BridgeAssetPermissionRequest | null;
 	queueLength: number;
-	transport: "embed";
+	transport: BridgeTransportState["transport"];
 	fallbackRecommended: boolean;
 	reason?: BridgeTransportState["reason"];
 	storageAccessRequired: boolean;
@@ -44,21 +47,32 @@ interface CWIBridgeState {
 	respondToAssetPermission: (requestID: string, approved: boolean) => void;
 	grantStorageAccess: () => void;
 	retryStatus: () => void;
+	/** Connect window: the app answered from the origin it was opened for. */
+	appConnected: boolean;
+	/** Connect window: counts the app's requests for the wallet's state. */
+	appHellos: number;
 }
 
 /**
  * React hook for the CWI iframe bridge.
  *
  * No wallet dependency — self-contained. Communicates with the wallet tab
- * via BroadcastChannel through the CWIBridge class.
+ * via BroadcastChannel through the CWIBridge class, or with the wallet in this
+ * same page when `openChannel` gives the connect window's private channel.
+ * `openChannel` must be stable, and so must `client`, the window it serves.
  */
-export function useCWIBridge(): CWIBridgeState {
+export function useCWIBridge(
+	openChannel?: () => CWIChannel,
+	client?: CWIBridgeOptions["client"],
+): CWIBridgeState {
 	const bridgeRef = useRef<CWIBridge | null>(null);
 	const [status, setStatus] = useState<WalletStatus>("checking");
 	const [transportState, setTransportState] = useState<BridgeTransportState>({
-		transport: "embed",
+		transport: openChannel ? "window" : "embed",
 		fallbackRecommended: false,
 	});
+	const [appConnected, setAppConnected] = useState(false);
+	const [appHellos, setAppHellos] = useState(0);
 	const [permissionQueue, setPermissionQueue] = useState<
 		BridgePermissionRequest[]
 	>([]);
@@ -85,7 +99,7 @@ export function useCWIBridge(): CWIBridgeState {
 			setCounterpartyQueue([]);
 			setAssetPermissionQueue([]);
 		};
-		const bridge = new CWIBridge({
+		const callbacks: CWIBridgeCallbacks = {
 			onStatusChange: setStatus,
 			onTransportStateChange: setTransportState,
 			onPermissionRequest: (request) => {
@@ -130,7 +144,13 @@ export function useCWIBridge(): CWIBridgeState {
 			},
 			onStorageAccessRequired: () => setStorageAccessRequired(true),
 			onSessionReset: resetPermissionQueues,
-		});
+			onAppConnected: () => setAppConnected(true),
+			onAppHello: () => setAppHellos((count) => count + 1),
+		};
+		const bridge = new CWIBridge(
+			callbacks,
+			openChannel ? { channel: openChannel(), client } : {},
+		);
 		bridge.start();
 		bridgeRef.current = bridge;
 
@@ -139,7 +159,7 @@ export function useCWIBridge(): CWIBridgeState {
 			bridgeRef.current = null;
 			resetPermissionQueues();
 		};
-	}, []);
+	}, [openChannel, client]);
 
 	const grantPermission = useCallback(
 		(requestID: string, grant?: CWIIndividualGrant) => {
@@ -263,5 +283,7 @@ export function useCWIBridge(): CWIBridgeState {
 		respondToAssetPermission,
 		grantStorageAccess,
 		retryStatus,
+		appConnected,
+		appHellos,
 	};
 }

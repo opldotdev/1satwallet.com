@@ -32,6 +32,8 @@ const D5_FILES = [
 	"components/wallet/wallet-connect-carousel.tsx",
 	"app/(main)/wallet/cwi/authorize/page.tsx",
 	"app/(embed)/wallet/cwi/page.tsx",
+	"app/(embed)/wallet/cwi/window/page.tsx",
+	"components/wallet/cwi-prompts.tsx",
 	"components/wallet/bap-identity-center.tsx",
 	"components/wallet/certificate-center.tsx",
 ];
@@ -265,7 +267,7 @@ describe("D5 screens", () => {
 	});
 
 	it("size the CWI prompts to the dynamic viewport", () => {
-		const embed = read("app/(embed)/wallet/cwi/page.tsx");
+		const embed = read("components/wallet/cwi-prompts.tsx");
 		assert.doesNotMatch(embed, /min-h-screen/);
 		assert.match(embed, /min-h-dvh/);
 		// Inside the wallet layout a full-screen minimum always overflows on
@@ -273,6 +275,18 @@ describe("D5 screens", () => {
 		const authorize = read("app/(main)/wallet/cwi/authorize/page.tsx");
 		assert.doesNotMatch(authorize, /min-h-screen|(?<!sm:)min-h-dvh/);
 		assert.match(authorize, /sm:min-h-\[60dvh\]/);
+	});
+
+	it("take someone without a wallet straight to making one in this browser", () => {
+		// "/wallet" opens on the iPhone app's page on an iPhone, which a site in
+		// Safari can't connect to.
+		const page = read("app/(embed)/wallet/cwi/window/page.tsx");
+		const noWallet = page.slice(
+			page.indexOf("if (!hasWallet)"),
+			page.indexOf("if (isWalletLocked)"),
+		);
+		assert.match(noWallet, /href="\/wallet\/create"/);
+		assert.match(noWallet, /href="\/wallet\/import"/);
 	});
 
 	it("keep the authorize decision clear of the home indicator on phones", () => {
@@ -333,7 +347,7 @@ describe("D5 screens", () => {
 
 	it("give native checkboxes a 44px row", () => {
 		assert.match(
-			read("app/(embed)/wallet/cwi/page.tsx"),
+			read("components/wallet/cwi-prompts.tsx"),
 			/consentRowClassName =\s*"flex min-h-11/,
 		);
 		assert.match(
