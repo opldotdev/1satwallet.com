@@ -65,6 +65,12 @@ Seen in Safari on iOS 26.5, in a simulator:
   once for over six minutes while the other was in front, and for 40 seconds
   with Safari itself in the background. With a third tab in front both pause,
   and carry on when one of them comes back.
+- After a tab switch a page shows without the focus and gets it from the first
+  tap, between the press and its click. The prompt guard counts such a press.
+- Going to another page and back keeps the site's page whole
+  (`pageshow` with `persisted`), with its calls still open; they end then.
+- A second tab of a site needs a second tap for its own window: Safari opens
+  none from the message that says the first is `in-use`.
 - After a reload of either page the window and its opener still have each other.
   After the process is killed they don't: the site connects again with a tap,
   and the person unlocks again.

@@ -277,6 +277,18 @@ describe("D5 screens", () => {
 		assert.match(authorize, /sm:min-h-\[60dvh\]/);
 	});
 
+	it("take someone without a wallet straight to making one in this browser", () => {
+		// "/wallet" opens on the iPhone app's page on an iPhone, which a site in
+		// Safari can't connect to.
+		const page = read("app/(embed)/wallet/cwi/window/page.tsx");
+		const noWallet = page.slice(
+			page.indexOf("if (!hasWallet)"),
+			page.indexOf("if (isWalletLocked)"),
+		);
+		assert.match(noWallet, /href="\/wallet\/create"/);
+		assert.match(noWallet, /href="\/wallet\/import"/);
+	});
+
 	it("keep the authorize decision clear of the home indicator on phones", () => {
 		assert.match(
 			read("app/(main)/wallet/cwi/authorize/page.tsx"),

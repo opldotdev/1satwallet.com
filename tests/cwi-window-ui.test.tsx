@@ -164,6 +164,28 @@ describe("connect window in a DOM", () => {
 			assert.equal(document.activeElement, guarded());
 		});
 
+		it("takes the first tap after a tab switch, as iPhone Safari sends it", async () => {
+			await mountPrompt();
+			await wait(SETTLE_MS + 100);
+			// Recorded in Safari on iOS 26.5: the page shows without the focus, and
+			// gets it from the tap, before the click.
+			const fire = (type: string) =>
+				document.body.dispatchEvent(new Event(type, { bubbles: true }));
+			fire("pointerdown");
+			fire("pointerup");
+			window.dispatchEvent(new Event("focus"));
+			assert.equal(guarded().inert, false);
+			fire("click");
+
+			// A window brought to the front by anything else waits again.
+			await wait(1100);
+			window.dispatchEvent(new Event("focus"));
+			assert.equal(guarded().inert, true);
+			// So does one raised by the press: there the focus comes first.
+			fire("pointerdown");
+			assert.equal(guarded().inert, true);
+		});
+
 		it("waits again after every click or key, so rapid clicking can't get through", async () => {
 			await mountPrompt();
 			for (let i = 0; i < 5; i++) {

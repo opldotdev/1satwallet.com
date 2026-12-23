@@ -173,7 +173,12 @@ function CWIWindow() {
 				title="No wallet in this browser"
 				description="Create or import a wallet, then go back to the site and connect again."
 			>
-				<WalletLink>Set up a wallet</WalletLink>
+				<div className="flex flex-col gap-3">
+					<WalletLink href="/wallet/create">Create a wallet</WalletLink>
+					<WalletLink href="/wallet/import" variant="outline">
+						Import a wallet
+					</WalletLink>
+				</div>
 			</WindowScreen>
 		);
 
@@ -225,10 +230,18 @@ function CWIWindow() {
 	);
 }
 
-function WalletLink({ children }: { children: ReactNode }) {
+function WalletLink({
+	children,
+	href = "/wallet",
+	variant,
+}: {
+	children: ReactNode;
+	href?: string;
+	variant?: "outline";
+}) {
 	return (
-		<Button asChild className="w-full">
-			<Link href="/wallet">{children}</Link>
+		<Button asChild className="w-full" variant={variant}>
+			<Link href={href}>{children}</Link>
 		</Button>
 	);
 }
