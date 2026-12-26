@@ -552,8 +552,20 @@ type FloorEntry = {
 	identity?: PeerIdentity | null;
 };
 
-/** A peer's cursor: the arrow and a name tag. Drawn once in the top layer; the click
- * target below repeats it, invisible, so it has the same size and shape. */
+/** A peer's arrow. The only part of a cursor drawn above the page: it carries nothing the
+ * peer chose, so it can't lay their words or picture over the wallet's own screens. */
+function PeerCursorArrow({ hidden = false }: { hidden?: boolean }) {
+	return (
+		<MousePointer2
+			className={`size-6 -rotate-12 drop-shadow-lg${hidden ? " invisible" : ""}`}
+			fill="currentColor"
+			strokeWidth={1}
+		/>
+	);
+}
+
+/** A peer's cursor with its name tag, in the click layer under the page content. The arrow
+ * here keeps its place but is not drawn; the top layer draws it. */
 function PeerCursorArt({
 	color,
 	name,
@@ -565,11 +577,7 @@ function PeerCursorArt({
 }) {
 	return (
 		<div className="relative">
-			<MousePointer2
-				className="size-6 -rotate-12 drop-shadow-lg"
-				fill="currentColor"
-				strokeWidth={1}
-			/>
+			<PeerCursorArrow hidden />
 			{/* Every cursor color is a light or mid tone, so the
 			    label text is near-black for contrast. */}
 			<div
@@ -844,12 +852,12 @@ function LiveFloor({
 
 	return (
 		<>
-			{/* Two layers at the same place. The drawing sits above every page layer (z-45, over
+			{/* Two layers at the same place. The arrows sit above every page layer (z-45, over
 			    the wallet content and hero buttons at z-40), so a peer's cursor is never hidden
-			    under text or a control; it stays below dialogs and sheets (z-50), so a peer's
-			    name can't pose as part of a confirmation. It takes no clicks, so a peer can't
-			    park it over a button and take yours. The click target to request a trade stays
-			    below page content (z-30), above the logo and tagline (z-20). */}
+			    under text or a control; they stay below dialogs and sheets (z-50) and take no
+			    clicks. Only the plain arrow goes up there: a peer's name and photo are theirs to
+			    choose, so they stay with the click target below page content (z-30, above the
+			    logo and tagline at z-20), where they can't be laid over the wallet's screens. */}
 			<div
 				ref={containerRef}
 				className="absolute inset-0 z-30 overflow-hidden pointer-events-none"
@@ -863,7 +871,7 @@ function LiveFloor({
 					>
 						<button
 							aria-label={`Request a trade with ${name}`}
-							className="absolute hidden border-none bg-transparent p-0 opacity-0 pointer-events-auto md:block motion-safe:transition-[left,top] motion-safe:duration-100 motion-safe:ease-out [@media(pointer:coarse)]:hidden"
+							className="absolute hidden border-none bg-transparent p-0 pointer-events-auto md:block motion-safe:transition-[left,top] motion-safe:duration-100 motion-safe:ease-out [@media(pointer:coarse)]:hidden"
 							onClick={() => askToTrade(peer.identity)}
 							style={{ left, top, transform: "translate(-2px, -2px)" }}
 							title="Wallet signature verified"
@@ -879,13 +887,13 @@ function LiveFloor({
 				className="absolute inset-0 z-[45] overflow-hidden pointer-events-none"
 				data-testid="peer-cursor-art"
 			>
-				{cursors.map(({ peer, name, color, left, top, avatarUrl }) => (
+				{cursors.map(({ peer, color, left, top }) => (
 					<div
 						className="absolute hidden md:block motion-safe:transition-[left,top] motion-safe:duration-100 motion-safe:ease-out [@media(pointer:coarse)]:hidden"
 						key={peer.userId}
 						style={{ color, left, top, transform: "translate(-2px, -2px)" }}
 					>
-						<PeerCursorArt avatarUrl={avatarUrl} color={color} name={name} />
+						<PeerCursorArrow />
 					</div>
 				))}
 			</div>

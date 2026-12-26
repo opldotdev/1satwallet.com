@@ -292,6 +292,9 @@ describe("landing presence restoration", () => {
 			artBody,
 			/<button|onClick|pointer-events-auto|PeerContextMenu/,
 		);
+		// Only the arrow is drawn above the page: nothing the peer chose (name, photo).
+		assert.match(artBody, /<PeerCursorArrow \/>/);
+		assert.doesNotMatch(artBody, /PeerCursorArt|name=|avatarUrl|<img/);
 
 		// The click target: below wallet content, the hero's buttons and dialogs.
 		const hit = presence.match(
