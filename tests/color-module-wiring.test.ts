@@ -275,7 +275,7 @@ describe("wallet provider color wiring", () => {
 	it("guards the manager it exposes to apps against misrouted p names", () => {
 		assert.match(
 			init,
-			/const wpm = guardModuleIdentifiers\(\s*new WalletPermissionsManager\(result\.wallet, ADMIN_ORIGINATOR, \{[\s\S]*?\}\),\s*ADMIN_ORIGINATOR,\s*\);/,
+			/const wpm = guardModuleIdentifiers\(\s*new WalletPermissionsManager\(result\.wallet, ADMIN_ORIGINATOR, \{[\s\S]*?\}\),\s*ADMIN_ORIGINATOR,\s*requestAssetPermission,\s*\);/,
 		);
 		assert.doesNotMatch(source, /setPermissionsManager\(new /);
 	});
