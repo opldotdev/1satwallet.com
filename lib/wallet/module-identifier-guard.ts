@@ -1,6 +1,11 @@
+import type { PromptHandler } from "@1sat/permission-module";
 import { type ListActionsArgs, Validation } from "@bsv/sdk";
 import { isCWIStandardMethod } from "@/lib/cwi/types";
 import { clipForLog, reportDiagnostic } from "@/lib/runtime-diagnostics";
+import {
+	approveItemKeySignature,
+	isItemKeyProtocol,
+} from "@/lib/wallet/item-key-signing";
 
 /**
  * The permissions manager (wallet-toolbox-client 2.17.0) checks reserved
@@ -100,6 +105,12 @@ const normalize = (value: string): string => value.trim().toLowerCase();
 const reservedPrefix = (value: string): string | null =>
 	RESERVED_PREFIXES.find((prefix) => normalize(value).startsWith(prefix)) ??
 	null;
+
+/** A `p ` protocol, which the manager hands to its permission module. */
+const isModuleName = (protocolID: unknown): boolean =>
+	Array.isArray(protocolID) &&
+	typeof protocolID[1] === "string" &&
+	protocolID[1].startsWith("p ");
 
 /** The reserved prefix `value` only becomes once trimmed and lowercased. */
 const misrouted = (
@@ -720,12 +731,16 @@ export function onlyKnownRequestFields(method: string, args: unknown): unknown {
  * the 1Color consent uses, so a missing originator is an app) are held to
  * the app rules too, and an app's `listActions` and `listOutputs` results are
  * filtered (no consent-only actions, custody or `p color` labels). A refusal
- * is reported in full and the caller gets `MisroutedModuleIdentifierError`. The manager's own methods
+ * is reported in full and the caller gets `MisroutedModuleIdentifierError`. An
+ * app's signature with a plain-named item key is asked about through
+ * `promptHandler` (without one it is declined); the `p ` names are asked about
+ * in their modules (`appAssetModules`). The manager's own methods
  * (callbacks, grants, token listings) pass through, bound to the manager.
  */
 export function guardModuleIdentifiers<T extends object>(
 	wallet: T,
 	adminOriginator: string,
+	promptHandler: PromptHandler = async () => false,
 ): T {
 	const scans = createListScanCache();
 	return new Proxy(wallet, {
@@ -742,6 +757,21 @@ export function guardModuleIdentifiers<T extends object>(
 				if (!refused) {
 					const listArgs = plainArgs(args[0]);
 					if (isApp) args[0] = onlyKnownRequestFields(method, args[0]);
+					// What is asked about is what is signed, whatever happens to the
+					// app's own object meanwhile.
+					if (isApp && method === "createSignature" && listArgs)
+						args[0] = structuredClone(listArgs);
+					if (
+						isApp &&
+						method === "createSignature" &&
+						isItemKeyProtocol(plainArgs(args[0])?.protocolID) &&
+						!isModuleName(plainArgs(args[0])?.protocolID)
+					)
+						return approveItemKeySignature(
+							plainArgs(args[0]) ?? {},
+							String(args[1]),
+							promptHandler,
+						).then(() => value.apply(target, args));
 					if (isApp && method === "listActions")
 						return listActionsForApp(
 							(next, originator) => value.call(target, next, originator),

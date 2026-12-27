@@ -93,6 +93,7 @@ import {
 	externalWalletChain,
 } from "@/lib/wallet/external-network";
 import type { MigrationTarget } from "@/lib/wallet/first-run-migration";
+import { appAssetModules } from "@/lib/wallet/item-key-signing";
 import { createWalletContext } from "@/lib/wallet/legacy-baskets";
 import { guardModuleIdentifiers } from "@/lib/wallet/module-identifier-guard";
 import { PERMISSIONS_CONFIG } from "@/lib/wallet/permissions-config";
@@ -1150,11 +1151,16 @@ export function WalletToolboxProvider({
 					return null;
 				}
 
-				const assetPermissionModules = createAssetPermissionModules({
+				const assetPermissionModules = appAssetModules({
+					modules: createAssetPermissionModules({
+						wallet: result.wallet,
+						promptHandler: requestAssetPermission,
+						adminOriginator: ADMIN_ORIGINATOR,
+						services: result.services,
+					}),
 					wallet: result.wallet,
-					promptHandler: requestAssetPermission,
 					adminOriginator: ADMIN_ORIGINATOR,
-					services: result.services,
+					promptHandler: requestAssetPermission,
 				});
 				// Testnet only: apps reach 1Color through the color consent,
 				// prompted in the CWI relay like the 1Sat asset modules.
@@ -1177,6 +1183,7 @@ export function WalletToolboxProvider({
 						permissionModules,
 					}),
 					ADMIN_ORIGINATOR,
+					requestAssetPermission,
 				);
 				const loadedState = loadReceiveAddressState(
 					{ chain, identityKey: newIdentityKey },
